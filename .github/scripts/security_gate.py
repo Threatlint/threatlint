@@ -13,7 +13,9 @@ analysis with an error, or a CodeQL run that did not finish in time is never a p
 
 GitHub's default CodeQL setup analyzes the head commit of a pull request under refs/pull/N/head; a
 CodeQL workflow would analyze the merge commit under refs/pull/N/merge. Either is accepted. CodeQL's
-alerts describe the last commit analyzed there, so a commit is judged only while it is that one. The
+alerts describe the last commit analyzed there, so a commit is judged only while it is that one. When
+two commits are analyzed at the same time, the older one can arrive last. A pull request from dev is
+then judged by CodeQL's analysis of the same commit on dev, and any other is not evaluated. The
 alerts of both refs are read, because the model reviews upload theirs under refs/pull/N/merge. The
 gate waits for CodeQL only, so an alert of another tool can be from an earlier commit: it blocks, and
 no fix is started for it.
@@ -62,6 +64,9 @@ DEPENDABOT = "dependabot[bot]"
 
 WAIT_SECONDS = 45 * 60
 POLL_SECONDS = 30
+# For the analysis on dev, which starts together with the one of the pull request. With WAIT_SECONDS
+# this stays below the time limit of the workflow's job.
+DEVELOPMENT_SECONDS = 10 * 60
 # For every page of an answer: the Python advisories were 72 pages in December 2026 and took a minute.
 ANSWER_SECONDS = 5 * 60
 ATTEMPTS = 3
@@ -196,6 +201,10 @@ TEST_START = re.compile(
 
 class NotEvaluated(Exception):
     """The gate has no answer. Never a pass."""
+
+
+class Overtaken(NotEvaluated):
+    """The analysis of an older commit arrived after the one of the commit under test."""
 
 
 def github(endpoint, *, pages=False, comparison=False, run=subprocess.run, sleep=time.sleep):
@@ -347,11 +356,19 @@ def wait_for_codeql(
 
 
 def still_the_newest(api, repository, ref, commit, expected):
-    """Refuse alerts that were read after a newer commit of the ref had been analyzed."""
+    """Refuse alerts that were read after another commit of the ref had been analyzed."""
     newest = {}
     for item in analyses(api, repository, ref):
         newest.setdefault(item["category"], item["commit_sha"])
-    if any(newest.get(category) != commit for category in expected):
+    others = {newest.get(category) for category in expected} - {commit}
+    if others:
+        history = api(f"repos/{repository}/commits?sha={commit}&per_page=100")
+        if others <= {item.get("sha") for item in history}:
+            raise Overtaken(
+                f"The CodeQL analysis of an older commit of {ref} arrived last, so the open alerts are "
+                "about that commit. Running the gate again does not change this: push another commit, "
+                "and wait for its gate before the next push."
+            )
         raise NotEvaluated(
             f"A newer commit of {ref} was analyzed, so the open alerts are no longer about this one. "
             "Use the run of the newest commit. For a desktop release, start Desktop release again."
@@ -608,16 +625,32 @@ def judged_code_alerts(api, env, **timing):
     repository, server = env["GITHUB_REPOSITORY"], env["GITHUB_SERVER_URL"]
     refs, base = target(env)
     expected = expected_categories(api, repository, base, {commit for _, commit in refs})
+
+    def judged(refs, analyzed, commit, results, overtaken=None):
+        found = {}
+        # An alert that is open on any of the refs is open.
+        for ref, tested in refs:
+            count = results if ref == analyzed else 0
+            for item in code_alerts(api, repository, server, ref, tested, count, ref == analyzed):
+                # There, CodeQL's alerts are about an older commit.
+                if ref == overtaken and item["tool"] == "CodeQL":
+                    continue
+                if item["url"] not in found or "earlier" not in item:
+                    found[item["url"]] = item
+        still_the_newest(api, repository, analyzed, commit, expected)
+        return list(found.values())
+
     analyzed, commit, results = wait_for_codeql(api, repository, refs, expected, **timing)
-    found = {}
-    # An alert that is open on either ref is open.
-    for ref, tested in refs:
-        count = results if ref == analyzed else 0
-        for item in code_alerts(api, repository, server, ref, tested, count, ref == analyzed):
-            if item["url"] not in found or "earlier" not in item:
-                found[item["url"]] = item
-    still_the_newest(api, repository, analyzed, commit, expected)
-    return list(found.values())
+    try:
+        return judged(refs, analyzed, commit, results)
+    except Overtaken:
+        if f"refs/heads/{env.get('HEAD_REF')}" != DEVELOPMENT:
+            raise
+    # GitHub analyzes a push to dev too: the same commit, and every alert that is open in it.
+    timing["wait"] = min(timing.get("wait", WAIT_SECONDS), DEVELOPMENT_SECONDS)
+    development = [(DEVELOPMENT, env["HEAD_SHA"])]
+    answer = wait_for_codeql(api, repository, development, expected, **timing)
+    return judged(refs + development, *answer, overtaken=analyzed)
 
 
 def worst_first(found):
