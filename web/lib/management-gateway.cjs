@@ -97,6 +97,7 @@ const runningOnly = workers => ({ acquire: async user => workers.leaseIfReady(us
 /**
  * Mounts the organization management routes. Each scope's registry document is read and written through
  * `documents` (the file adapter unless one is given); its encryption key stays in the scope directory.
+ * confirmChange(req) fails when the person may not make the request any more (routes/management.cjs).
  * With confirmScm(req), an async mayUseScm that asks the Supabase project, handScm asks it right before the
  * hand-over, as minting tokens takes time, and { socket: true } reaches only a worker that runs: one that
  * was just stopped because its member was removed must not start again to be handed connections.
@@ -111,9 +112,23 @@ function registerGatewayManagement(
     documents,
     mayUseScm = () => true,
     confirmScm = null,
+    confirmChange = async () => {},
     scmChanged = () => {},
   },
 ) {
+  /** workers as workerCall takes them: once the worker runs, req is confirmed again before it is sent any. */
+  const confirmed = req => ({
+    async acquire(user) {
+      const lease = await workers.acquire(user);
+      try {
+        await confirmChange(req);
+        return lease;
+      } catch (error) {
+        lease.release();
+        throw error;
+      }
+    },
+  });
   // This router is mounted after session, organization and role checks and before the worker proxy.
   app.use('/api/management', express.json({ limit: '128kb' }));
   // A connection saved, connected, made default or deleted changes what the organization's open sockets
@@ -130,6 +145,7 @@ function registerGatewayManagement(
     documents,
     integrations,
     hosted: true,
+    confirm: confirmChange,
     actor: req => userForRequest(req).id,
     serviceNowSource: req =>
       workerCall(workers, userForRequest(req), '/internal/management/servicenow/source'),
@@ -152,7 +168,7 @@ function registerGatewayManagement(
     // password or private key, and only the activation fields.
     activateSource: (req, input) =>
       workerCall(
-        workers,
+        confirmed(req),
         userForRequest(req),
         '/internal/management/source',
         pickActivation(input),
@@ -180,7 +196,7 @@ function registerGatewayManagement(
             resolve: row => activationInput(row, activationAuth(network)),
           },
         ));
-      if (confirmScm && !(await confirmScm(req))) connections = [];
+      if (!(await (confirmScm ?? mayUseScm)(req))) connections = [];
     } catch {
       /* Hand over none rather than rows that may be stale. */
       connections = [];
@@ -209,12 +225,13 @@ function registerGatewayManagement(
       const rows = (await management.storeFor(req)).state.connections;
       connections = await prepareHandoff(rows, { connectionId });
       choices = trackerChoices(rows);
+      await confirmChange(req);
     } catch {
       connections = [];
       choices = [];
     }
     try {
-      await workerCall(workers, userForRequest(req), '/internal/management/trackers', {
+      await workerCall(confirmed(req), userForRequest(req), '/internal/management/trackers', {
         connections,
         choices,
       });

@@ -54,7 +54,7 @@ const {
   unsavedReport,
 } = require('./lib/data/documents.cjs');
 // One loopback set for the Workbench: lib/http.cjs guards the local runner with the same three hosts.
-const { LOOPBACK_HOSTS } = require('./lib/http.cjs');
+const { HttpError, LOOPBACK_HOSTS } = require('./lib/http.cjs');
 
 // The install's web/ folder: the sign-in pages and the packaged Auth0 SPA SDK are served from here.
 const webRoot = __dirname;
@@ -481,8 +481,22 @@ function createWebApp(options = {}) {
   // Source-control credentials reach only a worker whose member may start the runs that use them.
   const mayUseScm = req =>
     access.permissionsFor(req.threatlintSession.user).permissions.review === true;
+  /** Fails when the person of req may not make it any more. It may have waited since the gate. */
+  async function confirmChange(req) {
+    if (closing) throw new HttpError('The gateway is stopping. Try again shortly.', 503);
+    const session = await verifiedSession(req).catch(error => {
+      // Auth0 does not answer: said as the gate says it.
+      if (error.code !== 'organization_management_unavailable') throw error;
+      throw new HttpError(error.message, error.status);
+    });
+    if (!session) throw new HttpError('Sign in to continue', 401);
+    const { permissions } = access.permissionsFor(session.user);
+    if (!permissions[requiredPermission(req.method, req.path)])
+      throw new HttpError('Your role changed. Reload this page.', 403);
+  }
   // Organization management routes share their own verified tenant scope, before personal-worker proxying.
   const gatewayManagement = registerGatewayManagement(app, {
+    confirmChange,
     scopeDirectory: req => access.scopeDirectory(req.threatlintSession.user),
     userForRequest: req => req.threatlintSession.user,
     workers,

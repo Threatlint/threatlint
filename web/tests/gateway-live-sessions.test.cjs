@@ -723,6 +723,41 @@ describe('Feature: what the Supabase project says of a member holds for sessions
     assert.deepEqual(state.looked, [ALICE, ALICE]);
   });
 
+  it('Scenario: Given a paused member whose page asks for much at once, when GitHub was asked, then the project is asked once for all of it', async t => {
+    const { says, enter, sessions, state, advance } = world(t);
+    const alice = await enter(ALICE);
+    says(ALICE, { access: 'paused' });
+    advance(3000);
+    const gate = deferred();
+    state.github = () => gate.promise;
+    state.asked.length = 0;
+    const asking = Array.from({ length: 20 }, () => sessions.verifiedSession(alice.req));
+    const answers = Promise.allSettled(asking);
+    await new Promise(setImmediate);
+    says(ALICE, MEMBER);
+    gate.resolve(true);
+    assert.ok((await answers).every(({ value }) => value?.user.id === alice.user.id));
+    assert.deepEqual([state.looked.length, state.asked.length], [1, 2]);
+  });
+
+  it('Scenario: Given a session store that cannot be written, when a member is lost, then their socket and work end all the same, and they get no answer', async t => {
+    const { says, enter, sessions, work, advance, auth } = world(t);
+    const [alice, bob] = [await enter(ALICE), await enter(BOB)];
+    auth.revoke = () => {
+      throw new Error('disk full');
+    };
+    for (const person of [ALICE, BOB]) says(person, { access: 'lost' });
+    await sessions.recheck(ACME.organizationId);
+    assert.deepEqual([alice.isOpen(), bob.isOpen()], [false, false]);
+    assert.deepEqual(work.stopped.sort(), [alice.user.id, bob.user.id].sort());
+    work.add(alice.user);
+    advance(3000);
+    await sessions.stopLostWork();
+    assert.equal(work.stopped.length, 3);
+    assert.equal(await sessions.mayPublish(alice.user), false);
+    await assert.rejects(sessions.verifiedSession(alice.req), { message: 'disk full' });
+  });
+
   it('Scenario: Given a suspension that ended, when the member goes on, then everything opens again in the same session', async t => {
     const { says, enter, sessions, access, advance } = world(t);
     const alice = await enter(ALICE);

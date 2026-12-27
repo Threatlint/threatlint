@@ -92,6 +92,9 @@ function registerOrganizationRoutes(
       }
       company = { slug: answer.slug, name: answer.name, organizationId };
     }
+    // The client has gone, and nobody would get the new cookie. The session keeps its own organization, and
+    // ends at the next request if the person is not in it any more.
+    if (req.res.destroyed) return sets.reset(tokenHash);
     const next = auth.replace(tokenHash, { company });
     if (!next) {
       // Signed out, expired or ended for a loss meanwhile. Nothing brings it back.

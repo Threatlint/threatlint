@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createWebApp } = require('../web-server.cjs');
+const trackers = require('../lib/issue-trackers.cjs');
 const { PERMISSIONS } = require('../lib/permissions.cjs');
 const { ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
 const { callName, BOB_GITHUB, CAROL_GITHUB } = require('./helpers/supabase-orgs-fake.cjs');
@@ -227,6 +228,41 @@ describe('Feature: a step while other things go on', () => {
     const late = await opening;
     assert.deepEqual([late.status, late.cookie], [409, undefined]);
     assert.equal((await at(old).get('/auth/session')).status, 401);
+  });
+
+  it('Scenario: Given a step that has just replaced the session, when the page signs out with the cookie it still has, then the new session ends too', async t => {
+    const { acme, beta, enter, at } = await acmeAndBeta(t);
+    const alice = await enter(ALICE_GITHUB, acme);
+    const old = alice.cookie;
+    const { id } = (await alice.get('/auth/session')).body.user;
+    assert.equal((await alice.post(`${STEP}/open`, { organization: beta.id })).status, 200);
+    const signOut = profile =>
+      at(old).post('/auth/logout', {}, { headers: { 'X-Threatlint-Profile': profile } });
+    assert.equal((await signOut(crypto.randomUUID())).status, 409);
+    assert.equal((await signOut(id)).status, 200);
+    assert.equal((await alice.get('/auth/session')).status, 401);
+  });
+
+  it('Scenario: Given an open under way, when the page is reloaded and nobody waits for the answer, then the session goes on as it was', async t => {
+    const { acme, beta, enter, stub, callsOf, web } = await acmeAndBeta(t);
+    const alice = await enter(ALICE_GITHUB, acme);
+    const before = callsOf(OPEN).length;
+    const held = stub.hold(OPEN);
+    const page = new AbortController();
+    let closed = false;
+    web.server.prependOnceListener('request', (_req, res) =>
+      res.once('close', () => (closed = true)),
+    );
+    const opening = alice.post(`${STEP}/open`, { organization: beta.id }, { signal: page.signal });
+    await until(() => callsOf(OPEN).length > before, 'the call');
+    page.abort();
+    await assert.rejects(opening, { name: 'AbortError' });
+    await until(() => closed, 'the end of the connection');
+    held.release();
+    assert.equal((await alice.post(`${STEP}/refresh`, { check: true })).status, 200);
+    assert.equal(await openIn(alice), acme.id);
+    const { organization } = (await alice.get(SHARED)).body;
+    assert.equal(organization.active.id, acme.id);
   });
 });
 
@@ -483,6 +519,38 @@ describe('Feature: the edges of the organization routes', () => {
     assert.equal((await save('Third')).status, 200);
     await alice.get('/api/scans');
     assert.equal(workers.acquired.includes(id), false);
+  });
+
+  it('Scenario: Given an administrator whose change waits behind another one, when they are removed, then it is refused when its turn comes', async t => {
+    const { project, acme, enter } = await acmeAndBeta(t);
+    project.member(acme, CAROL_GITHUB, 'administrator');
+    const [alice, carol] = [await enter(ALICE_GITHUB, acme), await enter(CAROL_GITHUB, acme)];
+    const connections = '/api/management/connections';
+    const row = name => ({
+      ...{ name, kind: 'scm', provider: 'github', organization: 'acme' },
+      token: crypto.randomBytes(20).toString('hex'),
+    });
+    const { connection } = (await alice.post(connections, row('First'))).body;
+    let release;
+    const asked = new Promise(resolve => {
+      t.mock.method(trackers, 'testConnection', () => {
+        resolve();
+        return new Promise(done => (release = done));
+      });
+    });
+    const testing = alice.post(`${connections}/${connection.id}/test`);
+    await asked;
+    const waiting = carol.post(connections, row('Planted'));
+    assert.equal((await carol.get(connections)).status, 200);
+    const member = { githubId: CAROL_GITHUB.githubId };
+    const removed = await alice.post(`${SHARED}/members/remove`, { organization: acme.id, member });
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    release({ ok: true });
+    assert.equal((await testing).status, 200);
+    const { status, body } = await waiting;
+    assert.deepEqual([status, body], [401, { error: 'Sign in to continue' }]);
+    const names = (await alice.get(connections)).body.connections.map(({ name }) => name);
+    assert.deepEqual(names, ['First']);
   });
 
   it('Scenario: Given a gateway that still has organizations of Auth0, when it starts with the switch, then it says why it does not', t => {

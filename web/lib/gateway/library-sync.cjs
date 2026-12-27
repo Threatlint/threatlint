@@ -420,6 +420,11 @@ function createLibrarySync({
         outcome.deferred += changed.length - index;
         break;
       }
+      // A pass may take minutes, and the member may have lost the organization since it began.
+      if (!(await canPublish(user))) {
+        outcome.deferred += changed.length - index;
+        break;
+      }
       const { id, version } = item;
       // At a report-count quota: a report the library does not hold yet would only be refused again.
       if (!item.held && entry.quotaFull) {

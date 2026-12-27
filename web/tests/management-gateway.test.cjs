@@ -14,12 +14,15 @@ const { parseReport } = require('../lib/reports.cjs');
 const { loadPatched } = require('./helpers/patched-module.cjs');
 
 const REPORT = 'e69b97c0-d8ed-4447-9a6f-6bdf61620718';
+const REVIEW = 'a1b97c0d-d8ed-4447-9a6f-6bdf61620718';
 const COMPANY = { slug: 'acme', name: 'Acme', auth0OrganizationId: 'org_Acme123' };
 
 async function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-management-gateway-'));
   const seen = [];
   const waiting = [];
+  /** What the start of a member's worker, its answers and those of the providers wait for. */
+  const gate = { start: null, worker: null, provider: null };
   /** Resolves with the next body the worker receives at url. */
   const nextAt = url => new Promise(resolve => waiting.push({ url, resolve }));
   const worker = http.createServer((req, res) => {
@@ -29,8 +32,9 @@ async function fixture(t) {
     req.on('data', chunk => {
       body += chunk;
     });
-    req.on('end', () => {
+    req.on('end', async () => {
       seen.push({ url: req.url, body: body ? JSON.parse(body) : null });
+      await gate.worker;
       for (const waiter of waiting.splice(0))
         if (waiter.url === req.url) waiter.resolve(seen.at(-1).body);
         else waiting.push(waiter);
@@ -42,6 +46,16 @@ async function fixture(t) {
             parsed: parseReport(
               '# Threat Model\n\n## [TM-001] Unsafe query\n**Severity**: HIGH\n**Confidence**: CONFIRMED\n**Evidence**: src/query.js:12\n**Proposed fix**: Bind the value.\n',
               'appsec-threat-modeler',
+            ),
+          }),
+        );
+      if (req.url === `/internal/management/report/${REVIEW}`)
+        return res.end(
+          JSON.stringify({
+            report: { id: REVIEW, label: 'Finding review', agentId: 'appsec-findings-reviewer' },
+            parsed: parseReport(
+              '# Finding Review\n\n## [FR-001] Unsafe query\n**Disposition**: FALSE POSITIVE\n**Severity**: LOW\n**Original finding**: https://github.com/acme/app/issues/7\n**Evidence**: src/query.js:12 binds the value\n**Verified Safe Behavior**: The value is bound by the driver.\n',
+              'appsec-findings-reviewer',
             ),
           }),
         );
@@ -86,6 +100,7 @@ async function fixture(t) {
   const workers = {
     acquire: async user => {
       acquired.push(user.id);
+      await gate.start;
       return {
         worker: {
           port: worker.address().port,
@@ -98,6 +113,7 @@ async function fixture(t) {
         user,
       };
     },
+    stopProfile: async () => false,
     close: async () => {},
   };
   const reserve = net.createServer();
@@ -118,6 +134,7 @@ async function fixture(t) {
     integrations: {
       fetchImpl: async (url, options = {}) => {
         upstream.push({ url: String(url), options });
+        await gate.provider;
         if (url.includes('/issues?'))
           return Response.json([{ number: 7, title: 'Unsafe query', state: 'open' }]);
         return Response.json({
@@ -196,6 +213,7 @@ async function fixture(t) {
     call,
     signIn,
     seen,
+    gate,
     nextAt,
     openSocket,
     upstream,
@@ -737,6 +755,105 @@ describe('Feature: what the gateway hands to a member runtime', () => {
       assert.doesNotMatch(JSON.stringify(bodies), /fixture-entra-password|fixture-app-private-key/);
     },
   );
+});
+
+describe('Feature: a change that waited is asked about again', () => {
+  const ROUTE = '/api/management';
+  const REFUSED = { error: 'Your role changed. Reload this page.' };
+  const tracker = name => ({
+    ...{ name, kind: 'tracker', provider: 'github-issues', repository: `acme/${name}` },
+    token: 'fixture-token-only',
+  });
+  /** What holds the change up, the change, and the part of its answer that says so when it goes on. */
+  const ROWS = [
+    ['another change', 'connections', () => tracker('late')],
+    ['another change', 'connections/CONNECTION/default', () => ({})],
+    ['another change', 'connections/CONNECTION/activate', () => ({})],
+    ['the start of their worker', 'connections/CONNECTION/activate', () => ({})],
+    ['the provider', 'connections/connect', () => tracker('late')],
+    ['the provider', 'findings/import', id => ({ connectionId: id, ids: ['7'] })],
+    ['the provider', 'findings/sync', () => ({})],
+    [
+      'the provider',
+      'findings/FINDING/close',
+      () => ({ confirm: true, reportId: REVIEW, findingId: 'FR-001' }),
+    ],
+    ['the provider', 'findings/pull', id => ({ sources: [{ connectionId: id }] }), 'sources'],
+    [
+      'their worker',
+      'findings/create',
+      id => ({ connectionId: id, reportId: REPORT, findingId: 'TM-001' }),
+    ],
+  ];
+  /** By holder: the gate, and where it shows that the change has got there. */
+  const GATES = {
+    'another change': ['provider', 'upstream'],
+    'the provider': ['provider', 'upstream'],
+    'their worker': ['worker', 'seen'],
+    'the start of their worker': ['start', 'acquired'],
+  };
+  for (const [holder, change, json, part] of ROWS)
+    it(`Scenario: Given an administrator whose ${change} waits for ${holder}, when they may only view from then on, then nothing is changed`, async t => {
+      const f = await fixture(t);
+      const [admin, other] = [
+        await f.signIn('admin', COMPANY.auth0OrganizationId, 'administrator'),
+        await f.signIn('other', COMPANY.auth0OrganizationId, 'administrator'),
+      ];
+      const post = ({ cookie }, route, body = {}) =>
+        f.call(route, { method: 'POST', cookie, json: body });
+      const [gate, place] = GATES[holder];
+      const source = change.endsWith('activate')
+        ? { ...SOURCE, token: 'fixture-token-only' }
+        : null;
+      const { connection } = (await post(admin, `${ROUTE}/connections`, source ?? tracker('app')))
+        .body;
+      const { id } = connection;
+      const seven = { connectionId: id, ids: ['7'] };
+      if (!source) assert.equal((await post(admin, `${ROUTE}/findings/import`, seven)).status, 200);
+      const state = async () => [
+        (await f.call(`${ROUTE}/connections`, admin)).body.connections,
+        (await f.call(`${ROUTE}/findings`, admin)).body.findings,
+      ];
+      const before = await state();
+      const route = change.replace('CONNECTION', id).replace('FINDING', before[1][0]?.id);
+      f[place].length = 0;
+
+      let release;
+      f.gate[gate] = new Promise(resolve => (release = resolve));
+      const arrived = async () => {
+        while (!f[place].length) await new Promise(setImmediate);
+      };
+      const isQueued = holder === 'another change';
+      const first = isQueued && post(admin, `${ROUTE}/connections/${id}/test`);
+      if (isQueued) await arrived();
+      const waiting = post(other, `${ROUTE}/${route}`, json(id));
+      if (!isQueued) await arrived();
+      assert.equal((await f.call(`${ROUTE}/connections`, other)).status, 200);
+      const demoted = await post(admin, '/api/access/members', {
+        ...{ userId: other.body.user.id, role: 'viewer' },
+      });
+      assert.equal(demoted.status, 200, JSON.stringify(demoted.body));
+      release();
+      await first;
+      const { status, body } = await waiting;
+      if (part) {
+        assert.equal(status, 200);
+        assert.deepEqual(
+          body[part].map(({ error }) => error),
+          [REFUSED.error],
+        );
+        assert.deepEqual(body.findings, []);
+      } else assert.deepEqual([status, body], [403, REFUSED]);
+      assert.deepEqual(await state(), before);
+      assert.deepEqual(
+        f.seen.filter(({ url }) => url === '/internal/management/source'),
+        [],
+      );
+      assert.equal(
+        f.upstream.some(({ options }) => options.method === 'POST'),
+        false,
+      );
+    });
 });
 
 describe('Feature: Connect on the gateway tests a shared connection before the organization saves it', () => {

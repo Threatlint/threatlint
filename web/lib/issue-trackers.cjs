@@ -163,7 +163,8 @@ function findingSeverity(value) {
   const level = typeof value === 'string' ? value.trim().toUpperCase() : '';
   return SEVERITY_LEVELS.includes(level) ? level : 'UNSPECIFIED';
 }
-async function createIssue(connection, finding, { onCreated, ...network } = {}) {
+/** beforeWrite() runs after the reads, right before the provider is asked to create: a failure ends it. */
+async function createIssue(connection, finding, { onCreated, beforeWrite, ...network } = {}) {
   const adapter = adapterFor(connection, 'createIssue');
   const ctx = contextFor(adapter, connection, network);
   const title = text(`[ThreatLint] ${finding.title}`, 250),
@@ -171,6 +172,7 @@ async function createIssue(connection, finding, { onCreated, ...network } = {}) 
   let prepared, response;
   try {
     if (adapter.prepareCreate) prepared = await adapter.prepareCreate(ctx, connection);
+    await beforeWrite?.();
   } catch (error) {
     // Nothing was posted yet, so a failed read before the create is always safe to retry.
     error.safeToRetry = true;
@@ -195,10 +197,12 @@ async function createIssue(connection, finding, { onCreated, ...network } = {}) 
   if (onCreated) await onCreated(id);
   return getIssue(connection, id, network);
 }
-async function closeIssue(connection, id, note, { onClosed, ...network } = {}) {
+/** beforeWrite() as in createIssue. */
+async function closeIssue(connection, id, note, { onClosed, beforeWrite, ...network } = {}) {
   const adapter = adapterFor(connection, 'closeIssue');
   const before = await getIssue(connection, id, network);
   if (before.closed) return { ...before, alreadyClosed: true };
+  await beforeWrite?.();
   await adapter.close(contextFor(adapter, connection, network), connection, id, note, before);
   // Record only an acknowledged closing mutation. A failed or merely attempted request cannot
   // justify reclassifying a ticket that a later read finds closed by somebody else.

@@ -187,7 +187,9 @@ function registerAccountRoutes(
   app.post('/auth/logout', async (req, res, next) => {
     try {
       const profile = req.headers['x-threatlint-profile'];
-      if (profile !== undefined && activeSession(req)?.user.id !== profile)
+      // Another tab may just have opened an organization: this page then still means the profile before.
+      const current = activeSession(req)?.user.id ?? auth.replacedProfile(req);
+      if (profile !== undefined && current !== profile)
         return res.status(409).json({
           error: 'Your active profile changed. Reload this page.',
           code: 'profile_changed',

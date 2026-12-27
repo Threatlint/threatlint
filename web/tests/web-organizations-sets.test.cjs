@@ -26,7 +26,7 @@ const NO_ANSWER = { status: 503, code: 'library_unavailable' };
 /** The web app's part: a project, its link, and browser sessions of people. */
 async function webApp(t, { limits } = {}) {
   const context = await startWebProject(t);
-  const { link, lookup, now, log } = context;
+  const { link, lookup, now, log, closers } = context;
   const told = [];
   const sweeps = [];
   const sets = createModuleSets({
@@ -38,7 +38,7 @@ async function webApp(t, { limits } = {}) {
     },
     ...{ now, log, limits },
   });
-  t.after(() => sets.close());
+  closers.push(() => sets.close());
   /** A browser session of person with this organization open. */
   function browser(person, organization = null) {
     const session = { tokenHash: crypto.randomBytes(32).toString('hex'), live: true };

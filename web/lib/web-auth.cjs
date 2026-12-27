@@ -7,6 +7,8 @@ const { companyMetadata } = require('./companies.cjs');
 const { documentsOption } = require('./data/documents.cjs');
 const COOKIE_NAME = 'threatlint_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long a sign-out with a replaced cookie ends the session that took its place. */
+const SUCCESSOR_MS = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const HEX_32 = /^[0-9a-f]{64}$/;
@@ -178,7 +180,9 @@ function validateState(value) {
  *   isLive(tokenHash)                 whether that session would still be accepted
  *   replace(tokenHash, { company })   ends a live session and starts one of the same person with another
  *                                     organization, or none, in one write. null when it is not live. The new
- *                                     one never lives longer, and the caller has checked the membership
+ *                                     one never lives longer, and the caller has checked the membership.
+ *                                     For a minute, logout() with the replaced cookie ends the new one: the
+ *                                     browser may not have it yet. The old cookie gives no access
  *   revoke({ …, except })             leaves the sessions whose token hashes are in the set except
  */
 function createAuth({
@@ -210,6 +214,8 @@ function createAuth({
     documents.write(file, `${JSON.stringify(next, null, 2)}\n`);
     state = next;
   }
+  /** By token hash, the sessions replaced in the last minute: { next, userId, until }. */
+  const successors = new Map();
   /** A new session for user. The one with replacedHash, if any, ends in the same write. */
   function issue(user, identityExpiry, nextUsers, replacedHash = null) {
     const current = now();
@@ -295,21 +301,40 @@ function createAuth({
   function replace(hash, { company = null } = {}) {
     const live = sessionOf(hash);
     if (!live) return null;
-    const { issuer, subject, displayName, email } = live.user;
+    const { issuer, subject } = live.user;
     const metadata = company ? companyMetadata(company) : null;
+    // Each sign-in renews the personal user, and with these organizations no other.
+    const { displayName, email } = userOf(live.user, null) || live.user;
     const user = {
       id: userOf(live.user, metadata?.organizationId)?.id || crypto.randomUUID(),
       ...{ issuer, subject, displayName, email },
       ...(metadata ? { company: metadata } : {}),
     };
     const issued = issue(user, live.session.expiresAt, usersWith(user), hash);
-    return { ...issued, tokenHash: tokenHash(issued.token) };
+    const next = tokenHash(issued.token);
+    for (const [old, { until }] of successors) if (until <= now()) successors.delete(old);
+    successors.set(hash, { next, userId: live.user.id, until: now() + SUCCESSOR_MS });
+    return { ...issued, tokenHash: next };
+  }
+  function successorOf(hash) {
+    const successor = successors.get(hash);
+    return successor && successor.until > now() ? successor : null;
+  }
+  /** The session that goes on for the one with that token hash: usually itself. */
+  function latestOf(hash) {
+    const successor = successorOf(hash);
+    return successor ? latestOf(successor.next) : hash;
+  }
+  /** The user ID that the request's session had when it was replaced, or null: only for a sign-out. */
+  function replacedProfile(req) {
+    const token = requestToken(req);
+    return (token && successorOf(tokenHash(token))?.userId) || null;
   }
   /** Ends the request's session and answers its token hash, or null without a well-formed cookie. */
   function logout(req) {
     const token = requestToken(req);
     if (!token) return null;
-    const hash = tokenHash(token);
+    const hash = latestOf(tokenHash(token));
     const sessions = state.sessions.filter(
       item => item.tokenHash !== hash && item.expiresAt > now(),
     );
@@ -346,7 +371,10 @@ function createAuth({
     );
     if (sessions.length !== state.sessions.length) persist({ ...state, sessions });
   }
-  return { establish, authenticate, isLive, replace, logout, identity, profile, revoke };
+  return {
+    ...{ establish, authenticate, isLive, replace, replacedProfile },
+    ...{ logout, identity, profile, revoke },
+  };
 }
 
 module.exports = { createAuth, sessionCookie, clearCookie, COOKIE_NAME };

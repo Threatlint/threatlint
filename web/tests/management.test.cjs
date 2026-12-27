@@ -175,6 +175,21 @@ test('GitHub adapter creates and closes using documented endpoints, bounded tran
   );
   assert.equal(created.externalId, '7');
   assert.equal(created.url, 'https://github.com/example/application/issues/7');
+  const refused = {
+    ...provider,
+    beforeWrite: async () => {
+      throw new Error('not any more');
+    },
+  };
+  const writes = () => provider.requests.filter(({ method }) => method !== 'GET').length;
+  const before = writes();
+  await assert.rejects(trackers.closeIssue(connection, '7', 'Evidence', refused), {
+    message: 'not any more',
+  });
+  await assert.rejects(trackers.createIssue(connection, { title: 'T', body: 'B' }, refused), {
+    ...{ message: 'not any more', safeToRetry: true },
+  });
+  assert.equal(writes(), before);
   const closed = await trackers.closeIssue(connection, '7', 'False-positive evidence', provider);
   assert.equal(closed.closed, true);
   const patch = provider.requests.find(item => item.method === 'PATCH');

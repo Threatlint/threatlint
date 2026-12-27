@@ -175,7 +175,9 @@ What the project says of a member holds within seconds. The gateway asks again a
 | Paused: GitHub has not confirmed the membership for an hour | 409, code `paused` | Closed | Goes on for at most an hour; nothing is published |
 | Nothing: the project does not answer | 503, code `access_unknown` | Closed after about 10 seconds | Goes on for at most an hour; nothing is published |
 
-A review or a chat that runs over a socket ends when that socket is closed. Review sets, scanner sets, imports and jobs are the work in the background. A pause or an outage ends no session: everything opens again when there is an answer, and personal workspaces are not touched by either. Somebody whose organization is paused can still open another one, or `/login?workspace=personal`. The gateway asks GitHub about people who use the web app every 20 minutes, so a membership through GitHub is not paused while GitHub answers.
+A review or a chat that runs over a socket ends when that socket is closed. Review sets, scanner sets, imports and jobs are the work in the background. A change of a connection or a tracked finding that waits for another one, or for a provider, is asked about again before it is made. A pause or an outage ends no session: everything opens again when there is an answer, and personal workspaces are not touched by either. Somebody whose organization is paused can still open another one, or `/login?workspace=personal`. The gateway asks GitHub about people who use the web app every 20 minutes, so a membership through GitHub is not paused while GitHub answers.
+
+GitHub answers a gateway without credentials about 60 questions an hour, so administrators share **Find**: 10 usernames an hour for one person and 25 for all. When these are used up, Find says that GitHub does not answer for now. An invitation by username works all the same. Changing or removing somebody who was found that way and has not accepted yet may need a question too, and then has to wait.
 
 ## Organization access controls
 

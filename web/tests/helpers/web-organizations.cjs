@@ -8,7 +8,8 @@
  *   startWebProject(t) -> { project, stub, access, link, lookup, now, log, logs, github, advance, callsOf }
  *     access is startGithubAccess()'s, github.down makes GitHub's search fail, advance(ms) moves the clock,
  *     callsOf(name) has the project's calls, named as the desktop names them (callName()).
- *     At the end of the test nothing logged may name a person
+ *     At the end of the test what closers holds is closed, then the link, and nothing logged may name a
+ *     person
  *
  *   startWebGateway(t) -> { …startWebProject(t), web, origin, workers, signIn, call }
  *     The web gateway itself over that project, with the Auth0 fixture and one fake worker for each profile:
@@ -58,14 +59,16 @@ async function startWebProject(t) {
     config: { url: stub.url, key: stub.key, database: {} },
     ...{ fetchImpl: access.fetchImpl, createPool: project.gatewayPool, log },
   });
+  const closers = [];
   t.after(async () => {
+    for (const close of closers) await close();
     await link.close();
     const logged = logs.join('\n');
     for (const { login, githubId } of PEOPLE)
       for (const personal of [login, githubId]) assert.equal(logged.includes(personal), false);
   });
   return {
-    ...{ project, stub, access, link, lookup, now, log, logs, github },
+    ...{ project, stub, access, link, lookup, now, log, logs, github, closers },
     advance: ms => (time += ms),
     callsOf: name => stub.calls.filter(call => call.name === name),
   };
@@ -128,7 +131,7 @@ async function startWorkers() {
 
 async function startWebGateway(t) {
   const context = await startWebProject(t);
-  const { project, stub, access, lookup, now, log, logs } = context;
+  const { project, stub, access, lookup, now, log, logs, closers } = context;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-web-gateway-'));
   const provider = createAuth0Fixture();
   const { workers, ...seen } = await startWorkers();
@@ -144,7 +147,7 @@ async function startWebGateway(t) {
     },
   });
   await bound.serveOn(web.server);
-  t.after(async () => {
+  closers.push(async () => {
     await web.close();
     await bound.close();
     fs.rmSync(directory, { recursive: true, force: true });
@@ -154,9 +157,12 @@ async function startWebGateway(t) {
     );
   });
 
-  async function call(route, { cookie, json, headers = {}, method = json ? 'POST' : 'GET' } = {}) {
+  async function call(
+    route,
+    { cookie, json, headers = {}, method = json ? 'POST' : 'GET', signal } = {},
+  ) {
     const response = await fetch(`${origin}${route}`, {
-      ...{ method, redirect: 'manual' },
+      ...{ method, redirect: 'manual', signal },
       headers: {
         ...{ Connection: 'close', Origin: origin },
         ...(cookie ? { Cookie: cookie } : {}),

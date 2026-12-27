@@ -33,6 +33,7 @@ const {
   createGithubAccess,
   createGithubAccessCheck,
 } = require('../shared-library/github-access.cjs');
+const { createGitHubFinds } = require('./github-finds.cjs');
 const { createPersonSession } = require('./person-session.cjs');
 
 const LIMITS = Object.freeze({
@@ -57,6 +58,7 @@ function createModuleSets({
   limits = {},
 }) {
   const settings = { ...LIMITS, ...limits };
+  const finds = createGitHubFinds({ lookup, now });
   /** By token hash, the last used ones last. */
   const sets = new Map();
   /** The records of browser sessions whose set was closed because nobody used it. */
@@ -75,7 +77,9 @@ function createModuleSets({
     // The check first: it hears of a sync before the organizations do (../shared-library/index.cjs).
     const check = createGithubAccessCheck(common);
     const organizations = createOrganizations({ ...told, access: check, timers });
-    const members = createOrganizationMembers({ ...told, organizations, lookup });
+    const members = createOrganizationMembers({
+      ...{ ...told, organizations, lookup: finds.forPerson(githubId) },
+    });
     const githubAccess = createGithubAccess({ ...told, organizations, check });
     const parts = [organizations, members, githubAccess];
     let running = 0;

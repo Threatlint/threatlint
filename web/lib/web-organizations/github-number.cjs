@@ -20,8 +20,8 @@
  *     It never fails. Without an answer everything works but an invitation by username, which waits
  *
  * All people of a gateway share GitHub's hourly allowance for callers without credentials, by GitHub's
- * documentation 60 requests for one address, also with the administrators' Find. So these questions take
- * at most perHour, those about one person at most perPerson, and those about people whose name is known
+ * documentation 60 requests for one address, also with the administrators' Find (github-finds.cjs, which
+ * has its own part). So these questions take at most perHour, those about one person at most perPerson, and those about people whose name is known
  * leave a part for the others: nobody's Refresh keeps an invitation from somebody who has just signed in. And
  * none is asked for a while after GitHub said that it is enough.
  */

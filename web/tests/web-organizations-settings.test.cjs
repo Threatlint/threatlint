@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { webOrganizationsConfig } = require('../lib/web-organizations/config.cjs');
+const { createGitHubFinds } = require('../lib/web-organizations/github-finds.cjs');
 const { createGitHubNames, githubNumberOf } = require('../lib/web-organizations/github-number.cjs');
 
 const PASSWORD = crypto.randomBytes(16).toString('hex');
@@ -213,6 +214,28 @@ describe('Feature: who a person is to the organizations', () => {
     }
     assert.equal(github.asked.length, 20);
     assert.ok(await names.nameOf('7'));
+  });
+
+  it('Scenario: Given administrators who press Find all the time, when the hour’s share is used up, then they are limited without asking GitHub, others still find, and the usernames keep their part', async () => {
+    let time = 0;
+    const asked = [];
+    const lookup = { find: async login => (asked.push(login), { result: 'unknown' }) };
+    const finds = createGitHubFinds({ lookup, now: () => time });
+    /** The answers person gets when they press Find times times. */
+    async function press(person, times) {
+      const { find } = finds.forPerson(person);
+      const answers = [];
+      for (let n = 0; n < times; n++) answers.push((await find(`${person}-${n}`)).result);
+      return answers.filter(result => result === 'unknown').length;
+    }
+    assert.equal(await press('1', 40), 10, 'one person');
+    assert.equal(await press('2', 40), 5, 'who has asked already leaves a part');
+    assert.deepEqual([await press('3', 40), await press('4', 2)], [3, 2]);
+    for (const person of ['5', '6', '7', '8']) await press(person, 40);
+    assert.equal(asked.length, 25);
+    assert.equal(await press('9', 1), 0);
+    time += 60 * MINUTE;
+    assert.equal(await press('1', 1), 1);
   });
 
   it('Scenario: Given GitHub that refuses or does not know the account, when a name is asked for, then it is unknown and never a failure, and a refusal gives GitHub a rest', async () => {

@@ -66,6 +66,22 @@ function registerManagementRoutes(app, options = {}) {
   // The gateway (options.hosted) has no AWS session, so a Parameter Store reference is refused there.
   const secrets = { hosted: options.hosted === true, readParameters: integrations.readParameters };
   const actor = req => (options.actor ? options.actor(req) : 'local');
+  /**
+   * The changes of one registry take turns and may wait long for a provider, so a person may have lost the
+   * right to theirs meanwhile. options.confirm(req) fails then. It is asked when the turn comes, and again
+   * after each wait before something is saved, handed over or changed at a provider.
+   */
+  const refusals = new WeakSet();
+  async function confirm(req) {
+    try {
+      await options.confirm?.(req);
+    } catch (error) {
+      refusals.add(error);
+      throw error;
+    }
+  }
+  /** Whether error ends the whole request, and not only one of its items. */
+  const isRefusal = error => refusals.has(error);
   async function storeFor(req) {
     const directory = options.scopeDirectory
       ? await options.scopeDirectory(req)
@@ -79,7 +95,13 @@ function registerManagementRoutes(app, options = {}) {
     return async (req, res) => {
       try {
         const store = await storeFor(req);
-        res.json(await work(req, store));
+        const mutate = change =>
+          store.mutate(async () => {
+            await confirm(req);
+            return change();
+          });
+        // The same store: its getters and functions are found through the prototype.
+        res.json(await work(req, Object.create(store, { mutate: { value: mutate } })));
       } catch (error) {
         res.status(error instanceof HttpError ? error.status : 500).json({
           error:
@@ -100,8 +122,10 @@ function registerManagementRoutes(app, options = {}) {
     )
       throw new HttpError('Choose a saved report and finding');
     let located;
-    if (options.resolveReport) located = await options.resolveReport(req, reportId);
-    else {
+    if (options.resolveReport) {
+      located = await options.resolveReport(req, reportId);
+      await confirm(req);
+    } else {
       const result = options.reports?.find(reportId);
       if (result) located = { report: result.report, parsed: options.reports.read(result.report) };
     }
@@ -268,6 +292,7 @@ function registerManagementRoutes(app, options = {}) {
             });
             if (new Set(page.issues.map(issue => issue.externalId)).size !== page.issues.length)
               throw new HttpError('Provider returned duplicate issues in this page', 502);
+            await confirm(req);
             const imported = store.transaction(() => {
               if (connection.provider === 'servicenow-avit')
                 connection = store.serviceNowConnection(connection.instance);
@@ -295,6 +320,7 @@ function registerManagementRoutes(app, options = {}) {
                   ? error.message
                   : 'Issue source could not be pulled. Previous issues were preserved.',
             });
+            if (isRefusal(error)) break;
           }
         }
         return { findings: pulled, sources: results };
@@ -325,6 +351,7 @@ function registerManagementRoutes(app, options = {}) {
   /** Tests the candidate with its provider, then saves and audits it; returns the saved row. */
   async function connectRow(req, store, input, candidate, action) {
     await trackers.testConnection(candidate, network);
+    await confirm(req);
     return store.transaction(() => {
       const saved = store.upsert(input);
       store.audit(actor(req), action, saved.id);
@@ -565,11 +592,11 @@ function registerManagementRoutes(app, options = {}) {
         if (typeof options.activateSource !== 'function')
           throw new HttpError('Source activation is unavailable in this runtime', 503);
         const auth = activationAuth(network);
-        const activated = await options.activateSource(
-          req,
-          await activationInput(connection, auth),
-          { renew: () => activationInput(store.connection(id, { kind: 'scm' }), auth) },
-        );
+        const input = await activationInput(connection, auth);
+        await confirm(req);
+        const activated = await options.activateSource(req, input, {
+          renew: () => activationInput(store.connection(id, { kind: 'scm' }), auth),
+        });
         store.audit(actor(req), 'source.activated', connection.id);
         store.save();
         return { ok: true, connection: activated.connection || activated };
@@ -596,9 +623,11 @@ function registerManagementRoutes(app, options = {}) {
         const ids = issueIds(connection, req.body?.ids);
         const errors = [],
           imported = [];
+        let refusal = null;
         for (const id of ids) {
           try {
             const issue = await trackers.getIssue(connection, id, network);
+            await confirm(req);
             // Recover an uncertain create only when its provider body contains the exact saved operation reference.
             const operation = store.state.operations.find(
               item =>
@@ -621,6 +650,10 @@ function registerManagementRoutes(app, options = {}) {
               id,
               error: error instanceof HttpError ? error.message : 'Ticket import failed',
             });
+            if (isRefusal(error)) {
+              refusal = error;
+              break;
+            }
           }
         }
         store.audit(
@@ -630,6 +663,7 @@ function registerManagementRoutes(app, options = {}) {
           errors.length ? 'partial' : 'success',
         );
         store.save();
+        if (refusal) throw refusal;
         return { findings: imported, errors };
       }),
     ),
@@ -691,6 +725,7 @@ function registerManagementRoutes(app, options = {}) {
             { title: finding.title, body, severity: finding.severity },
             {
               ...network,
+              beforeWrite: () => confirm(req),
               onCreated: externalId => {
                 operation.externalId = externalId;
                 store.save();
@@ -766,23 +801,23 @@ function registerManagementRoutes(app, options = {}) {
         const rows = scoped.slice(start, start + 100);
         const errors = [],
           synced = [];
+        let refusal = null;
         for (const row of rows) {
           try {
             const connection = store.connection(row.connectionId, { kind: 'tracker' });
-            synced.push(
-              publicFinding(
-                store.putFinding(
-                  connection,
-                  await trackers.getIssue(connection, row.externalId, network),
-                ),
-              ),
-            );
+            const issue = await trackers.getIssue(connection, row.externalId, network);
+            await confirm(req);
+            synced.push(publicFinding(store.putFinding(connection, issue)));
             store.save();
           } catch (error) {
             errors.push({
               id: row.id,
               error: error instanceof HttpError ? error.message : 'Ticket sync failed',
             });
+            if (isRefusal(error)) {
+              refusal = error;
+              break;
+            }
           }
         }
         store.audit(
@@ -792,6 +827,8 @@ function registerManagementRoutes(app, options = {}) {
           errors.length ? 'partial' : 'success',
         );
         store.save();
+        // A cursor would leave out the tickets that were not read.
+        if (refusal) throw refusal;
         return {
           findings: synced,
           errors,
@@ -847,6 +884,7 @@ function registerManagementRoutes(app, options = {}) {
         try {
           const issue = await trackers.closeIssue(connection, row.externalId, note, {
             ...network,
+            beforeWrite: () => confirm(req),
             onClosed: () => {
               row.closureAcknowledgement = {
                 reportId: report.id,

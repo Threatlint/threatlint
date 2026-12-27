@@ -334,6 +334,14 @@ describe('Feature: what the gateway refuses from a worker', () => {
     assert.deepEqual(fake(ALICE.id).requests, []);
   });
 
+  it('Scenario: Given a member who loses the organization during a pass when the next report comes then it is not fetched and waits', async t => {
+    let asked = 0;
+    const { sync, fake } = await setup(t, { canPublish: async () => ++asked < 3 });
+    for (let n = 0; n < 3; n++) fake(ALICE.id).publish(publishedReport(), files());
+    const { published, deferred } = await sync.syncMember(ALICE.id, ALICE, { force: true });
+    assert.deepEqual([published, deferred, asked], [1, 2, 3]);
+  });
+
   it('Scenario: Given a library that fails (database down) when the worker syncs then the pass stops at the first report and one failure is logged', async t => {
     const failing = {
       versions: async () => new Map(),

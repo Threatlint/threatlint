@@ -97,6 +97,45 @@ it('replaces a live session with one of another organization in one write, for t
   assert.equal(auth.isLive('0'.repeat(64)), false);
 });
 
+it('signs out the session that took the place of the cookie’s, for a minute, and gives that cookie no access', t => {
+  let time = Date.now();
+  const auth = createAuth({ directory: directory(t), now: () => time });
+  const company = { slug: 'acme', name: 'Acme', organizationId: 'org_Acme' };
+  /** A session that was replaced twice: its first cookie, and the token hash of the last one. */
+  function replacedTwice() {
+    const { token } = auth.establish(identity({ expiresAt: time + 3600_000 }));
+    const second = auth.replace(auth.authenticate(request(token)).tokenHash, { company });
+    return { first: request(token), last: auth.replace(second.tokenHash).tokenHash };
+  }
+  const { first, last } = replacedTwice();
+  assert.equal(auth.authenticate(first), null);
+  assert.equal(auth.identity(auth.replacedProfile(first)).subject, identity().subject);
+  assert.equal(auth.logout(first), last);
+  assert.equal(auth.isLive(last), false);
+
+  const late = replacedTwice();
+  time += 60_000;
+  assert.equal(auth.replacedProfile(late.first), null);
+  assert.notEqual(auth.logout(late.first), late.last);
+  assert.equal(auth.isLive(late.last), true);
+});
+
+it('gives a session that goes on the name and email of the last sign-in, in both directions', t => {
+  const auth = createAuth({ directory: directory(t) });
+  const company = { slug: 'acme', name: 'Acme', organizationId: 'org_Acme' };
+  const older = auth.establish(identity({ company, displayName: 'Old name' }));
+  const newer = auth.establish(identity({ displayName: 'New name', email: 'new@example.test' }));
+  const { tokenHash } = auth.authenticate(request(older.token));
+  const back = auth.replace(tokenHash);
+  assert.deepEqual(back.user, newer.user);
+  const { user } = auth.replace(back.tokenHash, { company });
+  assert.deepEqual(
+    [user.id, user.displayName, user.email],
+    [older.user.id, 'New name', newer.user.email],
+  );
+  assert.equal(auth.authenticate(request(newer.token)).user.displayName, 'New name');
+});
+
 it('leaves the sessions it is told to when it revokes, and says which one a sign-out ended', t => {
   const auth = createAuth({ directory: directory(t) });
   const company = { slug: 'acme', name: 'Acme', organizationId: 'org_Acme' };
@@ -120,6 +159,7 @@ it('restores a stable issuer/subject profile without persisting provider or sess
     'logout',
     'profile',
     'replace',
+    'replacedProfile',
     'revoke',
   ]);
   const first = auth.establish(

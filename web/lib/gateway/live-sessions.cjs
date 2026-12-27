@@ -132,11 +132,36 @@ function createLiveSessions({
     if (identity) auth.revoke({ ...identity, organizationId, except: new Set(changing.keys()) });
   }
 
+  /** For checks without a request: a session store that cannot be written must not keep the rest going. */
+  function tryEndAccess(user, organizationId) {
+    try {
+      endAccess(user, organizationId);
+    } catch {
+      /* The sessions stay, and every request and check refuses them again. */
+    }
+  }
+
+  /** By person, the questions after a look at GitHub that run. */
+  const looks = new Map();
+  /** Has GitHub asked about a paused person, then the project once for all who wait. null: not asked. */
+  function askAgain({ id }, organizationId) {
+    if (!looks.has(id)) {
+      const run = async () =>
+        (await freshness.look(membership.numberOf(id)))
+          ? membership.ask(id, organizationId, { fresh: true })
+          : null;
+      looks.set(
+        id,
+        run().finally(() => looks.delete(id)),
+      );
+    }
+    return looks.get(id);
+  }
+
   async function verifiedMember(req, { user, tokenHash }, fresh) {
     const { organizationId, name } = user.company;
     let answer = await membership.ask(user.id, organizationId, { fresh });
-    if (answer.access === 'paused' && (await freshness.look(membership.numberOf(user.id))))
-      answer = await membership.ask(user.id, organizationId, { fresh: true });
+    if (answer.access === 'paused') answer = (await askAgain(user, organizationId)) ?? answer;
     if (isClosing()) return null;
     // Read again: it may have ended meanwhile, and the answer has the organization's present name.
     if (answer.access === 'member') return activeSession(req);
@@ -151,7 +176,7 @@ function createLiveSessions({
     const { organizationId } = user.company;
     const answer = await membership.ask(user.id, organizationId);
     if (isClosing()) return false;
-    if (hasEnded(answer)) endAccess(user, organizationId);
+    if (hasEnded(answer)) tryEndAccess(user, organizationId);
     return answer.access === 'member' && !answer.suspended;
   }
 
@@ -159,7 +184,7 @@ function createLiveSessions({
     const { organizationId } = user.company;
     const answer = await membership.ask(user.id, organizationId).catch(() => null);
     if (answer && hasEnded(answer)) {
-      endAccess(user, organizationId);
+      tryEndAccess(user, organizationId);
       return 'membership';
     }
     if (answer?.access === 'member') return answer.role === 'viewer' ? 'review' : null;
@@ -173,7 +198,7 @@ function createLiveSessions({
     const { organizationId } = user.company;
     try {
       const answer = await membership.ask(user.id, organizationId);
-      if (hasEnded(answer)) endAccess(user, organizationId);
+      if (hasEnded(answer)) tryEndAccess(user, organizationId);
     } catch {
       return; // The next sweep closes it once the last answer is too old.
     }
@@ -198,7 +223,7 @@ function createLiveSessions({
     await Promise.all(
       [...new Map(people.map(user => [user.id, user])).values()].map(async user => {
         const answer = await membership.ask(user.id, organizationId).catch(() => null);
-        if (answer && hasEnded(answer)) endAccess(user, organizationId);
+        if (answer && hasEnded(answer)) tryEndAccess(user, organizationId);
       }),
     );
     for (const tunnel of sockets)
