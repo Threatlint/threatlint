@@ -577,7 +577,7 @@ test('Scenario: Given a click, when a fresh sign-in is asked for, then the windo
   // Read before any await, so the window was opened within the click.
   assert.deepEqual(plain(calls[0]), {
     kind: 'open',
-    parts: ['', 'threatlint:sign-in', 'width=400,height=600'],
+    parts: ['', 'threatlint-sign-in', 'width=400,height=600'],
   });
   assert.equal(await signingIn, token);
   const { options, settings } = calls.find(call => call.kind === 'popup');

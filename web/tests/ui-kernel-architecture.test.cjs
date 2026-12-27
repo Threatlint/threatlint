@@ -630,7 +630,7 @@ const URL_SINKS = [
   ['auth0-client.js', "script.src = '/vendor/auth0-spa-js.js'", 'a fixed same-origin script'],
   [
     'auth0-client.js',
-    "window.open('', 'threatlint:sign-in', 'width=400,height=600')",
+    "window.open('', 'threatlint-sign-in', 'width=400,height=600')",
     'an empty window, which the Auth0 SDK sends to the sign-in page',
   ],
   [

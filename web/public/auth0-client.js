@@ -244,7 +244,7 @@
    * otherwise. The SDK asks for a new token each time and never answers an earlier one.
    */
   async function signInAgain() {
-    const popup = window.open('', 'threatlint:sign-in', 'width=400,height=600');
+    const popup = window.open('', 'threatlint-sign-in', 'width=400,height=600');
     if (!popup) throw new Error('Allow pop-ups for this page, then choose Connect again.');
     try {
       const { client, config } = await initialize();
