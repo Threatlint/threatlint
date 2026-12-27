@@ -250,8 +250,13 @@
 
   function gateway(company) {
     const INVITATIONS = '/api/access/invitations';
-    // Names for the sign-in providers an invitation can be claimed with; anything else is SSO.
-    const PROVIDERS = { github: 'GitHub' };
+    // Names for the sign-in providers an invitation can be claimed with; anything else is SSO. A saved
+    // claim may still name one whose sign-in was removed, and approving that account is refused.
+    const PROVIDERS = {
+      github: 'GitHub',
+      apple: 'unsupported Apple',
+      'google-oauth2': 'unsupported Google',
+    };
 
     function memberRow(member) {
       const { subject, userId, displayName, email, role, blocked } = member;

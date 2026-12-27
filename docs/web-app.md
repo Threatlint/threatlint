@@ -53,12 +53,14 @@ Apple sign-in was removed in the same way. The gateway no longer accepts `apple|
 
 Before you update, take `apple` out of `AUTH0_ENABLED_PROVIDERS`: a list that still names it fails startup. `AUTH0_APPLE_CONNECTION` is no longer read. Disable the `apple` connection for this SPA in Auth0 as well.
 
+Also check that every company has an administrator who signs in with GitHub. An administrator whose sign-in was removed, Apple or Google, no longer counts as the one a company must keep, so the last administrator who can still sign in cannot step down or be removed. If a company's only administrator used a removed sign-in, nobody in it can invite, approve or change roles. To recover it, add a GitHub account to the Auth0 organization, name its subject in `THREATLINT_ADMIN_SUBJECTS`, restart the gateway and sign in to that company with it. Use an account that no administrator has given a role there: a role assigned in Threatlint, which includes joining through an invitation, wins over this setting.
+
 ### SSO is hidden for now
 
 The login page does not offer enterprise SSO, and invitations name only GitHub. The support for it stays in the code:
 
 - A deployment that lists `sso` next to `github` starts as before. The gateway logs one line and leaves `sso` out of `GET /auth/config`, so no page offers it. A list that holds only `sso` fails startup, because the login page would offer nothing.
-- The gateway still accepts a verified enterprise identity, and open sessions continue. This hides SSO; it does not block it. People who signed in only with SSO find no button for it once their session ends. To block SSO, disable the enterprise connections for this SPA in Auth0.
+- The gateway still accepts a verified enterprise identity, and open sessions continue. This hides SSO; it does not block it. People who signed in only with SSO find no button for it once their session ends, administrators included, so give each company an administrator who signs in with GitHub first. To block SSO, disable the enterprise connections for this SPA in Auth0.
 - To offer it again, take `sso` out of `HIDDEN_PROVIDERS` in `web/lib/auth0-config.cjs`. The login page then shows **Continue with SSO**, which uses Auth0 Universal Login, where the tenant's connection discovery and enterprise policy select the provider.
 
 ### Moving off anonymous workspaces
