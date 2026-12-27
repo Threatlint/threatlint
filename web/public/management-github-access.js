@@ -103,7 +103,7 @@
   /**
    * What proves who connects. On the web the server asks for a sign-in that was made just now, and its
    * token goes only in this header. In the desktop app the server has the person's own sign-in.
-   * isRefused: the server did not take the last one, which may have been another account's.
+   * isRefused: the server did not take one of them, which may have been another account's.
    */
   let isRefused = false;
   async function proof() {
@@ -205,7 +205,7 @@
           return error.message;
         }
         const { link } = await send('connect', chosen, headers).catch(error => {
-          isRefused = error.code === 'sign_in_again';
+          isRefused ||= error.code === 'sign_in_again';
           throw error;
         });
         const to = link?.githubOrganization.login;

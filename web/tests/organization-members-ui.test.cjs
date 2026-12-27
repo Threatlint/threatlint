@@ -926,20 +926,20 @@ describe('Feature: the open organization is connected to a GitHub organization',
       assert.equal(JSON.stringify(elsewhere).includes(token), false);
     });
 
-    it('Scenario: Given a sign-in with another account, when the owner connects again, then GitHub is asked in any case, and no more once the server took the sign-in', async t => {
+    it('Scenario: Given a sign-in with another account, when the owner connects again, then GitHub is asked in any case, also after a try that failed for another reason', async t => {
       const asked = [];
       const p = await filledIn(t, async options => {
         asked.push(options.askGitHub);
         return crypto.randomBytes(24).toString('hex');
       });
-      for (const code of ['sign_in_again', 'not_an_owner', 'not_an_owner']) {
+      for (const code of ['not_an_owner', 'sign_in_again', 'sign_in_unavailable', 'not_an_owner']) {
         const refused = { status: 403, body: { error: `Refused: ${code}`, code } };
         p.instead.set(`${GITHUB}/connect`, async () => refused);
         p.connect().click();
         await until(() => !p.connect().disabled, 'the end of the step');
         assert.equal(refusalOf(p), `Refused: ${code}`);
       }
-      assert.deepEqual(asked, [false, true, false]);
+      assert.deepEqual(asked, [false, false, true, true]);
     });
 
     it('Scenario: Given a sign-in that was not finished, when the window closes, then nothing is sent and what was typed stays', async t => {

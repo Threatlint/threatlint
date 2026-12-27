@@ -674,23 +674,24 @@ describe('Feature: an owner connects a GitHub organization', () => {
     t.mock.method(Date, 'now', () => start + 11 * 60_000);
     const token = tokenOf(ALICE_GITHUB, { claims: { ...ago(0), exp: ago(-600).iat } });
     const [tickets, lines] = [callsOf(TICKET).length, logs.length];
-    signInService.isDown = true;
-    const { status, body } = await connect(alice, token);
-    assert.deepEqual(
-      [status, body],
-      [
-        503,
-        {
-          error: 'Your sign-in could not be checked just now. Try again shortly.',
-          code: 'sign_in_unavailable',
-        },
-      ],
-    );
+    const failures = [
+      () => {
+        throw new TypeError('fetch failed');
+      },
+      () => new Response(null, { status: 503 }),
+      address => (address.includes('jwks') ? new Response(null, { status: 429 }) : null),
+    ];
+    for (const fail of failures) {
+      signInService.fail = fail;
+      const { status, body } = await connect(alice, token);
+      assert.deepEqual([status, body.code], [503, 'sign_in_unavailable'], String(fail));
+      assert.equal(body.error, 'Your sign-in could not be checked just now. Try again shortly.');
+    }
     assert.equal(callsOf(TICKET).length, tickets);
-    assert.deepEqual(logs.slice(lines), [
-      'Organizations: a sign-in could not be checked, as the sign-in service did not answer.',
-    ]);
-    signInService.isDown = false;
+    const line =
+      'Organizations: a sign-in could not be checked, as the sign-in service did not answer.';
+    assert.deepEqual(logs.slice(lines), Array(failures.length).fill(line));
+    signInService.fail = null;
     assert.equal((await connect(alice, token)).status, 200);
   });
 

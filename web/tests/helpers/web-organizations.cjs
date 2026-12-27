@@ -135,12 +135,10 @@ async function startWebGateway(t) {
   const { project, stub, access, lookup, now, log, logs, closers } = context;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-web-gateway-'));
   const provider = createAuth0Fixture();
-  /** Whether the sign-in service answers. */
-  const signInService = { isDown: false };
-  const auth0Fetch = async (...request) => {
-    if (signInService.isDown) throw new TypeError('fetch failed');
-    return provider.fetch(...request);
-  };
+  /** fail(address) answers instead of the sign-in service, or throws, unless it is null. */
+  const signInService = { fail: null };
+  const auth0Fetch = async (...request) =>
+    signInService.fail?.(String(request[0])) ?? provider.fetch(...request);
   const { workers, ...seen } = await startWorkers();
   const bound = await boundPort();
   const origin = `http://127.0.0.1:${bound.port}`;
