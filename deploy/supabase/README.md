@@ -651,27 +651,29 @@ The migration creates the Postgres role `threatlint_gateway` without a login. A 
 
 Whoever has this string can act in every organization as any of its members, so treat a leak as an emergency. **To cut the gateway off**, also when its server is no longer yours, do all of this:
 
-1. Refuse new connections:
+1. If the gateway also had the project's secret key (`THREATLINT_SUPABASE_SECRET_KEY`), replace that first: it can do more than this role, and the other steps do not touch it. Create a new secret key in Project Settings → API Keys, then delete the old one. If it was the older `service_role` key, turn the legacy keys off there. Afterwards check that the project's Edge Functions still answer, and deploy them again if not.
+
+2. Refuse new connections of the role:
 
    ```sql
    alter role threatlint_gateway nologin;
    ```
 
-2. End those that are open. They would go on otherwise, whatever the password is:
+3. End those that are open. They would go on otherwise, whatever the password is:
 
    ```sql
    select pg_terminate_backend(pid) from pg_stat_activity where usename = 'threatlint_gateway';
    ```
 
-   Then look whether any is left. If one is, or the statement is refused, restart the database in the Dashboard's project settings:
+   Then look whether any is left. If one is, or the statement is refused, restart the database in the Dashboard's project settings, which ends every connection:
 
    ```sql
    select count(*) from pg_stat_activity where usename = 'threatlint_gateway';
    ```
 
-3. If the gateway also had the project's secret key (`THREATLINT_SUPABASE_SECRET_KEY`), replace that as well: it can do more than this role, and the steps before do not touch it. Create a new secret key in Project Settings → API Keys, then delete the old one. If it was the older `service_role` key, turn the legacy keys off there. Afterwards check that the project's Edge Functions still answer, and deploy them again if not. The other secrets on that server, such as Auth0's and the encryption keys, are no longer secret either.
-4. Set a new password (step 1 above) before you ever allow the login again.
-5. Look through the open invitations by email and revoke those that nobody made.
+4. Set a new password (step 1 of the setup above) before you ever allow the login again.
+5. If it was the server and not only the string, replace every other secret in its environment too: the secrets of Auth0 and of the mail service, and the password of the gateway's own database if it has one. Rotate `THREATLINT_SUPABASE_ENCRYPTION_KEY` only as in [step 7](#7-keys-backups-and-limits), with the old key as a previous one: what it sealed cannot be read without it. Whoever had this key could read the invited email addresses and names, so find out whether you have to report that.
+6. Look at what was changed since: `threatlint_private.events` lists it ([Limits and organizations](#limits-and-organizations)), and `public.threatlint_invitation_events` does for the invitations by email. A change made with a stolen login has the name of the member it was made for, so ask the administrators about members added, roles changed, and GitHub organizations connected or disconnected. Revoke the invitations nobody made.
 
 To change the password without a leak, set a new one, update the gateway, then restart it.
 
