@@ -801,7 +801,7 @@ function createOrganizations({
       const tried = Boolean(kept?.leaving.some(item => item.id === org));
       update(who, record => state.leaving(record, org, { now: now() }));
       try {
-        const send = () => notice.send(() => turn.call(method, { p_org: org }));
+        const send = () => notice.make(() => turn.call(method, { p_org: org }));
         await answered(turn, send, goneFrom(org));
       } catch (error) {
         if (unclear(error) || !session.isCurrent(who)) throw error;

@@ -10,9 +10,9 @@
  *     onAccessChanged(org) gets the organization's id, not a person: one change can end the places of
  *     others too. The step answers once what it returns has ended. Its failure is only logged, because
  *     the change was made
- *   step(org) -> { send(work), told(promise) }
- *     send()   runs work, the one call that changes something, and answers or throws as it does
- *     told()   the outcome of promise, after onAccessChanged() when send() may have changed something:
+ *   step(org) -> { make(work), told(promise) }
+ *     make()   runs work, the one call that changes something, and answers or throws as it does
+ *     told()   the outcome of promise, after onAccessChanged() when make() may have changed something:
  *              also when no answer came, as the project may have done it all the same
  */
 const { HttpError } = require('../http.cjs');
@@ -29,7 +29,7 @@ const isNotDone = error =>
 function createAccessChanges({ onAccessChanged = null, log = message => console.error(message) }) {
   function step(org) {
     let mayBeDone = false;
-    async function send(work) {
+    async function make(work) {
       try {
         const answer = await work();
         mayBeDone = true;
@@ -50,7 +50,7 @@ function createAccessChanges({ onAccessChanged = null, log = message => console.
       }
     }
     // finally() waits for tell(), and keeps the outcome.
-    return { send, told: promise => (onAccessChanged ? promise.finally(tell) : promise) };
+    return { make, told: promise => (onAccessChanged ? promise.finally(tell) : promise) };
   }
   return { step };
 }

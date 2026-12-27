@@ -28,7 +28,7 @@ async function step({ send, after = async () => 'answer', onAccessChanged }) {
   });
   const change = changes.step(ORG);
   const work = async () => {
-    if (send) await change.send(send);
+    if (send) await change.make(send);
     return after();
   };
   const outcome = await change.told(work()).then(

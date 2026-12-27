@@ -103,7 +103,7 @@ function createOrganizationTurns({
 
   async function change({ sync, changed }, { send, read, shown, own = false }) {
     try {
-      await changed.send(send);
+      await changed.make(send);
     } catch (error) {
       if (!unclear(error)) throw error;
       const answer = await read().catch(() => null);
