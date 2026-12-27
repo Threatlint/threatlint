@@ -102,9 +102,9 @@
     const slug = slugOf(user);
     return slug ? `/c/${slug}/` : '/';
   }
-  // How long signing out at the identity provider may take before the sign-in page says that it may not
-  // have ended there.
-  const PROVIDER_SIGN_OUT_MS = 15 * 1000;
+  // How long each part of a sign-out may take: ending the session here, and leaving for the identity
+  // provider, after which the sign-in page says that it may not have ended there.
+  const SIGN_OUT_MS = 15 * 1000;
   // While the person signs out: the session ends before the provider's does, and nothing that notices it
   // (the closed socket, a request) may load the sign-in page first. The provider would keep its session.
   let leaving = false;
@@ -202,6 +202,28 @@
       return false;
     }
   };
+  const NOT_SIGNED_OUT = 'Sign out could not complete. Please try again.';
+  const inTime = work =>
+    Promise.race([
+      work,
+      new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new Error(NOT_SIGNED_OUT)), SIGN_OUT_MS);
+      }),
+    ]);
+  /** Ends the session here. Fails only when it goes on, or when nobody knows. */
+  async function endSession() {
+    const request = profile.fetch('/auth/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      credentials: 'same-origin',
+    });
+    const response = await inTime(request).catch(() => null);
+    if (response?.ok || response?.status === 401) return;
+    // It may have ended before (409: no profile is left to compare), or its answer was lost.
+    const session = await inTime(askSession()).catch(() => null);
+    if (session?.status !== 401) throw new Error(NOT_SIGNED_OUT);
+  }
   /** Runs write once the page's own text is there to be replaced. */
   function whenParsed(write) {
     if (document.readyState === 'loading')
@@ -259,31 +281,21 @@
     signout.addEventListener('click', async () => {
       signout.disabled = true;
       leaving = true;
-      let sessionRevoked = false;
       try {
-        const response = await profile.fetch('/auth/logout', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-          credentials: 'same-origin',
-        });
-        if (!response.ok && response.status !== 401)
-          throw new Error('Sign out could not complete. Please try again.');
-        sessionRevoked = true;
-        channel?.postMessage({ type: 'session-changed' });
-        await Promise.race([
-          window.ThreatlintAuth.logout(),
-          new Promise((_resolve, reject) => setTimeout(reject, PROVIDER_SIGN_OUT_MS)),
-        ]);
+        await endSession();
       } catch (error) {
-        if (sessionRevoked) {
-          location.replace(`${loginPath()}?notice=provider-logout`);
-          return;
-        }
         leaving = false;
         signout.disabled = false;
         document.getElementById('web-profile-error').textContent = error.message;
         profile.check().catch(() => {});
+        return;
+      }
+      channel?.postMessage({ type: 'session-changed' });
+      try {
+        // It answers before the browser has left this page, which may still fail.
+        await inTime(window.ThreatlintAuth.logout().then(() => new Promise(() => {})));
+      } catch {
+        location.replace(`${loginPath()}?notice=provider-logout`);
       }
     });
   }

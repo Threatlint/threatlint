@@ -216,7 +216,8 @@ test('sign out revokes the application session before redirecting through Auth0 
   );
   await client.profile.ready;
   client.events['document:DOMContentLoaded']();
-  await nodes['web-signout'].handlers.click();
+  void nodes['web-signout'].handlers.click();
+  await settled();
   assert.deepEqual(order, ['revoke-cookie', 'auth0-logout']);
   assert.deepEqual(client.navigations, []);
 });
@@ -224,39 +225,58 @@ test('sign out revokes the application session before redirecting through Auth0 
 const settled = () => new Promise(resolve => setImmediate(resolve));
 
 describe('Feature: signing out waits for the identity provider before another page loads', () => {
-  /** A page whose person has chosen Sign out; provider ends the provider's sign-out. */
-  async function signingOut(logout) {
+  /**
+   * A page whose person has chosen Sign out. answer: what /auth/logout answers, an Error for a lost
+   * answer, null for none; ends: whether the session has ended all the same.
+   */
+  async function signingOut({
+    answer = response(204, null),
+    ends = true,
+    logout = async () => {},
+  }) {
     const nodes = Object.fromEntries(
       ['web-profile', 'web-profile-name', 'web-signout', 'web-profile-error'].map(id => [
         id,
         { textContent: '', handlers: {}, addEventListener: (type, run) => (nodes[id][type] = run) },
       ]),
     );
-    const provider = {};
-    const asked = { hasSession: true };
+    const now = { hasSession: true, providerCalls: 0 };
     const client = start(
       async url => {
-        if (url === '/auth/logout') {
-          asked.hasSession = logout.status !== 204;
-          return logout;
-        }
-        return asked.hasSession ? userResponse('alice') : response(401, {});
+        if (url !== '/auth/logout')
+          return now.hasSession ? userResponse('alice') : response(401, {});
+        now.hasSession = !ends;
+        if (answer instanceof Error) throw answer;
+        return answer ?? new Promise(() => {});
       },
-      { nodes, authLogout: () => new Promise(resolve => (provider.end = resolve)) },
+      {
+        nodes,
+        authLogout: () => {
+          now.providerCalls += 1;
+          return logout();
+        },
+      },
     );
     await client.profile.ready;
     client.events['document:DOMContentLoaded']();
-    const done = nodes['web-signout'].click();
+    void nodes['web-signout'].click();
     await settled();
-    return { client, nodes, provider, asked, done };
+    return { client, nodes, now };
+  }
+  /** Lets the time of the last part of the sign-out pass. */
+  async function runOut(client) {
+    const { callback, delay } = client.timers.at(-1);
+    assert.equal(delay, 15_000);
+    callback();
+    await settled();
   }
 
-  for (const [what, notice] of [
-    ['answers', []],
-    ['does not answer in time', ['/login?notice=provider-logout']],
+  for (const [what, logout] of [
+    ['is asked and the browser does not leave', async () => {}],
+    ['does not answer', () => new Promise(() => {})],
   ])
-    it(`Scenario: Given a sign-out whose provider ${what}, when the page notices that the session has ended, then ${notice.length ? 'only the notice loads, after 15 seconds' : 'it loads nothing itself'}`, async () => {
-      const { client, provider, done } = await signingOut(response(204, null));
+    it(`Scenario: Given a sign-out whose provider ${what}, when the page notices that the session has ended, then nothing loads for 15 seconds, and then the notice`, async () => {
+      const { client } = await signingOut({ logout });
       assert.equal(await client.profile.check(), false, 'the closed socket asks this');
       client.events.message({ data: { type: 'session-changed' } });
       let isAnswered = false;
@@ -264,20 +284,28 @@ describe('Feature: signing out waits for the identity provider before another pa
       await settled();
       assert.equal(isAnswered, false, 'no script hears of a 401 and leaves the page');
       assert.deepEqual([client.navigations, client.reloads], [[], 0]);
-      if (notice.length) {
-        assert.equal(client.timers[0].delay, 15_000);
-        client.timers[0].callback();
-      } else provider.end();
-      await done;
-      assert.deepEqual(client.navigations, notice);
+      await runOut(client);
+      assert.deepEqual(client.navigations, ['/login?notice=provider-logout']);
+    });
+
+  for (const [what, answer] of [
+    ['had ended before', response(409, { code: 'profile_changed' })],
+    ['ended and the answer was lost', new TypeError('Failed to fetch')],
+    ['ended without an answer', null],
+  ])
+    it(`Scenario: Given a session that ${what}, when the person signs out, then the provider's session ends too`, async () => {
+      const { client, now } = await signingOut({ answer });
+      if (!answer) await runOut(client);
+      assert.equal(now.providerCalls, 1);
+      assert.deepEqual(client.navigations, []);
     });
 
   it('Scenario: Given a sign-out that was refused, when the session ends later, then the page goes to the sign-in page again', async () => {
-    const { client, nodes, asked, done } = await signingOut(response(503, {}));
-    await done;
+    const { client, nodes, now } = await signingOut({ answer: response(503, {}), ends: false });
     assert.match(nodes['web-profile-error'].textContent, /could not complete/);
     assert.equal(nodes['web-signout'].disabled, false);
-    asked.hasSession = false;
+    assert.equal(now.providerCalls, 0);
+    now.hasSession = false;
     await client.profile.check();
     assert.deepEqual(client.navigations, ['/login']);
   });
