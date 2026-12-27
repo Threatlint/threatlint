@@ -31,7 +31,7 @@ describe('Feature: the gateway accepts only interactive federated sign-in claims
       true,
       'azp and client_id may both name the client',
     );
-    for (const sub of ['github|alice', 'apple|alice', 'samlp|acme|alice'])
+    for (const sub of ['github|alice', 'samlp|acme|alice'])
       assert.equal(signInClaimsAccepted({ ...VALID, sub }, EXPECTED), true, sub);
   });
 
@@ -61,6 +61,7 @@ describe('Feature: the gateway accepts only interactive federated sign-in claims
     for (const [name, claims] of [
       ['a database subject', { ...VALID, sub: 'auth0|database-user' }],
       ['a Google subject, whose sign-in was removed', { ...VALID, sub: 'google-oauth2|alice' }],
+      ['an Apple subject, whose sign-in was removed', { ...VALID, sub: 'apple|alice' }],
       ['a machine subject', { ...VALID, sub: 'fixture-client@clients' }],
       ['an empty subject', { ...VALID, sub: '' }],
       ['a subject with a space', { ...VALID, sub: 'github|alice smith' }],

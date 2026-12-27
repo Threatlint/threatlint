@@ -196,7 +196,7 @@ A key that is not 32 bytes in base64 stops the gateway at startup, and `journalc
 
 ## Configure Auth0 and verify the deployed app
 
-Set the SPA's allowed callback and logout URL to `https://app.threatlint.dev/`, and its allowed web origin to `https://app.threatlint.dev`. Keep the confirmed custom API audience `https://threatlint.dev/api`. Enable the approved GitHub, Apple and enterprise connections; disable database connections. For company entry points, enable the application's personal/business **Both** behavior and configure organization connections and explicit membership. Full settings are in the [Auth0 deployment guide](web-app.md#configure-auth0).
+Set the SPA's allowed callback and logout URL to `https://app.threatlint.dev/`, and its allowed web origin to `https://app.threatlint.dev`. Keep the confirmed custom API audience `https://threatlint.dev/api`. Enable the GitHub connection; disable the Apple and database connections. SSO is [hidden for now](web-app.md#sso-is-hidden-for-now). For company entry points, enable the application's personal/business **Both** behavior and configure organization connections and explicit membership. Full settings are in the [Auth0 deployment guide](web-app.md#configure-auth0).
 
 Verify the deployed release through the public hostname:
 

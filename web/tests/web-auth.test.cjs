@@ -114,7 +114,7 @@ it('never links profiles by matching email and keeps subjects case-sensitive and
   const profiles = [
     auth.establish(identity()),
     auth.establish(identity({ subject: 'github|user-123' })),
-    auth.establish(identity({ subject: 'apple|user-123' })),
+    auth.establish(identity({ subject: 'samlp|user-123' })),
     auth.establish(identity({ subject: 'oauth2|example|User-123' })),
     auth.establish(identity({ issuer: 'https://other.example.auth0.com/' })),
   ];
@@ -130,7 +130,7 @@ it('never links profiles by matching email and keeps subjects case-sensitive and
 it('accepts supported human identities and rejects database, passwordless and machine subjects', t => {
   const root = directory(t),
     auth = createAuth({ directory: root });
-  for (const strategy of ['apple', 'github', 'waad', 'ad', 'adfs', 'samlp', 'oidc', 'oauth2']) {
+  for (const strategy of ['github', 'waad', 'ad', 'adfs', 'samlp', 'oidc', 'oauth2']) {
     const profile = auth.establish(
       identity({ subject: `${strategy}|fixture`, email: undefined, displayName: undefined }),
     );
@@ -140,6 +140,7 @@ it('accepts supported human identities and rejects database, passwordless and ma
   const before = fs.readFileSync(path.join(root, 'identities.json'), 'utf8');
   for (const subject of [
     'google-oauth2|removed-provider',
+    'apple|removed-provider',
     'auth0|local',
     'email|passwordless',
     'sms|123',
@@ -370,6 +371,10 @@ for (const [label, fields] of [
       displayName: 'Legacy',
       company: { slug: 'acme', name: 'Acme', organizationId: 'org_Acme' },
     },
+  ],
+  [
+    'Apple account',
+    { subject: 'apple|legacy', email: 'legacy@example.test', displayName: 'Legacy' },
   ],
   [
     'anonymous workspace',

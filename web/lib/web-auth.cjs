@@ -10,9 +10,10 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const HEX_32 = /^[0-9a-f]{64}$/;
-const HUMAN_SUBJECT = /^(?:apple|github|waad|ad|adfs|samlp|oidc|oauth2)\|[^\x00-\x1f\x7f]+$/;
-// Google sign-in was removed. Saved Google users still load and can be revoked, but never hold a session.
-const RETIRED_SUBJECT = /^google-oauth2\|[^\x00-\x1f\x7f]+$/;
+const HUMAN_SUBJECT = /^(?:github|waad|ad|adfs|samlp|oidc|oauth2)\|[^\x00-\x1f\x7f]+$/;
+// Google and Apple sign-in were removed. Saved users of either still load and can be revoked, but never
+// hold a session.
+const RETIRED_SUBJECT = /^(?:google-oauth2|apple)\|[^\x00-\x1f\x7f]+$/;
 // Anonymous workspaces were removed. The gateway itself vouched for them, under an issuer no Auth0 tenant
 // can have. Saved ones still load and are never deleted, but no session opens them again.
 const ANONYMOUS_ISSUER = 'https://anonymous.threatlint.invalid/';

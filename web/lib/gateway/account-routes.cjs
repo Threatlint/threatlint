@@ -97,7 +97,7 @@ function registerAccountRoutes(
           })
         ) {
           return res.status(403).json({
-            error: 'Use GitHub, Apple, or an approved enterprise SSO connection for Threatlint.',
+            error: 'Sign in with GitHub to use Threatlint.',
           });
         }
         const identity = await auth0Client.getUserInfo({
@@ -264,7 +264,7 @@ function registerAccountRoutes(
           })
         )
           return res.status(403).json({
-            error: 'Use GitHub, Apple, or an approved enterprise SSO connection for Threatlint.',
+            error: 'Sign in with GitHub to use Threatlint.',
           });
         const session = await verifiedSession(req);
         if (!session)

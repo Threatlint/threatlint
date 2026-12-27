@@ -301,14 +301,14 @@ describe('Feature: the sign-in page offers only what is configured and locks whi
     'Scenario: Given only one provider is configured, when the page loads signed out, ' +
       'then only that provider can be used',
     async () => {
-      assert.deepEqual(IDENTITIES, ['github', 'apple', 'sso'], 'what login.html ships');
+      assert.deepEqual(IDENTITIES, ['github', 'sso'], 'what login.html ships');
       const ui = await signedOut({ enabledProviders: ['github'] });
       assert.deepEqual(shown(ui), ['github']);
       assert.deepEqual(enabled(ui), ['github']);
       assert.equal(busy(ui), 'false');
       assert.equal(text(ui, 'login-status'), '');
       assert.equal(text(ui, 'login-error'), '');
-      for (const name of ['apple', 'sso']) await press(identity(ui, name));
+      await press(identity(ui, 'sso'));
       assert.deepEqual(ui.logins, [], 'a provider that is not configured never starts a sign-in');
       identity(ui, 'github').click();
       await tick();
@@ -318,11 +318,11 @@ describe('Feature: the sign-in page offers only what is configured and locks whi
 
   it(
     'Scenario: Given different provider mixes, when the page loads signed out, ' +
-      'then the divider shows only between SSO and a social provider',
+      'then the divider shows only between SSO and GitHub',
     async () => {
       const divider = ui => ui.nodes['identity-sso-divider'].hidden;
-      const mixed = await signedOut({ enabledProviders: ['apple', 'sso'] });
-      assert.deepEqual(shown(mixed), ['apple', 'sso']);
+      const mixed = await signedOut({ enabledProviders: ['github', 'sso'] });
+      assert.deepEqual(shown(mixed), ['github', 'sso']);
       assert.equal(divider(mixed), false);
       assert.equal(divider(await signedOut({ enabledProviders: ['sso'] })), true);
       assert.equal(divider(await signedOut({ enabledProviders: ['github'] })), true);
@@ -354,7 +354,7 @@ describe('Feature: the sign-in page offers only what is configured and locks whi
       assert.equal(text(ui, 'login-error'), 'The sign-in window was closed.');
       assert.equal(text(ui, 'login-status'), '');
       assert.equal(busy(ui), 'false');
-      assert.deepEqual(enabled(ui), ['github', 'sso'], 'apple is not configured');
+      assert.deepEqual(enabled(ui), ['github', 'sso']);
     },
   );
 
@@ -553,7 +553,7 @@ describe('Feature: an invitation link joins its organization after sign-in', () 
     async () => {
       for (const [status, error] of [
         [410, 'This invitation is no longer valid. Ask your administrator to send a new one.'],
-        [403, 'Use GitHub, Apple, or an approved enterprise SSO connection for Threatlint.'],
+        [403, 'Sign in with GitHub to use Threatlint.'],
       ]) {
         const ui = await returned({ accept: () => response({ error }, { status }) });
         assert.equal(text(ui, 'login-error'), error, String(status));

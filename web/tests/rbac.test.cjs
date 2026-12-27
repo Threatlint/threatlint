@@ -511,6 +511,36 @@ it('lists and removes a saved Google member, never grants one access, and reload
   );
 });
 
+for (const retired of ['apple|legacy', 'google-oauth2|legacy'])
+  it(`does not count ${retired} as the administrator who stays, and still lets it be removed`, t => {
+    const directory = fixture(t),
+      admin = user(),
+      SUBJECT = 'github|admin',
+      identityOf = subject => ({ issuer: ISSUER, subject });
+    let control = createAccessControl({ directory, issuer: ISSUER });
+    // Saved as an administrator by a version that still accepted the provider.
+    for (const subject of [SUBJECT, 'github|legacy'])
+      control.grantCreator(identityOf(subject), ACME);
+    control.observe(admin, identityOf(SUBJECT));
+    const file = path.join(control.scopeDirectory(admin), 'access.json');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('github|legacy', retired));
+    control = createAccessControl({ directory, issuer: ISSUER });
+    const remote = [{ user_id: SUBJECT }, { user_id: retired }];
+    for (const merge of [false, true]) {
+      if (merge) control.mergeMembers(admin, remote, { issuer: ISSUER });
+      const lastOne = { status: 409, message: 'Keep at least one company administrator' };
+      assert.throws(
+        () => control.updateIdentity(admin, { ...identityOf(SUBJECT), role: 'viewer' }),
+        lastOne,
+      );
+      assert.throws(() => control.update(admin, { userId: admin.id, role: 'analyst' }), lastOne);
+      assert.throws(() => control.removeIdentity(admin, identityOf(SUBJECT)), lastOne);
+      assert.throws(() => control.acceptInvitation(identityOf(SUBJECT), ACME, 'viewer'), lastOne);
+    }
+    assert.deepEqual(control.removeIdentity(admin, identityOf(retired)), { removed: true });
+    assert.equal(control.role(admin), 'administrator');
+  });
+
 describe('Feature: an accepted invitation grants its role', () => {
   it('Scenario: Given a new identity, when its invitation is accepted, then the invited role is saved as an administrator assignment and kept through first login', t => {
     const control = createAccessControl({ directory: fixture(t), issuer: ISSUER }),

@@ -962,8 +962,8 @@ const AUTH_CONFIG = {
   clientId: 'render-proof-client',
   audience: 'https://api.render-proof.test',
   redirectUri: 'http://workbench.render-proof.test/',
-  enabledProviders: ['sso', 'apple', 'github'],
-  connections: { apple: 'apple', github: 'github' },
+  enabledProviders: ['sso', 'github'],
+  connections: { github: 'github' },
 };
 
 /**

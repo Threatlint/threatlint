@@ -261,19 +261,20 @@ function createAccessControl({
       throw fail('Only company administrators can manage members', 403);
     return load(actor);
   }
+  /**
+   * Keeps one administrator besides the member who loses the role. An administrator whose sign-in was
+   * removed (recordedSubject only) does not count as the one who stays: nobody can sign in as them.
+   */
   function guardLastAdministrator(state, member, nextRole) {
+    if (member?.role !== 'administrator' || nextRole === 'administrator') return;
     const active = currentMembers(state);
-    const counted =
-      member &&
-      active.some(item =>
-        member.subject ? key(item) === key(member) : item.userId === member.userId,
-      );
-    if (
-      counted &&
-      member.role === 'administrator' &&
-      nextRole !== 'administrator' &&
-      active.filter(item => item.role === 'administrator').length <= 1
-    ) {
+    const same = item =>
+      member.subject ? key(item) === key(member) : item.userId === member.userId;
+    const stays = item =>
+      item.role === 'administrator' &&
+      !same(item) &&
+      (!item.subject || permittedSubject(item.subject));
+    if (active.some(same) && !active.some(stays)) {
       throw fail('Keep at least one company administrator', 409);
     }
   }
