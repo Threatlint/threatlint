@@ -108,12 +108,22 @@ describe('Feature: creating Supabase users is a setting of its own', () => {
   const project = { THREATLINT_SUPABASE_SECRET_KEY: SECRET, THREATLINT_SUPABASE_URL: PROJECT };
 
   for (const value of [undefined, '', '0'])
-    it(`Scenario: Given the project and secret key that invitations use and the setting ${JSON.stringify(value)}, then no user is created`, () => {
+    it(`Scenario: Given the project and secret key that invitations use and the setting ${JSON.stringify(value)}, then no user is created, and only without the setting a line says so`, () => {
+      const lines = [];
+      const env = { ...project, THREATLINT_SUPABASE_CREATE_USERS: value };
       assert.equal(
-        createUsersConfig({ ...project, THREATLINT_SUPABASE_CREATE_USERS: value }),
+        createUsersConfig(env, line => lines.push(line)),
         null,
       );
+      assert.equal(lines.length, value === '0' ? 0 : 1);
+      assert.ok(
+        lines.every(line => /create no Supabase users/.test(line) && !line.includes(SECRET)),
+      );
     });
+
+  it('Scenario: Given no Supabase project at all, then nothing is logged', () => {
+    assert.equal(createUsersConfig({}, assert.fail), null);
+  });
 
   it('Scenario: Given the setting is 1, then the project and key are used', () => {
     assert.deepEqual(createUsersConfig({ ...project, THREATLINT_SUPABASE_CREATE_USERS: ' 1 ' }), {

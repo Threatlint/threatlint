@@ -54,7 +54,9 @@ function createWebApp(options = {}) {
   // THREATLINT_SUPABASE_CREATE_USERS is 1. options.supabaseUsers replaces the environment's settings;
   // false is off.
   const supabaseProject =
-    options.supabaseUsers === undefined ? createUsersConfig() : options.supabaseUsers || null;
+    options.supabaseUsers === undefined
+      ? createUsersConfig(process.env, logLine)
+      : options.supabaseUsers || null;
   const authShutdown = new AbortController();
   const tenantOrigin = `https://${configuration.domain}`;
   const csp = `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss: ${tenantOrigin}; frame-src ${tenantOrigin}; worker-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;

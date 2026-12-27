@@ -53,12 +53,17 @@ function supabaseUsersConfig(env = process.env) {
 
 /**
  * The project in which each GitHub sign-in gets a user, or null unless THREATLINT_SUPABASE_CREATE_USERS
- * is 1. Throws for another value, and when it is 1 without a secret key.
+ * is 1. Throws for another value, and when it is 1 without a secret key. The secret key alone once turned
+ * this on, so without the setting log gets one line.
  */
-function createUsersConfig(env = process.env) {
+function createUsersConfig(env = process.env, log = () => {}) {
   const value = String(env[CREATE_USERS_ENV] || '').trim();
   if (!['', '0', '1'].includes(value))
     throw new Error(`${CREATE_USERS_ENV} must be 1 (on) or 0 (off)`);
+  if (!value && String(env[SECRET_KEY_ENV] || '').trim())
+    log(
+      `GitHub sign-ins create no Supabase users: ${CREATE_USERS_ENV} is not set (1 creates them, 0 hides this line)`,
+    );
   if (value !== '1') return null;
   const project = supabaseUsersConfig(env);
   if (!project) throw new Error(`Set ${SECRET_KEY_ENV} as well as ${CREATE_USERS_ENV}`);

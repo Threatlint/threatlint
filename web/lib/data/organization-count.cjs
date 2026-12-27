@@ -213,7 +213,11 @@ async function countInDatabase(url, options) {
   }
 }
 
-const day = time => new Date(time).toISOString().slice(0, 10);
+/** The date of a time in milliseconds. A Workbench names it, so it may be past what a Date can hold. */
+function day(time) {
+  const date = new Date(time);
+  return Number.isNaN(date.getTime()) ? 'an unknown date' : date.toISOString().slice(0, 10);
+}
 
 /** The lines the command prints. Web addresses are left out unless names is set. */
 function describeCount({ where, organizations, unlisted }, { names = false } = {}) {
@@ -233,7 +237,7 @@ function describeCount({ where, organizations, unlisted }, { names = false } = {
       lines.push(
         `  Shared reports: ${reports.count}${reports.latest ? `, the latest from ${day(reports.latest)}` : ''}`,
       );
-    lines.push(`  Saved connections or settings: ${settings ? 'yes' : 'no'}`);
+    lines.push(`  Integration records (deleted ones included): ${settings ? 'yes' : 'no'}`);
     for (const problem of problems) lines.push(`  CHECK: ${problem}`);
   });
   if (unlisted)
@@ -243,7 +247,8 @@ function describeCount({ where, organizations, unlisted }, { names = false } = {
     );
   lines.push(
     '',
-    'Not counted: people who are members in Auth0 only and never opened the organization, and open invitations.',
+    'These are the records this gateway saved, not checked against Auth0 or Supabase: an organization or a member removed only there still counts.',
+    'Not counted: organizations this gateway never saw, people who never opened the organization, and open invitations.',
   );
   return lines;
 }

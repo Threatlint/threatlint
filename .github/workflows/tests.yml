@@ -86,6 +86,7 @@ jobs:
           - part: end to end and documents
             files: >-
               tests/documents-postgres.test.cjs
+              tests/organization-count.test.cjs
               tests/shared-library-e2e.test.cjs
           - part: connections and settings
             files: >-

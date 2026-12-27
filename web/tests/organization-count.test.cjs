@@ -177,6 +177,18 @@ describe('Feature: the lines of the count', () => {
   });
 });
 
+describe('Feature: a report with a creation time no date can hold', () => {
+  it('Scenario: Given such a report, when the count is described, then its date is unknown and the rest is shown', () => {
+    const [acme, beta] = EXPECTED;
+    const strange = { ...acme, reports: { count: 1, latest: Number.MAX_SAFE_INTEGER } };
+    const text = describeCount({
+      ...{ where: 'files', organizations: [strange, beta], unlisted: 0 },
+    }).join('\n');
+    assert.match(text, /Shared reports: 1, the latest from an unknown date/);
+    assert.match(text, /Organization 2/);
+  });
+});
+
 describe('Feature: the organizations-count command', () => {
   const run = (root, args = [], env = {}) =>
     promisify(execFile)(process.execPath, [COMMAND, ...args], {

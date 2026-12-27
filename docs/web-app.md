@@ -122,7 +122,7 @@ This is off unless you turn it on. The gateway can give everyone who signs in wi
 
 1. In the Supabase project, open **Project Settings → API Keys** and create a secret key (`sb_secret_…`) for the gateway. A legacy `service_role` key also works.
 2. Set `THREATLINT_SUPABASE_URL` to the project URL and `THREATLINT_SUPABASE_SECRET_KEY` to that key in the gateway's restricted service configuration. The key bypasses row-level security: never put it in `org.json`, an installer, the browser or a worker. Profile workers do not receive it.
-3. Set `THREATLINT_SUPABASE_CREATE_USERS=1`. The project and key alone create no users: [invitations](#invitations-and-organizations-in-supabase) use them too. Before this setting existed, they did.
+3. Set `THREATLINT_SUPABASE_CREATE_USERS=1`. The project and key alone create no users: [invitations](#invitations-and-organizations-in-supabase) use them too. Before this setting existed, they did, so a gateway that has them without the setting says at startup that it creates no users; set it to `0` to leave that line out.
 4. Restart the gateway. A key that is not a secret or `service_role` key, a missing URL, or a URL that is not a Supabase project host (see `THREATLINT_SUPABASE_ALLOWED_HOSTS`), or another value than `1` or `0` for the setting, stops startup with a message that names the setting.
 
 Only a GitHub sign-in creates a user, and only when GitHub marked the email verified. Enterprise SSO sign-ins do not. An email that already has a user is left as it is. If Supabase cannot be reached or refuses, sign-in still completes, the gateway logs the reason without the email address, and the person's next GitHub sign-in tries again.
@@ -307,7 +307,7 @@ Back up the database (`pg_dump --format=custom`) together with the state directo
 
 ## Count the organizations
 
-`web/organizations-count.cjs` prints how many organizations the gateway has and how much each is used: members with a saved role and how they sign in, administrators, people removed, shared reports with the date of the latest, and whether connections or settings are saved. It reads the gateway's own records, from PostgreSQL when `THREATLINT_DATABASE_URL` is set and from the state directory otherwise. It takes no lock, applies no migration and writes nothing, so it can run while the gateway serves.
+`web/organizations-count.cjs` prints how many organizations the gateway has and how much each is used: members with a saved role and how they sign in, administrators, people removed, shared reports with the date of the latest, and whether it has integration records (deleted ones included). It reads the gateway's own records, from PostgreSQL when `THREATLINT_DATABASE_URL` is set and from the state directory otherwise. It takes no lock, applies no migration and writes nothing, so it can run while the gateway serves.
 
 Run it on the server with the gateway's environment, as the service user and with the file system read-only:
 
@@ -317,7 +317,7 @@ sudo systemd-run --quiet --pipe --wait --uid=threatlint-web --gid=threatlint-web
   /usr/bin/env node /opt/threatlint/current/web/organizations-count.cjs
 ```
 
-The output holds numbers and dates only: no person, email address or organization name. Add `--names` to show each organization's web address (`/c/<slug>/`). A line that starts with `CHECK:` names something to look at, such as an organization without an administrator who signs in with GitHub. People who are members in Auth0 only and never opened the organization are not counted, and neither are open invitations.
+The output holds numbers and dates only: no person, email address or organization name. Add `--names` to show each organization's web address (`/c/<slug>/`). A line that starts with `CHECK:` names something to look at, such as an organization without an administrator who signs in with GitHub. The numbers are what this gateway saved, not checked against Auth0 or Supabase: an organization or a member removed only there still counts. Organizations this gateway never saw, people who never opened the organization, and open invitations are not counted.
 
 ## Shared findings and reports
 

@@ -7,6 +7,9 @@
  *
  *   node web/organizations-count.cjs [--names]
  */
+// Before anything can start a program: on Windows, search PATH only, never a working folder.
+require('./lib/program-search.cjs');
+
 const { stateDirectory } = require('./lib/web-state.cjs');
 const {
   countOrganizations,
@@ -41,7 +44,9 @@ main(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   error => {
-    console.error(`The organizations could not be counted: ${error.message}`);
+    // A refused connection to a host with two addresses has a code and no message.
+    const reason = error.message || error.code || 'the database did not answer';
+    console.error(`The organizations could not be counted: ${reason}`);
     process.exitCode = 1;
   },
 );
