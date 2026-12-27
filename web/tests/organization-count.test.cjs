@@ -255,15 +255,13 @@ describe('Feature: counting the organizations of a gateway on PostgreSQL', { ski
     /** Each table with its rows and the transaction that last wrote each. */
     const state = async () => {
       const { rows } = await admin.query(
-        'SELECT table_name AS name FROM information_schema.tables WHERE table_schema = $1 ORDER BY 1',
+        `SELECT table_name AS name, query_to_xml(format(
+           'SELECT xmin::text AS written_by, ctid::text AS place FROM %I.%I ORDER BY 2',
+           table_schema, table_name), false, false, '')::text AS rows
+         FROM information_schema.tables WHERE table_schema = $1 ORDER BY 1`,
         [schema],
       );
-      const tables = {};
-      for (const { name } of rows)
-        tables[name] = (
-          await admin.query(`SELECT xmin::text, ctid::text FROM ${schema}.${name} ORDER BY 2`)
-        ).rows;
-      return tables;
+      return Object.fromEntries(rows.map(each => [each.name, each.rows]));
     };
     return { url: url.href, state };
   }
