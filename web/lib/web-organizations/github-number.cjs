@@ -21,8 +21,9 @@
  *
  * All people of a gateway share GitHub's hourly allowance for callers without credentials, by GitHub's
  * documentation 60 requests for one address, also with the administrators' Find. So these questions take
- * at most perHour, those about one person at most perPerson, so nobody's Refresh uses up everybody's share,
- * and none is asked for a while after GitHub said that it is enough.
+ * at most perHour, those about one person at most perPerson, and those about people whose name is known
+ * leave a part for the others: nobody's Refresh keeps an invitation from somebody who has just signed in. And
+ * none is asked for a while after GitHub said that it is enough.
  */
 const { GITHUB_ID } = require('../shared-library/github-sign-in.cjs');
 
@@ -30,6 +31,8 @@ const SUBJECT = /^github\|([1-9][0-9]{0,15})$/;
 const HOUR = 60 * 60_000;
 const LIMITS = Object.freeze({
   perHour: 30,
+  /** Of perHour, for people whose name is known. */
+  againPerHour: 20,
   perPerson: 5,
   staleMs: 24 * HOUR,
   /** Between two questions about one person: after no answer, or by their own Refresh. */
@@ -49,7 +52,10 @@ function githubNumberOf(identity, ourIssuer) {
 
 function createGitHubNames({ lookup, now = Date.now, limits = {} }) {
   if (typeof lookup?.findById !== 'function') throw new TypeError('The names need the lookup');
-  const { perHour, perPerson, staleMs, againMs, pauseMs, people } = { ...LIMITS, ...limits };
+  const { perHour, againPerHour, perPerson, staleMs, againMs, pauseMs, people } = {
+    ...LIMITS,
+    ...limits,
+  };
   /** By number: { asked: [ms] in the last hour, at: ms of the last one, work, said: { login, name, freshAt } | null }, the last used ones last. */
   const known = new Map();
   /** When GitHub was asked in the last hour. */
@@ -67,7 +73,8 @@ function createGitHubNames({ lookup, now = Date.now, limits = {} }) {
   function mayAsk(entry) {
     asked = lately(asked);
     entry.asked = lately(entry.asked);
-    return asked.length < perHour && entry.asked.length < perPerson && now() >= pausedUntil;
+    const share = entry.said ? Math.min(againPerHour, perHour) : perHour;
+    return asked.length < share && entry.asked.length < perPerson && now() >= pausedUntil;
   }
 
   function entryOf(githubId) {

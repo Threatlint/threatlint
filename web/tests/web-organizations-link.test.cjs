@@ -145,6 +145,7 @@ describe('Feature: a call of the project', () => {
     ['is shut down', failure('57P01'), ['unavailable', '57P01'], true],
     ['breaks the connection', failure('08006'), ['unavailable', '08006'], true],
     ['is gone', failure('ECONNRESET', PASSWORD), ['unavailable', 'network'], true],
+    ['is gone as it is written to', failure('EPIPE'), ['unavailable', 'network'], true],
     ['does not answer', failure(null, 'Query read timeout'), ['unavailable', 'timeout'], true],
   ])
     it(`Scenario: Given a database that ${what}, when it is called, then the modules hear it as from the client, and the connection is ${isOver ? 'given up' : 'kept'}`, async t => {
@@ -198,6 +199,18 @@ describe('Feature: a call of the project', () => {
     assert.ok(limit > 0 && limit <= 3000);
     work.listeners.error(failure('ECONNRESET', PASSWORD));
     assert.deepEqual(seen.logs, ['Shared library: an idle database connection ended (network).']);
+  });
+
+  it('Scenario: Given a connection that is free too late, when access is asked for, then the query is not sent and the connection is kept', async t => {
+    const { link, seen } = linked(t, {
+      timings: { accessMs: 120 },
+      connect: () => new Promise(resolve => setTimeout(resolve, 100)),
+    });
+    assert.deepEqual(await failed(link.forPerson(ALICE).access('org_a')), [
+      'unavailable',
+      'timeout',
+    ]);
+    assert.deepEqual([seen.queries.length, seen.released], [0, [false]]);
   });
 
   it('Scenario: Given a link that closes, when it is called again, then nothing is sent', async t => {
@@ -276,18 +289,21 @@ describe('Feature: asking the GitHub access service', () => {
     await Promise.all([second, ...others]);
   });
 
-  it('Scenario: Given a caller’s time limit, when it is over before its turn or while the ticket is got, then the service is not asked', async t => {
+  it('Scenario: Given a caller’s time limit, when it is over before its turn or while the ticket is got, then each hears so at once, and the service is not asked', async t => {
     let release;
     const gate = new Promise(resolve => (release = resolve));
     const { link, seen } = linked(t, {
       answer: () => gate.then(() => ({ ticket: TICKET })),
     });
     const { invoke } = link.forPerson(ALICE);
-    const asked = [1, 2].map(() => failed(invoke('threatlint-github', connect, { timeout: 20 })));
-    await new Promise(resolve => setTimeout(resolve, 40));
-    release();
+    const asked = [1, 2].map(() => failed(invoke('threatlint-github', connect, { timeout: 90 })));
     assert.deepEqual(await Promise.all(asked), Array(2).fill(['unavailable', 'timeout']));
-    assert.deepEqual([seen.queries.length, seen.service.length], [1, 0]);
+    const next = invoke('threatlint-github', connect);
+    assert.equal(seen.queries.length, 1);
+    assert.ok(seen.queries[0].query_timeout <= 90);
+    release();
+    assert.deepEqual(await next, { ready: true });
+    assert.deepEqual([seen.queries.length, seen.service.length], [2, 1]);
   });
 });
 

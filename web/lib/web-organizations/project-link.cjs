@@ -45,6 +45,8 @@ const TIMINGS = Object.freeze({
   accessMs: 3000,
   /** A call of the GitHub access service whose caller names no time limit, ticket included. */
   serviceMs: 30_000,
+  /** With less than this left a query is not sent: giving it up would cost a good connection. */
+  enoughMs: 50,
 });
 /** Connections: the login may have 20 (deploy/supabase/README.md). */
 const CONNECTIONS = Object.freeze({ work: 8, access: 2 });
@@ -80,7 +82,8 @@ const SERVICE = 'threatlint-github';
 const WEB_SERVICE = 'threatlint-github-web';
 const ACTIONS = new Set(['status', 'check', 'connect']);
 const GITHUB_NUMBER = /^[1-9][0-9]{0,15}$/;
-const SQL_STATE = /^[0-9A-Z]{5}$/;
+/** Each of PostgreSQL's has a digit, and Node's EPIPE and EPERM have none. */
+const SQL_STATE = /^(?=.*[0-9])[0-9A-Z]{5}$/;
 /** After these the connection is not used again: it is broken, or the server ends it. */
 const CONNECTION_OVER = /^(?:08|57P)/;
 const TIMED_OUT = /timeout/i;
@@ -187,11 +190,14 @@ function createProjectLink({
     connection.on('error', onError);
     let isOver = false;
     try {
-      const { rows } = await connection.query({ ...statement, query_timeout: ms() });
+      const left = ms();
+      if (left < settings.enoughMs) throw timedOut();
+      const { rows } = await connection.query({ ...statement, query_timeout: left });
       const [{ result }] = rows;
       // A function that answers nothing gives '' or null, by the language it is written in.
       return result === '' ? null : result;
     } catch (error) {
+      if (error instanceof SupabaseError) throw error;
       const state = stateOf(error);
       isOver = !state || CONNECTION_OVER.test(state);
       throw failureOf(error);
@@ -201,8 +207,8 @@ function createProjectLink({
     }
   }
 
-  const call = (actor, name, args) =>
-    ask(pools.work, statementOf(name, actor, args), () => settings.callMs);
+  const call = (actor, name, args, ms = () => settings.callMs) =>
+    ask(pools.work, statementOf(name, actor, args), ms);
 
   // ── The GitHub access service ─────────────────────────────────────────────────────────────────
 
@@ -227,21 +233,29 @@ function createProjectLink({
     const { action, organization } = json;
     if (!ACTIONS.has(action)) throw new TypeError('An action of the GitHub access is required');
     const end = performance.now() + timeout;
-    return inLine(`${actor} ${action}`, async () => {
+    const left = () => end - performance.now();
+    const answer = inLine(`${actor} ${action}`, async () => {
       // Its caller has given up, and would not see what a late try to connect did.
-      if (performance.now() >= end) throw timedOut();
-      const { ticket } = await call(actor, 'github_ticket', {
-        p_action: action,
-        ...(action === 'connect' ? { p_org: organization } : {}),
-      });
-      const left = end - performance.now();
-      if (left <= 0) throw timedOut();
+      if (left() <= 0) throw timedOut();
+      const { ticket } = await call(
+        actor,
+        'github_ticket',
+        { p_action: action, ...(action === 'connect' ? { p_org: organization } : {}) },
+        () => Math.min(settings.callMs, left()),
+      );
+      if (left() <= 0) throw timedOut();
       return service.invoke(
         WEB_SERVICE,
         { ...json, ticket },
-        { secrets: [ticket, ...secrets], timeout: left },
+        { secrets: [ticket, ...secrets], timeout: left() },
       );
     });
+    // Its caller waits no longer than it said, also for its turn. The line goes on when the call has ended.
+    let timer;
+    const late = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => reject(timedOut()), timeout);
+    });
+    return Promise.race([answer, late]).finally(() => clearTimeout(timer));
   }
 
   // ── One person ────────────────────────────────────────────────────────────────────────────────
@@ -265,7 +279,7 @@ function createProjectLink({
       async access(org) {
         const end = performance.now() + accessMs;
         const statement = statementOf('access', githubId, { p_org: org });
-        return ask(pools.access, statement, () => Math.max(1, end - performance.now()));
+        return ask(pools.access, statement, () => end - performance.now());
       },
     });
   }

@@ -204,6 +204,16 @@ describe('Feature: who a person is to the organizations', () => {
     assert.ok(await names.nameOf('5'));
   });
 
+  it('Scenario: Given six people who press Refresh all the time, when somebody new signs in, then GitHub is still asked about them', async () => {
+    const { github, names, advance } = namesOver();
+    for (let n = 0; n < 5; n++) {
+      for (const githubId of ['1', '2', '3', '4', '5', '6']) await names.nameOf(githubId, 'all');
+      advance(MINUTE);
+    }
+    assert.equal(github.asked.length, 20);
+    assert.ok(await names.nameOf('7'));
+  });
+
   it('Scenario: Given GitHub that refuses or does not know the account, when a name is asked for, then it is unknown and never a failure, and a refusal gives GitHub a rest', async () => {
     const { github, names, advance } = namesOver();
     for (const result of ['unknown', 'not_a_person', 'unreachable', 'limited']) {
