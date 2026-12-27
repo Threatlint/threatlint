@@ -121,7 +121,7 @@ class GitHub:
     """
     Answers by kind and ref. A list of lists of analyses is given out one poll at a time, and a
     dictionary of alerts by ref. Packages are those of the commit under test, and base those of the
-    base branch of a pull request. Files are the tracked files of the commit under test, and known is
+    base branch of a pull request. History has the commits before the pushed one. Files are the tracked files of the commit under test, and known is
     what the advisory database has, by ecosystem and package@version, spelled exactly like this. By
     ecosystem alone, it is the list of all advisories, which otherwise names these packages.
     """
@@ -136,6 +136,7 @@ class GitHub:
         base=CLEAN,
         files=(),
         known=(),
+        history=(),
     ):
         self.analyses = {ref: list(polls) for ref, polls in analyses.items()}
         self.answers = {
@@ -143,6 +144,7 @@ class GitHub:
             "dependabot/alerts": dependencies,
             "git/matching-refs": branches,
             "dependency-graph/compare": packages,
+            "commits": [{"sha": commit} for commit in (HEAD, *history)],
             **{f"advisories {name}": answer for name, answer in dict(known).items()},
         }
         self.files = {**LOCKFILES, **dict(files)}
@@ -346,6 +348,62 @@ def test_given_a_newer_commit_was_analyzed_when_the_alerts_were_read_then_they_j
 
     assert (code, fix) == (GATE.NOT_EVALUATED, False)
     assert "A newer commit of refs/heads/main was analyzed" in rendered(report)
+
+
+RELEASE = {**PULL_REQUEST, "HEAD_REF": "dev"}
+
+
+def overtaken(dev, alerts=(), history=(OLD,)):
+    """GitHub after the analysis of another commit of the pull request arrived last."""
+    late = [analysis("python", OLD), analysis("python")]
+    return GitHub(
+        {MAIN: [[analysis("python", NEWER)]], PR_HEAD: [late], DEV: dev}, alerts, history=history
+    )
+
+
+@pytest.mark.parametrize(
+    "ref,state,changes,code",
+    [
+        # What CodeQL says on the pull request is about the older commit, so dev decides.
+        (PR_HEAD, "open", {}, 0),
+        (DEV, "open", {}, 1),
+        (DEV, "fixed", {}, 0),
+        # An alert of another tool on the pull request still counts.
+        (PR_HEAD, "open", {"tool": "Threatlint"}, 1),
+        (PR_MERGE, "open", {"tool": "Threatlint"}, 1),
+    ],
+)
+def test_given_an_older_analysis_that_arrived_last_when_dev_is_released_then_its_own_one_decides(
+    ref, state, changes, code
+):
+    # The analysis on dev is not there at once either.
+    dev = [[analysis("python", OLD)], [analysis("python"), analysis("python", OLD)]]
+    api = overtaken(dev, {ref: [code_alert(state=state, ref=ref, **changes)]})
+
+    assert check(api, RELEASE)[0] == code
+    assert api.now == GATE.POLL_SECONDS
+
+
+@pytest.mark.parametrize(
+    "env,dev,history,reason",
+    [
+        # Only dev has an analysis of its own.
+        ({**RELEASE, "HEAD_REF": "feature/x"}, [], (OLD,), f"an older commit of {PR_HEAD} arrived"),
+        (RELEASE, [analysis("python", OLD), analysis("python")], (OLD,), f"older commit of {DEV}"),
+        (RELEASE, [analysis("python", error="failed")], (OLD,), "ended with an error"),
+        (RELEASE, [analysis("python", OLD)], (OLD,), "did not finish within 10 minutes"),
+        # A commit that is not in the history of this one is not an older one.
+        (RELEASE, [analysis("python")], (), f"A newer commit of {PR_HEAD} was analyzed"),
+    ],
+    ids=["other-branch", "dev-too", "dev-failed", "dev-missing", "not-older"],
+)
+def test_given_no_analysis_that_is_surely_of_this_commit_when_judged_then_it_is_not_evaluated(
+    env, dev, history, reason
+):
+    code, report, fix = check(overtaken([dev], history=history), env)
+
+    assert (code, fix) == (GATE.NOT_EVALUATED, False)
+    assert reason in rendered(report)
 
 
 ALERT, ADVISORIES = "| high | Dependabot | 1 | [4]", "| {} | Dependency graph | {} |"

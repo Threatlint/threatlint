@@ -12,7 +12,7 @@ const { createWebApp } = require('../web-server.cjs');
 const { acquireStateLock } = require('../lib/web-state.cjs');
 const { ROLE_CLAIM } = require('../lib/rbac.cjs');
 const { createAuth0Fixture } = require('./helpers/auth0.cjs');
-const { closedPort: freePort } = require('./helpers/ports.cjs');
+const { boundPort } = require('./helpers/ports.cjs');
 const { temporaryDirectory } = require('./helpers/fs-env.cjs');
 
 const COMPANIES = [{ slug: 'acme', name: 'Acme', auth0OrganizationId: 'org_Acme123' }];
@@ -70,8 +70,9 @@ async function startGateway(t, { acquire } = {}) {
       await new Promise(resolve => upstream.close(resolve));
     },
   };
-  const port = await freePort();
-  const origin = `http://127.0.0.1:${port}`;
+  const bound = await boundPort();
+  t.after(() => bound.close());
+  const origin = `http://127.0.0.1:${bound.port}`;
   const provider = createAuth0Fixture();
   const web = createWebApp({
     directory: root,
@@ -85,7 +86,7 @@ async function startGateway(t, { acquire } = {}) {
     auth0Management: { clientId: '', clientSecret: '' },
   });
   t.after(() => web.close());
-  await new Promise(resolve => web.server.listen(port, '127.0.0.1', resolve));
+  await bound.serveOn(web.server);
 
   async function call(route, { cookie, method = 'GET', json, body, headers = {} } = {}) {
     const mutation = !['GET', 'HEAD'].includes(method);
