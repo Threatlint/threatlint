@@ -29,7 +29,10 @@ const [ACCESS, SYNC, OPEN, LEAVE, MEMBERS, TICKET] = [
   ...['threatlint_leave_organization', 'threatlint_members', 'threatlint_github_ticket'],
 ].map(callName);
 const DOWN = () => ({ status: 503, body: { message: 'down' } });
+const PAUSED = () => ({ status: 200, body: { access: 'paused' } });
 const SSO = { subject: 'samlp|acme|somebody' };
+/** The headers of a browser that loads a page. */
+const PAGE = { headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' } };
 
 /** Alice administers Acme and Beta, and Bob is an analyst of Acme. */
 async function acmeAndBeta(t) {
@@ -313,7 +316,7 @@ describe('Feature: a membership that ended or cannot be confirmed', () => {
 
   for (const [what, refuse, status, code] of [
     ['does not answer', DOWN, 503, 'access_unknown'],
-    ['says paused', () => ({ status: 200, body: { access: 'paused' } }), 409, 'paused'],
+    ['says paused', PAUSED, 409, 'paused'],
     ['says no', () => ({ status: 200, body: { access: 'lost' } }), 403, 'not_member'],
   ])
     it(`Scenario: Given a project that ${what} right after an open, when the session would change, then it stays, and the page’s status has its organization again`, async t => {
@@ -358,13 +361,139 @@ describe('Feature: a membership that ended or cannot be confirmed', () => {
     assert.deepEqual([paused.status, paused.body.code], [409, 'paused']);
     assert.match(paused.body.error, /member of Acme\./);
     assert.equal((await carol.socket()).status, 409);
-    assert.equal((await carol.get(SHARED)).status, 200);
+    // The page has the gateway's sentence, not the desktop's about reports that wait on this computer.
+    const { status, body } = await carol.post(`${STEP}/refresh`, { now: true });
+    assert.deepEqual([status, body.organization.startRefused], [200, paused.body.error]);
     const other = await carol.post(`${STEP}/open`, { organization: own.id });
     assert.equal(other.status, 200, JSON.stringify(other.body));
     assert.equal(await openIn(carol), own.id);
     delete stub.failures[TICKET];
     advance(MINUTE);
     assert.equal((await second.get('/api/scans')).status, 200);
+  });
+});
+
+describe('Feature: the pages learn of the shared organizations and of what became of theirs', () => {
+  it('Scenario: Given the shared organizations, when the configuration and the session are read, then both name them, and a company in the address changes nothing', async t => {
+    const { acme, enter, signIn, call } = await acmeAndBeta(t);
+    const configuration = await call('/auth/config');
+    assert.equal(configuration.status, 200);
+    assert.deepEqual(
+      [configuration.body.provider, configuration.body.organizations],
+      ['auth0', 'supabase'],
+    );
+    for (const slug of [acme.slug, 'nothing']) {
+      const { status, body } = await call(`/auth/config?company=${slug}`);
+      assert.deepEqual([status, body], [200, configuration.body], slug);
+    }
+    for (const browser of [await signIn(ALICE_GITHUB), await enter(ALICE_GITHUB, acme)])
+      assert.equal((await browser.get('/auth/session')).body.organizations, 'supabase');
+  });
+
+  for (const { code, status, refuse, isLate = false, location = '/login' } of [
+    { code: 'paused', status: 409, refuse: PAUSED },
+    { code: 'paused', status: 409, refuse: PAUSED, isLate: true },
+    { code: 'access_unknown', status: 503, refuse: DOWN },
+    { code: 'access_unknown', status: 503, refuse: DOWN, isLate: true },
+    { code: 'profile_capacity', status: 503, isLate: true, location: '/login?notice=full' },
+  ])
+    it(`Scenario: Given ${code} ${isLate ? 'while the worker starts' : 'at the gate'}, when a page is loaded, then the browser goes to the sign-in page, and any other request gets the refusal as before`, async t => {
+      const { acme, enter, stub, advance, web } = await acmeAndBeta(t);
+      const alice = await enter(ALICE_GITHUB, acme);
+      const begin = () => {
+        if (refuse) stub.failures[ACCESS] = refuse;
+        else throw Object.assign(new Error('All in use.'), { status, code, retryAfter: 30 });
+        advance(10_000);
+      };
+      const { acquire } = web.workers;
+      if (isLate)
+        t.mock.method(web.workers, 'acquire', async user => {
+          begin();
+          return acquire(user);
+        });
+      else begin();
+      const ask = (route, options) => {
+        if (isLate) {
+          delete stub.failures[ACCESS];
+          advance(10_000);
+        }
+        return alice.get(route, options);
+      };
+      const page = await ask(`/c/${acme.slug}/?next=https://evil.example/`, PAGE);
+      assert.deepEqual([page.status, page.headers.get('location')], [302, location]);
+      assert.equal(page.cookie, undefined);
+      const signIn = await ask(location, PAGE);
+      assert.equal(signIn.status, 200, 'the sign-in page itself sends nobody on');
+      for (const [route, options] of [
+        [`/c/${acme.slug}/`, { headers: { Accept: '*/*' } }],
+        ['/api/scans', PAGE],
+        ['/API/scans', PAGE],
+        ['/', { ...PAGE, json: {} }],
+      ]) {
+        const refused = await ask(route, options);
+        assert.deepEqual([refused.status, refused.body.code], [status, code], route);
+      }
+    });
+
+  for (const [code, status, refuse] of [
+    ['paused', 409, PAUSED],
+    ['access_unknown', 503, DOWN],
+  ])
+    it(`Scenario: Given an open organization that is ${code}, when the page asks for its session, then the answer names the user, and only a step from a page of that profile is taken`, async t => {
+      const { acme, beta, enter, signIn, call, stub, advance } = await acmeAndBeta(t);
+      const personal = await signIn(ALICE_GITHUB);
+      const alice = await enter(ALICE_GITHUB, acme);
+      const { id } = (await alice.get('/auth/session')).body.user;
+      stub.failures[ACCESS] = ({ body }) => (body.p_org === acme.id ? refuse() : null);
+      advance(10_000);
+      const answer = await alice.get('/auth/session');
+      const { error, ...rest } = answer.body;
+      assert.deepEqual([answer.status, rest], [status, { code, user: { id } }]);
+      assert.match(error, /Try again shortly\.$/);
+      assert.equal(answer.headers.get('retry-after'), code === 'paused' ? null : '5');
+      assert.deepEqual((await call('/auth/session')).body, { error: 'Sign in to continue' });
+
+      const open = profile =>
+        alice.post(
+          `${STEP}/open`,
+          { organization: beta.id },
+          { headers: { 'X-Threatlint-Profile': profile } },
+        );
+      const refused = await open(personal.user.id);
+      assert.deepEqual([refused.status, refused.body.code], [409, 'profile_changed']);
+      assert.equal((await open(id)).status, 200);
+      assert.equal(await openIn(alice), beta.id);
+    });
+
+  it('Scenario: Given a loss that the check of the sockets finds first, when the page asks for its session, then 401 says which access ended, another cookie hears nothing, and after a sign-out it is the plain 401', async t => {
+    const { project, acme, enter, signIn, at, call, advance } = await acmeAndBeta(t);
+    const bob = await enter(BOB_GITHUB, acme);
+    const socket = await bob.socket();
+    assert.equal(socket.status, 101);
+    project.end(acme, BOB_GITHUB);
+    advance(4000);
+    // Every sign-in has the sockets checked at once.
+    const carol = await signIn(CAROL_GITHUB);
+    await until(() => !socket.isOpen(), 'the end of the socket');
+
+    const plain = { error: 'Sign in to continue' };
+    for (let again = 0; again < 2; again++) {
+      const lost = await bob.get('/auth/session');
+      assert.equal(lost.status, 401);
+      assert.equal(lost.headers.get('x-threatlint-auth'), 'required');
+      assert.deepEqual(lost.body, {
+        ...{ error: 'Your access to Acme ended. Sign in again.', code: 'access_ended' },
+      });
+    }
+    const stranger = `threatlint_session=${crypto.randomBytes(32).toString('base64url')}`;
+    assert.deepEqual((await at(stranger).get('/auth/session')).body, plain);
+    assert.deepEqual((await call('/auth/session')).body, plain);
+    assert.equal(await openIn(carol), null);
+
+    const old = bob.cookie;
+    assert.equal((await bob.post('/auth/logout')).status, 200);
+    const after = await at(old).get('/auth/session');
+    assert.deepEqual([after.status, after.body], [401, plain]);
   });
 });
 

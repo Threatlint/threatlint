@@ -43,6 +43,9 @@ const READS = { organizations: ['refresh'], members: ['list', 'find'], githubAcc
 
 const refusal = (message, status, code) => Object.assign(new HttpError(message, status), { code });
 
+/** What somebody reads who lost the organization that their session had open. */
+const accessEndedText = name => `Your access to ${name} ended. Sign in again.`;
+
 const moved = message => (_req, res) =>
   res.status(409).json({ error: message, code: 'organizations_moved' });
 
@@ -123,7 +126,7 @@ function registerOrganizationRoutes(
     live.endAccess(user, organizationId);
     endSet(auth.logout(req));
     req.res.set('X-Threatlint-Auth', 'required');
-    throw refusal(`Your access to ${name} ended. Sign in again.`, 401, 'access_ended');
+    throw refusal(accessEndedText(name), 401, 'access_ended');
   }
 
   /** The modules of a person without a GitHub account: they see why, and can do nothing. */
@@ -191,11 +194,11 @@ function registerOrganizationRoutes(
     return modules;
   }
 
-  const notYet = moved(
-    'Organizations are not available on the web yet. Continue with your personal workspace.',
+  const underWorkspaces = moved(
+    'Your organizations are under Workspaces now. Reload this page, then open Workspaces.',
   );
-  app.use('/auth/organizations', notYet);
-  app.use('/auth/invitations', notYet);
+  app.use('/auth/organizations', underWorkspaces);
+  app.use('/auth/invitations', underWorkspaces);
   app.use(SHARED, admit, express.json({ limit: '8kb' }));
   registerSharedStatusRoutes(app, { sharedFor });
   registerSharedOrganizationRoutes(app, { sharedFor, log });
@@ -206,10 +209,7 @@ function registerOrganizationRoutes(
 
 function registerOrganizationAccess(app, { access }) {
   app.get('/api/access', (req, res) => res.json(access.access(req.threatlintSession.user)));
-  app.use(
-    '/api/access',
-    moved('Members cannot be managed on the web yet. Use the Threatlint desktop app.'),
-  );
+  app.use('/api/access', moved('Reload this page, then manage members in Settings > Access.'));
 }
 
-module.exports = { registerOrganizationRoutes, registerOrganizationAccess };
+module.exports = { registerOrganizationRoutes, registerOrganizationAccess, accessEndedText };
