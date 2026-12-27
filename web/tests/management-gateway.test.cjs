@@ -594,46 +594,92 @@ it('discovers and pulls ServiceNow only through the requesting member’s leased
   );
 });
 
-describe('Feature: A managed source reaches the member runtime as its activation input only', () => {
+describe('Feature: what the gateway hands to a member runtime', () => {
   const GATEWAY = path.join(__dirname, '..', 'lib', 'management-gateway.cjs');
   const ROUTES = path.join(__dirname, '..', 'lib', 'routes', 'management.cjs');
+  const HANDOFF = path.join(__dirname, '..', 'lib', 'scm-handoff.cjs');
+
+  /** The gateway's part alone over one worker, whose requests are in bodies. */
+  async function mounted(t, options = {}, workers = {}) {
+    const bodies = [];
+    const worker = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', chunk => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        bodies.push({ url: req.url, body: JSON.parse(body) });
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ id: 'active-source', provider: 'gitlab', account: 'acme' }));
+      });
+    });
+    await new Promise(resolve => worker.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => worker.close(resolve)));
+    const port = worker.address().port;
+    const lease = () => ({
+      worker: { port, workerPort: port, token: 'private-worker-transport' },
+      release: () => {},
+    });
+    // The route table is replaced by one that hands back the options the gateway gives it.
+    const { registerGatewayManagement } = loadPatched(GATEWAY, [], {
+      requires: {
+        [ROUTES]: {
+          registerManagementRoutes: (_app, given) => ({
+            ...given,
+            storeFor: async () => ({ state: { connections: [] } }),
+          }),
+        },
+        [HANDOFF]: { resolveHandoff: async () => ({ connections: ['minted'] }) },
+      },
+    });
+    const management = registerGatewayManagement(
+      { use: () => {} },
+      {
+        scopeDirectory: () => os.tmpdir(),
+        userForRequest: () => ({ id: 'member-1' }),
+        workers: { acquire: async () => lease(), leaseIfReady: () => lease(), ...workers },
+        ...options,
+      },
+    );
+    return { management, bodies };
+  }
+
+  for (const [what, confirmScm, connections] of [
+    ['is not asked', null, ['minted']],
+    ['says yes', async () => true, ['minted']],
+    ['says no', async () => false, []],
+    ['does not answer', async () => Promise.reject(new Error('gone')), []],
+  ])
+    it(`Scenario: Given minted connections, when the project ${what} about the member, then ${connections.length ? 'they are' : 'an empty list is'} handed over`, async t => {
+      const { management, bodies } = await mounted(t, { confirmScm });
+      await management.handScm({});
+      assert.deepEqual(bodies, [{ url: '/internal/management/scm', body: { connections } }]);
+    });
+
+  it('Scenario: Given a member whose worker does not run, when connections change under an open socket, then none is started for it, but a request starts one', async t => {
+    let started = 0;
+    const none = {
+      leaseIfReady: () => null,
+      acquire: async () => {
+        started += 1;
+        throw new Error('no more than this');
+      },
+    };
+    const { management } = await mounted(t, { confirmScm: async () => true }, none);
+    await management.handScm({}, { socket: true });
+    assert.equal(started, 0);
+    await management.handScm({});
+    assert.equal(started, 1);
+    const plain = await mounted(t, {}, none);
+    await plain.management.handScm({}, { socket: true });
+    assert.equal(started, 2, 'without the project it is as before');
+  });
 
   it(
     'Scenario: Given an activation input with further fields, when the gateway activates it, ' +
       'then the worker receives only the activation fields, never a password or private key',
     async t => {
-      const bodies = [];
-      const worker = http.createServer((req, res) => {
-        let body = '';
-        req.on('data', chunk => {
-          body += chunk;
-        });
-        req.on('end', () => {
-          bodies.push({ url: req.url, body: JSON.parse(body) });
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ id: 'active-source', provider: 'gitlab', account: 'acme' }));
-        });
-      });
-      await new Promise(resolve => worker.listen(0, '127.0.0.1', resolve));
-      t.after(() => new Promise(resolve => worker.close(resolve)));
-      const port = worker.address().port;
-      // The route table is replaced by one that hands back the options the gateway gives it.
-      const { registerGatewayManagement } = loadPatched(GATEWAY, [], {
-        requires: { [ROUTES]: { registerManagementRoutes: (_app, options) => options } },
-      });
-      const options = registerGatewayManagement(
-        { use: () => {} },
-        {
-          scopeDirectory: () => os.tmpdir(),
-          userForRequest: () => ({ id: 'member-1' }),
-          workers: {
-            acquire: async () => ({
-              worker: { port, workerPort: port, token: 'private-worker-transport' },
-              release: () => {},
-            }),
-          },
-        },
-      );
+      const { management: options, bodies } = await mounted(t);
       const extra = {
         baseUrl: 'https://git.corp.example',
         apiBase: 'https://git.corp.example/api',
