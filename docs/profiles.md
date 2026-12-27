@@ -102,7 +102,7 @@ Organization creation does not enable automatic membership. Invite each teammate
 
 ## Manage members and access
 
-Organization administrators can open **Settings → Roles & access** to see every member, including people who have not opened the Workbench yet.
+Organization administrators can open **Settings → Access** to see every member, including people who have not opened the Workbench yet.
 
 1. To add a teammate, enter their email address under **Invite a member**, choose a role (Viewer by default), then choose **Send invitation**. They do not need to have signed in before.
 2. They get an email from support@threatlint.dev with a link that works once and lasts 7 days. They open it and sign in with GitHub, Apple or your single sign-on.

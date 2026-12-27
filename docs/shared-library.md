@@ -170,7 +170,7 @@ The role applies in Threatlint Desktop as in the browser, while the organization
 
 ### See and change the members
 
-**Settings → Roles & access** lists the members of the open organization: each person's name, GitHub username and role, who added them and when, and who has not accepted yet. Every member sees it. Administrators also see the open invitations with the day they expire, and change who is in:
+**Settings → Access** lists the members of the open organization: each person's name, GitHub username and role, who added them and when, and who has not accepted yet. Every member sees it. Administrators also see the open invitations with the day they expire, and change who is in:
 
 1. Under **Add a member**, enter a GitHub username, choose the role, and choose **Find**. Threatlint asks GitHub who that is and shows the name and the account number.
 2. Check that it is the right person, then choose **Add @octocat**. Only that account can join, also if its username changes later.
@@ -183,7 +183,7 @@ The role applies in Threatlint Desktop as in the browser, while the organization
 
 An organization can be connected to one GitHub organization. Its members then get in without an invitation. This works in the desktop app and with `npm start`, once the library owner has set it up ([Members of a GitHub organization](../deploy/supabase/README.md#members-of-a-github-organization-migration-0008)). Until then nothing of it shows.
 
-**If you are a member of the GitHub organization**, sign in to Threatlint with GitHub. The organization is in your list, and there is nothing to accept. If someone has already invited you, you answer that invitation instead.
+**If you are a member of the GitHub organization**, sign in to Threatlint with GitHub. The organization is in your list, and there is nothing to accept. If you joined the GitHub organization while Threatlint was open, choose **Check for invitations** in the organization's menu. Threatlint can wait up to 5 minutes before it looks on GitHub again, so if yours is not there yet, try again a little later. If someone has already invited you, you answer that invitation instead.
 
 - Threatlint knows you by the number of your GitHub account. Outside collaborators, billing managers and people whose GitHub invitation is still open do not get in this way.
 - If you leave the GitHub organization, you lose the access again. That usually takes minutes, and at most about an hour, or up to 24 hours while GitHub does not answer. An administrator can remove you at once.
@@ -191,7 +191,7 @@ An organization can be connected to one GitHub organization. Its members then ge
 - An organization may be missing from your list because GitHub could not be asked. Threatlint then says so and offers **Try again**.
 - GitHub may confirm you, and you still do not get in: the organization has no free place, the team library takes in no more new people today, or there is an open invitation for your username, which you find by signing in with GitHub again. Threatlint says which it is, but not which organization. Administrators are not told, so ask one of them when there is no free place.
 
-**To connect one**, you have to be an administrator who was added or invited, or who created the organization, and an owner of the GitHub organization. Under **Settings → Roles & access → GitHub organization**:
+**To connect one**, you have to be an administrator who was added or invited, or who created the organization, and an owner of the GitHub organization. Under **Settings → Access → GitHub organization**:
 
 1. Choose **Install … on GitHub** and install the Threatlint app in the GitHub organization. The app can read who its members are, and nothing else.
 2. Enter the name of the GitHub organization as it is in its address, such as `acme-corp`.
