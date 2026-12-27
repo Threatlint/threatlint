@@ -388,7 +388,7 @@ It refuses to run without 0006 and records `'0007'`. It can be applied again, an
 
 ## 14. Access through a GitHub organization (migration 0008)
 
-An organization can be linked to one GitHub organization whose owners installed the project's Threatlint GitHub App. Its members then get into the organization without an invitation, and lose that access when they leave the GitHub organization. The desktop app shows and changes the link; the web gateway's entrances to it are in §16. Its functions follow the same rules, as those are in `op_*`.
+An organization can be linked to one GitHub organization whose owners installed the project's Threatlint GitHub App. Its members then get into the organization without an invitation, and lose that access when they leave the GitHub organization. The desktop app and the web app show and change the link; the web gateway's entrances to it are in §16. Its functions follow the same rules, as those are in `op_*`.
 
 The database never asks GitHub. The Edge Function `threatlint-github` (`functions/threatlint-github/`) holds the App's private key, asks, and records the answers through `threatlint_svc_*`. It decides nothing about rights here.
 
@@ -509,7 +509,7 @@ EXECUTE for `threatlint_gateway`, `p_actor` first, as in §7.
 
 `functions/threatlint-github-web/` is the service of §14 with another way to know who calls. Each request has a `ticket` in its body and no token of Supabase, so Supabase's own check of a JWT is off for it. The ticket's action, and for `connect` its organization, must be those of the request.
 
-To connect, a ticket is not enough: it proves that the gateway asks, not that the person is there. The request also has `personToken`, the access token of the person's own sign-in to the web app. The function checks its signature with the keys of the Auth0 tenant, its issuer, audience, application and times, that it was given at most five minutes ago, and that its subject is `github|<number>` with the ticket's number. Otherwise the answer is `sign_in_again`, and the ticket is used up. Without the settings of the sign-in `connect` answers `not_configured`; `status` and `check` need none.
+To connect, a ticket is not enough: it proves that the gateway asks, not that the person is there. The request also has `personToken`, the access token of the person's own sign-in to the web app. The function checks its signature with the keys of the Auth0 tenant, its issuer, audience, application and times, that it was given at most five minutes ago, and that its subject is `github|<number>` with the ticket's number. Otherwise the answer is `sign_in_again`, and the ticket is used up. Without the settings of the sign-in `connect` answers `not_configured`; `status` and `check` need none. The gateway checks the token first, with one minute less for its age, so that a wrong one uses up no ticket (`web/lib/gateway/organization-routes.cjs`).
 
 ### What a gateway's login can do
 
