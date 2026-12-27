@@ -176,7 +176,7 @@ const jiraAdapter = {
     },
   }),
   createdId: response => response.key,
-  async close(ctx, connection, id, note) {
+  async prepareClose(ctx, connection, id) {
     if (!connection.closeTransitionId)
       throw new HttpError(
         'Configure the Jira false-positive close transition ID before closing tickets',
@@ -191,6 +191,8 @@ const jiraAdapter = {
         'The configured Jira transition must be available and lead to a Done status',
         409,
       );
+  },
+  async close(ctx, connection, id, note) {
     await ctx.request(`/issue/${segment(id)}/transitions`, {
       method: 'POST',
       body: {

@@ -108,6 +108,7 @@ function registerManagementRoutes(app, options = {}) {
             error instanceof HttpError
               ? error.message
               : 'Integration management could not complete. Check server configuration.',
+          ...(isRefusal(error) && error.code ? { code: error.code } : {}),
         });
       }
     };
@@ -910,7 +911,12 @@ function registerManagementRoutes(app, options = {}) {
           store.save();
           return { finding: publicFinding(closed), verified: true };
         } catch (error) {
-          store.audit(actor(req), 'finding.close-false-positive', row.id, 'unconfirmed');
+          store.audit(
+            actor(req),
+            'finding.close-false-positive',
+            row.id,
+            isRefusal(error) ? 'rejected' : 'unconfirmed',
+          );
           store.save();
           throw error;
         }

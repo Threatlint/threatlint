@@ -856,6 +856,32 @@ describe('Feature: a change that waited is asked about again', () => {
     });
 });
 
+describe('Feature: a worker that starts is handed only what its member may still use', () => {
+  it('Scenario: Given an administrator whose worker starts for a triage, when they may only view from then on, then it is handed empty lists', async t => {
+    const f = await fixture(t);
+    const admin = await f.signIn('admin', COMPANY.auth0OrganizationId, 'administrator');
+    const other = await f.signIn('other', COMPANY.auth0OrganizationId, 'administrator');
+    const post = ({ cookie }, route, json) => f.call(route, { method: 'POST', cookie, json });
+    const saved = await post(admin, '/api/management/connections', {
+      ...{ name: 'Issues', kind: 'tracker', provider: 'github-issues', repository: 'acme/app' },
+      token: 'fixture-token-only',
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    f.acquired.length = 0;
+    let release;
+    f.gate.start = new Promise(resolve => (release = resolve));
+    const triage = post(other, '/api/issue-trackers/github-issues/triage', { references: '7' });
+    while (!f.acquired.length) await new Promise(setImmediate);
+    const role = { userId: other.body.user.id, role: 'viewer' };
+    assert.equal((await post(admin, '/api/access/members', role)).status, 200);
+    release();
+    assert.equal((await triage).status, 403);
+    assert.deepEqual(f.seen, [
+      { url: '/internal/management/trackers', body: { connections: [], choices: [] } },
+    ]);
+  });
+});
+
 describe('Feature: Connect on the gateway tests a shared connection before the organization saves it', () => {
   it(
     'Scenario: Given an administrator, an analyst and a Parameter Store reference, when each asks ' +

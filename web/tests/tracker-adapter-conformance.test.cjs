@@ -513,13 +513,9 @@ for (const [id, fixture] of Object.entries(TICKET_FIXTURES)) {
     it('Scenario: Given an open ticket, when close runs through its context, then every mutation stays on its own host with its own Authorization', async () => {
       const { fetchImpl, calls } = recorder(fixture.closeAnswer);
       const before = adapter.normalize(connection, fixture.row(fixture.goodId));
-      await adapter.close(
-        context(adapter, connection, fetchImpl),
-        connection,
-        fixture.goodId,
-        'Review evidence',
-        before,
-      );
+      const ctx = context(adapter, connection, fetchImpl);
+      await adapter.prepareClose?.(ctx, connection, fixture.goodId);
+      await adapter.close(ctx, connection, fixture.goodId, 'Review evidence', before);
       assertOwnRequests(adapter, fixture, calls);
     });
 

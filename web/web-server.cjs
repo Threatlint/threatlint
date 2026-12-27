@@ -487,7 +487,7 @@ function createWebApp(options = {}) {
     const session = await verifiedSession(req).catch(error => {
       // Auth0 does not answer: said as the gate says it.
       if (error.code !== 'organization_management_unavailable') throw error;
-      throw new HttpError(error.message, error.status);
+      throw Object.assign(new HttpError(error.message, error.status), { code: error.code });
     });
     if (!session) throw new HttpError('Sign in to continue', 401);
     const { permissions } = access.permissionsFor(session.user);

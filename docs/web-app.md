@@ -162,7 +162,7 @@ What is different from organizations in Auth0:
 - **People sign in with GitHub.** Only a GitHub account can be in an organization. Somebody who signs in another way has a personal workspace.
 - **Signing in opens the personal workspace.** An organization is opened afterwards. The gateway then asks the project and, for a member, replaces the browser session by one with that organization, which lives no longer than the one before. The old cookie stops working.
 - **`/c/<slug>/` serves only the organization that the session has open.** Every other address goes to the login page, whether there is such an organization or not.
-- **The project alone decides who may do what.** `THREATLINT_ADMIN_SUBJECTS`, the roles claim, the companies file, the Auth0 Management settings and roles saved on the gateway have no effect in organizations. The routes `/auth/organizations`, `/auth/invitations` and `/api/access/` (but `GET /api/access`) answer 409 with code `organizations_moved`.
+- **The project alone decides who may do what.** `THREATLINT_ADMIN_SUBJECTS`, the roles claim, the companies file, the Auth0 Management settings and roles saved on the gateway have no effect in organizations. The routes `/auth/organizations`, `/auth/invitations` and `/api/access/` (but `GET /api/access`) answer 409 with code `organizations_moved`, and whoever may not use them by role still gets 403.
 - **The gateway does not start while it still has organizations of Auth0.** They cannot be moved yet, and their people would lose them without a word. [Count them](#count-the-organizations) first.
 
 What the project says of a member holds within seconds. The gateway asks again after 3 seconds and counts an answer for at most 9:
@@ -177,7 +177,7 @@ What the project says of a member holds within seconds. The gateway asks again a
 
 A review or a chat that runs over a socket ends when that socket is closed. Review sets, scanner sets, imports and jobs are the work in the background. A change of a connection or a tracked finding that waits for another one, or for a provider, is asked about again before it is made. A pause or an outage ends no session: everything opens again when there is an answer, and personal workspaces are not touched by either. Somebody whose organization is paused can still open another one, or `/login?workspace=personal`. The gateway asks GitHub about people who use the web app every 20 minutes, so a membership through GitHub is not paused while GitHub answers.
 
-GitHub answers a gateway without credentials about 60 questions an hour, so administrators share **Find**: 10 usernames an hour for one person and 25 for all. When these are used up, Find says that GitHub does not answer for now. An invitation by username works all the same. Changing or removing somebody who was found that way and has not accepted yet may need a question too, and then has to wait.
+GitHub answers a gateway without credentials about 60 questions an hour, so administrators share **Find**: 10 usernames an hour for one person and 25 for all, of which the last 10 are for people who have asked fewer than three times. When these are used up, Find says that GitHub does not answer for now. An invitation by username works all the same. Changing or removing somebody who was found that way and has not accepted yet may need a question too, and then has to wait.
 
 ## Organization access controls
 

@@ -197,13 +197,15 @@ async function createIssue(connection, finding, { onCreated, beforeWrite, ...net
   if (onCreated) await onCreated(id);
   return getIssue(connection, id, network);
 }
-/** beforeWrite() as in createIssue. */
+/** beforeWrite() as in createIssue. It is asked for a closed ticket too: the caller records the closure. */
 async function closeIssue(connection, id, note, { onClosed, beforeWrite, ...network } = {}) {
   const adapter = adapterFor(connection, 'closeIssue');
   const before = await getIssue(connection, id, network);
-  if (before.closed) return { ...before, alreadyClosed: true };
+  const ctx = contextFor(adapter, connection, network);
+  if (!before.closed) await adapter.prepareClose?.(ctx, connection, id);
   await beforeWrite?.();
-  await adapter.close(contextFor(adapter, connection, network), connection, id, note, before);
+  if (before.closed) return { ...before, alreadyClosed: true };
+  await adapter.close(ctx, connection, id, note, before);
   // Record only an acknowledged closing mutation. A failed or merely attempted request cannot
   // justify reclassifying a ticket that a later read finds closed by somebody else.
   if (onClosed) await onClosed();

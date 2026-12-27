@@ -22,15 +22,17 @@ const AVIT_REQUEST =
   /^\/api\/(?:sidekick\/(?!jobs\/).+|sidekick\/jobs|scanners\/[^/]+\/resolve|mcp)\/?$/i;
 
 /** A bounded private call into the current user's isolated worker. The organization registry
- * stays at the gateway; source credentials enter only the requesting member's runtime. */
+ * stays at the gateway; source credentials enter only the requesting member's runtime. A body may be an
+ * async function: it is asked once the worker runs, as a start may take long. */
 async function workerCall(workers, user, pathname, body) {
   const lease = await workers.acquire(user);
   // Only runningOnly() answers null.
   if (!lease) return null;
   try {
     const { worker } = lease;
+    const content = typeof body === 'function' ? await body() : body;
     return await new Promise((resolve, reject) => {
-      const payload = body === undefined ? null : JSON.stringify(body);
+      const payload = content === undefined ? null : JSON.stringify(content);
       let settled = false;
       const finish = (error, value) => {
         if (settled) return;
@@ -116,19 +118,6 @@ function registerGatewayManagement(
     scmChanged = () => {},
   },
 ) {
-  /** workers as workerCall takes them: once the worker runs, req is confirmed again before it is sent any. */
-  const confirmed = req => ({
-    async acquire(user) {
-      const lease = await workers.acquire(user);
-      try {
-        await confirmChange(req);
-        return lease;
-      } catch (error) {
-        lease.release();
-        throw error;
-      }
-    },
-  });
   // This router is mounted after session, organization and role checks and before the worker proxy.
   app.use('/api/management', express.json({ limit: '128kb' }));
   // A connection saved, connected, made default or deleted changes what the organization's open sockets
@@ -167,12 +156,10 @@ function registerGatewayManagement(
     // The activation input (connection-activation.cjs): a PAT row's own token or a minted one, never a
     // password or private key, and only the activation fields.
     activateSource: (req, input) =>
-      workerCall(
-        confirmed(req),
-        userForRequest(req),
-        '/internal/management/source',
-        pickActivation(input),
-      ),
+      workerCall(workers, userForRequest(req), '/internal/management/source', async () => {
+        await confirmChange(req);
+        return pickActivation(input);
+      }),
   });
   const network = {
     fetchImpl: integrations.fetchImpl,
@@ -213,7 +200,7 @@ function registerGatewayManagement(
   // rows (prepareHandoff: each provider's default, plus the row ?connection= names) over the private
   // worker transport, as activateSource hands it a source, and every connection triage may name, by id
   // and name only (trackerChoices). The request body is left unread for the proxy. When the registry
-  // cannot be read empty lists are handed over, so the worker keeps no row that may have been removed.
+  // cannot be read, or the member may not make the request any more, empty lists are handed over, so the worker keeps no row that may have been removed.
   app.use(async (req, _res, next) => {
     if (AVIT_REQUEST.test(req.path)) await handScm(req);
     if (!TRACKER_REQUEST.test(req.path)) return next();
@@ -225,15 +212,18 @@ function registerGatewayManagement(
       const rows = (await management.storeFor(req)).state.connections;
       connections = await prepareHandoff(rows, { connectionId });
       choices = trackerChoices(rows);
-      await confirmChange(req);
     } catch {
       connections = [];
       choices = [];
     }
     try {
-      await workerCall(confirmed(req), userForRequest(req), '/internal/management/trackers', {
-        connections,
-        choices,
+      await workerCall(workers, userForRequest(req), '/internal/management/trackers', async () => {
+        try {
+          await confirmChange(req);
+          return { connections, choices };
+        } catch {
+          return { connections: [], choices: [] };
+        }
       });
     } catch {
       /* The proxy reaches the worker next and answers its own error. */
