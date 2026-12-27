@@ -1250,6 +1250,33 @@ describe('Feature: the rendering proof compares two revisions section by section
     assert.deepEqual(kept.rasterNoise, []);
   });
 
+  it('Scenario: Given a page whose two renders differ when it is rendered again then the sides meet also when the browser alternates between two ways, and a real change never meets', async () => {
+    const rendering = (first, next) => {
+      const page = { count: 0, screenshot: first };
+      page.again = async () => ({ screenshot: next((page.count += 1)) });
+      return page;
+    };
+    // The two reports took one turn each, so the next one is the first way again.
+    let turn = 0;
+    const alternating = () => (turn++ % 2 ? 'bb' : 'aa');
+    const noisy = [rendering('aa', alternating), rendering('bb', alternating)];
+    const met = await compare.renderUntilMet(...noisy, 8);
+    assert.equal(met.base.isDisjointFrom(met.head), false);
+    assert.deepEqual(
+      noisy.map(page => page.count),
+      [2, 2],
+      'no render after they met',
+    );
+
+    const changed = [rendering('aa', () => 'aa'), rendering('bb', () => 'bb')];
+    const never = await compare.renderUntilMet(...changed, 8);
+    assert.deepEqual([[...never.base], [...never.head]], [['aa'], ['bb']]);
+    assert.deepEqual(
+      changed.map(page => page.count),
+      [8, 8],
+    );
+  });
+
   it('Scenario: Given breakpoints max-width 740 and 1000 and min-width 1600 when widths are derived then one width falls inside each band', () => {
     const css =
       '@media (max-width: 740px){a{}}@media(max-width:1000px){b{}}@media (min-width:1600px){c{}}';

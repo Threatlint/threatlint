@@ -2361,7 +2361,8 @@ whole file is already that static half.
 Adding a deferred script can reorder asynchronous work on the page, and the
 proof reports that as a DOM difference. Headless Chromium sometimes rasters
 the same page two ways. When a screenshot is the only difference, the proof
-renders that page again, up to four times on each side. It is set aside as
+renders that page again, up to eight times on each side, and the side that goes
+first changes each time. It is set aside as
 raster noise, and listed, only when both sides once produced the identical
 image.
 

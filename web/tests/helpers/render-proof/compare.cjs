@@ -447,6 +447,25 @@ function setAsideRasterNoise(result, hashes) {
   return { same: differences.length === 0, differences, rasterNoise };
 }
 
+/**
+ * Every screenshot hash of the two reports, which differ, and of up to times re-renders of each, until
+ * both sides have one in common: { base: Set, head: Set }. The side that goes first changes with every
+ * pair. With one that always did, a browser that alternates between its two ways would give each side
+ * the same one for ever.
+ */
+async function renderUntilMet(base, head, times) {
+  const seen = { base: new Set([base.screenshot]), head: new Set([head.screenshot]) };
+  const sides = [
+    [seen.base, base],
+    [seen.head, head],
+  ];
+  for (let pair = 0; pair < times && seen.base.isDisjointFrom(seen.head); pair++) {
+    for (const [hashes, report] of sides) hashes.add((await report.again()).screenshot);
+    sides.reverse();
+  }
+  return seen;
+}
+
 /** True when a difference may be raster noise and is worth re-rendering. */
 function loneScreenshot(result, difference) {
   return (
@@ -457,6 +476,7 @@ function loneScreenshot(result, difference) {
 
 module.exports = {
   loneScreenshot,
+  renderUntilMet,
   setAsideRasterNoise,
   parseAllowAssets,
   parseAllowCustomProperties,
