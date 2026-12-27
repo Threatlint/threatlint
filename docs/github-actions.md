@@ -201,6 +201,11 @@ its results as a public artifact.
 - A newer commit of the branch was analyzed first. The alerts then describe that commit, so use its
   run. For a desktop release, start **Desktop release** on `main`: a newer commit that changes only
   the docs starts none.
+- The analysis of an older commit of the branch arrived last, because two commits were pushed or merged
+  shortly after each other. The alerts then describe the older commit, and running the gate again does
+  not change that: push another commit, and wait for its gate before the next push. The pull request from
+  `dev` into `main` is not stuck by this: the gate then judges it by CodeQL's analysis of the same commit
+  on `dev`, for which it waits up to 10 more minutes.
 - The pull request comes from a fork. GitHub runs no CodeQL analysis for it: a maintainer who has read
   the change can push it to a branch of the repository.
 - Dependabot opened the pull request. GitHub's default CodeQL setup did not analyze any of its pull
