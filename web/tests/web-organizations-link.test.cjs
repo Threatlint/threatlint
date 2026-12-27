@@ -296,14 +296,27 @@ describe('Feature: asking the GitHub access service', () => {
       answer: () => gate.then(() => ({ ticket: TICKET })),
     });
     const { invoke } = link.forPerson(ALICE);
-    const asked = [1, 2].map(() => failed(invoke('threatlint-github', connect, { timeout: 90 })));
+    const asked = [1, 2].map(() => failed(invoke('threatlint-github', connect, { timeout: 300 })));
     assert.deepEqual(await Promise.all(asked), Array(2).fill(['unavailable', 'timeout']));
     const next = invoke('threatlint-github', connect);
     assert.equal(seen.queries.length, 1);
-    assert.ok(seen.queries[0].query_timeout <= 90);
+    assert.ok(seen.queries[0].query_timeout <= 300);
     release();
     assert.deepEqual(await next, { ready: true });
     assert.deepEqual([seen.queries.length, seen.service.length], [2, 1]);
+  });
+
+  it('Scenario: Given a ticket that comes with too little time left, when the service would be asked, then it is not', async t => {
+    const { link, seen } = linked(t, {
+      timings: { enoughMs: 250 },
+      answer: () => new Promise(resolve => setTimeout(resolve, 200, { ticket: TICKET })),
+    });
+    const { invoke } = link.forPerson(ALICE);
+    assert.deepEqual(await failed(invoke('threatlint-github', connect, { timeout: 400 })), [
+      'unavailable',
+      'timeout',
+    ]);
+    assert.deepEqual([seen.queries.length, seen.service.length], [1, 0]);
   });
 });
 

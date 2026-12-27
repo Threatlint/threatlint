@@ -45,7 +45,10 @@ const TIMINGS = Object.freeze({
   accessMs: 3000,
   /** A call of the GitHub access service whose caller names no time limit, ticket included. */
   serviceMs: 30_000,
-  /** With less than this left a query is not sent: giving it up would cost a good connection. */
+  /**
+   * With less than this left nothing is sent: giving a query up would cost a good connection, and the
+   * service would do what its caller no longer hears of.
+   */
   enoughMs: 50,
 });
 /** Connections: the login may have 20 (deploy/supabase/README.md). */
@@ -234,16 +237,17 @@ function createProjectLink({
     if (!ACTIONS.has(action)) throw new TypeError('An action of the GitHub access is required');
     const end = performance.now() + timeout;
     const left = () => end - performance.now();
+    let hasGivenUp = false;
     const answer = inLine(`${actor} ${action}`, async () => {
       // Its caller has given up, and would not see what a late try to connect did.
-      if (left() <= 0) throw timedOut();
+      if (hasGivenUp) throw timedOut();
       const { ticket } = await call(
         actor,
         'github_ticket',
         { p_action: action, ...(action === 'connect' ? { p_org: organization } : {}) },
         () => Math.min(settings.callMs, left()),
       );
-      if (left() <= 0) throw timedOut();
+      if (hasGivenUp || left() < settings.enoughMs) throw timedOut();
       return service.invoke(
         WEB_SERVICE,
         { ...json, ticket },
@@ -253,7 +257,10 @@ function createProjectLink({
     // Its caller waits no longer than it said, also for its turn. The line goes on when the call has ended.
     let timer;
     const late = new Promise((_resolve, reject) => {
-      timer = setTimeout(() => reject(timedOut()), timeout);
+      timer = setTimeout(() => {
+        hasGivenUp = true;
+        reject(timedOut());
+      }, timeout);
     });
     return Promise.race([answer, late]).finally(() => clearTimeout(timer));
   }
