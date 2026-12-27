@@ -753,7 +753,7 @@ describe('Feature: WebSocket upgrades outside the allowed URL are refused before
 
 describe('Feature: the sign-in claim checks refuse tokens the SDK accepts', () => {
   const SSO = {
-    error: 'Use GitHub, Apple, or an approved enterprise SSO connection for Threatlint.',
+    error: 'Sign in with GitHub to use Threatlint.',
   };
   const ORGANIZATION = {
     error: 'Sign in through this company’s Auth0 organization with an authorized membership.',

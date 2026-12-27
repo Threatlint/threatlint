@@ -96,7 +96,7 @@ describe('Feature: anonymous access is gone', () => {
     const { call, lines, saved, stored } = await upgradedGateway(t);
     assert.equal(lines.filter(line => /anonymous/i.test(line)).length, 1);
     const config = await call('/auth/config');
-    assert.deepEqual(config.body.enabledProviders, ['github', 'sso']);
+    assert.deepEqual(config.body.enabledProviders, ['github'], 'sso is hidden for now');
     assert.doesNotMatch(config.text, /anonymous/i);
     const unknown = await call('/auth/no-such-route', { method: 'POST' });
     const anonymous = await call('/auth/anonymous', { method: 'POST' });

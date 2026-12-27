@@ -135,7 +135,7 @@ function invitationMessage({ organization, inviter, role, url, email, expiresAt 
   const inviterLine = named ? `${inviterName} (${inviterEmail}) ` : `An administrator of ${name} `;
   const paragraphs = [
     `${inviterLine}invited you to join the ${name} organization in Threatlint as ${phrase}.`,
-    "Sign in with GitHub, Apple or your organization's single sign-on. You don't need a password, and you won't be asked to create an organization of your own.",
+    "Sign in with GitHub. You don't need a password, and you won't be asked to create an organization of your own.",
     `This invitation was sent to ${to}. If you sign in with an account that uses a different email address (for example, the email on your GitHub account), an administrator of ${name} will confirm that account before you get access.`,
     `This invitation expires on ${expires} and can be used once. If it has expired, ask your administrator to send a new one.`,
     "If you weren't expecting this invitation, you can ignore this email. Nothing happens unless you accept it.",

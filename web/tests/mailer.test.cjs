@@ -33,7 +33,7 @@ describe('Feature: the invitation email text', () => {
         'Accept the invitation:',
         URL_VALUE,
         '',
-        "Sign in with GitHub, Apple or your organization's single sign-on. You don't need a password, and you won't be asked to create an organization of your own.",
+        "Sign in with GitHub. You don't need a password, and you won't be asked to create an organization of your own.",
         '',
         'This invitation was sent to bob@acme.test. If you sign in with an account that uses a different email address (for example, the email on your GitHub account), an administrator of Acme Security will confirm that account before you get access.',
         '',

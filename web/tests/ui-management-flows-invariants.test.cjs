@@ -793,8 +793,8 @@ describe('Feature: organization members are listed, changed, removed and invited
   );
 
   const HELP =
-    "We'll email an invitation from support@threatlint.dev. They can join with GitHub, Apple or " +
-    "your single sign-on. If the account they use has a different email address, you'll be " +
+    "We'll email an invitation from support@threatlint.dev. They join with GitHub. " +
+    "If the account they use has a different email address, you'll be " +
     'asked to approve it.';
   const EXPIRES = '2026-12-25T14:00:00.000Z';
   const dana = {
@@ -975,7 +975,7 @@ describe('Feature: organization members are listed, changed, removed and invited
 
   it(
     'Scenario: Given claims without an email, by single sign-on, with a verified email or by a ' +
-      'removed account, when they render, then the account line says no email or SSO, only an ' +
+      'removed account, when they render, then the account line says no email, SSO or a removed provider, only an ' +
       'unverified email is flagged and a removed account says approval restores it',
     async () => {
       const claim = (id, claimedBy) => ({
@@ -990,7 +990,7 @@ describe('Feature: organization members are listed, changed, removed and invited
           [LIST]: () =>
             response({
               invitations: [
-                claim(1, { provider: 'apple', emailVerified: false }),
+                claim(1, { provider: 'github', emailVerified: false }),
                 claim(2, { provider: 'samlp', email: 'erin@acme.test', emailVerified: true }),
                 claim(3, {
                   provider: 'google-oauth2',
@@ -1010,10 +1010,11 @@ describe('Feature: organization members are listed, changed, removed and invited
       await f.ready();
       await until(() => pendingRows(f).length === 4);
       const [none, sso, retired, removed] = pendingRows(f);
-      assert.deepEqual(lines(none).slice(1), ['Accepted by Apple account no email']);
+      assert.deepEqual(lines(none).slice(1), ['Accepted by GitHub account no email']);
       assert.deepEqual(lines(sso).slice(1), ['Accepted by SSO account erin@acme.test']);
-      // Google sign-in was removed, so a google-oauth2 claim is not named as Google.
-      assert.deepEqual(lines(retired).slice(1), ['Accepted by SSO account erin@acme.test']);
+      assert.deepEqual(lines(retired).slice(1), [
+        'Accepted by unsupported Google account erin@acme.test',
+      ]);
       assert.deepEqual(lines(removed).slice(1), [
         'Accepted by GitHub account erin@acme.test',
         'This account was removed before. Approving it restores its access.',

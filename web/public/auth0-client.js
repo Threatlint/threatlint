@@ -135,13 +135,8 @@
       throw new Error(
         'That sign-in option is not configured for this workspace. Choose an available provider.',
       );
-    if (
-      provider !== 'sso' &&
-      (!['github', 'apple'].includes(provider) || !config.connections?.[provider])
-    )
-      throw new Error(
-        'That sign-in option is unavailable. Use your organization’s single sign-on.',
-      );
+    if (provider !== 'sso' && (provider !== 'github' || !config.connections?.[provider]))
+      throw new Error('That sign-in option is unavailable. Continue with GitHub.');
     const companySlug = config.company?.slug || null;
     if (companySlug) {
       try {

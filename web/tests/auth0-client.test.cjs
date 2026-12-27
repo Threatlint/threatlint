@@ -18,8 +18,8 @@ const publicConfig = {
   clientId: 'eysUAb8yPNapU4TXqRHpIfhSX4xC4Qqy',
   audience: 'https://threatlint.dev/api',
   redirectUri: 'https://app.threatlint.dev/',
-  connections: { apple: 'apple', github: 'github' },
-  enabledProviders: ['github', 'apple', 'sso'],
+  connections: { github: 'github' },
+  enabledProviders: ['github', 'sso'],
 };
 const plain = value => JSON.parse(JSON.stringify(value));
 function setup({
@@ -150,18 +150,17 @@ test('helper is inert on desktop and loads one bundled SDK only when authenticat
   });
 });
 
-test('GitHub and Apple redirects select the configured connections; SSO uses Universal Login', async () => {
+test('a GitHub redirect selects the configured connection; SSO uses Universal Login', async () => {
   const { auth, calls } = setup();
-  for (const provider of ['github', 'apple', 'sso']) await auth.login(provider);
+  for (const provider of ['github', 'sso']) await auth.login(provider);
   const redirects = calls.filter(call => call.kind === 'login');
-  assert.deepEqual(plain(redirects.slice(0, 2).map(call => call.options)), [
+  assert.deepEqual(plain(redirects.slice(0, 1).map(call => call.options)), [
     { appState: { companySlug: null }, authorizationParams: { connection: 'github' } },
-    { appState: { companySlug: null }, authorizationParams: { connection: 'apple' } },
   ]);
-  assert.deepEqual(plain(redirects[2].options), { appState: { companySlug: null } });
-  for (const provider of ['password', 'gitlab', 'google'])
+  assert.deepEqual(plain(redirects[1].options), { appState: { companySlug: null } });
+  for (const provider of ['password', 'gitlab', 'google', 'apple'])
     await assert.rejects(auth.login(provider), /not configured/);
-  assert.equal(calls.filter(call => call.kind === 'login').length, 3);
+  assert.equal(calls.filter(call => call.kind === 'login').length, 2);
 });
 
 test('callback processing relies on SDK validation, then exchanges only the access token in Authorization', async () => {
@@ -252,14 +251,14 @@ test('login page offers only social and SSO buttons and does not automatically r
   assert.doesNotMatch(html, /name="companySlug"|id="company-input"/);
   assert.deepEqual(
     [...html.matchAll(/data-identity="([^"]+)"/g)].map(match => match[1]),
-    ['github', 'apple', 'sso'],
+    ['github', 'sso'],
   );
   const nodes = Object.fromEntries(
     ['identity-options', 'login-status', 'login-error', 'company-form', 'identity-sso-divider'].map(
       id => [id, { textContent: '', setAttribute: () => {}, addEventListener: () => {} }],
     ),
   );
-  const buttons = ['github', 'apple', 'sso'].map(identity => ({
+  const buttons = ['github', 'sso'].map(identity => ({
     disabled: true,
     dataset: { identity },
     addEventListener: () => {},
@@ -333,7 +332,7 @@ function identityButtons(html) {
 
 function assertIdentityButtonsShipHiddenAndDisabled(html) {
   const buttons = identityButtons(html);
-  assert.deepEqual([...buttons.keys()].sort(), ['apple', 'github', 'sso']);
+  assert.deepEqual([...buttons.keys()].sort(), ['github', 'sso']);
   for (const [provider, attributes] of buttons) {
     assert.ok(attributes.has('hidden'), `${provider} ships hidden`);
     assert.ok(attributes.has('disabled'), `${provider} ships disabled`);
@@ -366,7 +365,7 @@ test('login options remain hidden until configuration resolves and GitHub-only d
       ],
     ),
   );
-  const buttons = ['github', 'apple', 'sso'].map(identity => ({
+  const buttons = ['github', 'sso'].map(identity => ({
     hidden: true,
     disabled: true,
     dataset: { identity },

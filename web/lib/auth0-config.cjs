@@ -5,11 +5,16 @@ const DEFAULTS = Object.freeze({
   clientId: 'eysUAb8yPNapU4TXqRHpIfhSX4xC4Qqy',
   audience: 'https://threatlint.dev/api',
 });
-const PROVIDERS = new Set(['github', 'apple', 'sso']);
+const PROVIDERS = new Set(['github', 'sso']);
+// Hidden for now: a deployment may list these, but no page offers them. Everything behind them stays
+// (the login page's button, the client's redirect, the enterprise subjects the gateway accepts), so
+// taking a provider out of this set offers it again.
+const HIDDEN_PROVIDERS = new Set(['sso']);
 /**
- * The public sign-in settings, which GET /auth/config answers. A provider list that names google or
- * gitlab fails, because the deployment would lose a sign-in it relies on. anonymous is ignored with one
- * log line instead: without it people still sign in with an account, so an upgrade never stops there.
+ * The public sign-in settings, which GET /auth/config answers. A provider list that names google, gitlab
+ * or apple fails, because the deployment would lose a sign-in it relies on. anonymous is ignored with one
+ * log line instead: without it people still sign in with an account, so an upgrade never stops there. A
+ * hidden provider is left out with one log line, and fails only when no other provider is listed.
  */
 function auth0Configuration(
   origin,
@@ -36,7 +41,6 @@ function auth0Configuration(
   )
     throw new Error('Invalid AUTH0_AUDIENCE');
   const connections = {
-    apple: env.AUTH0_APPLE_CONNECTION || 'apple',
     github: env.AUTH0_GITHUB_CONNECTION || 'github',
   };
   for (const value of Object.values(connections))
@@ -54,23 +58,30 @@ function auth0Configuration(
     );
   if (listedProviders.includes('gitlab'))
     throw new Error('GitLab sign-in was removed: take gitlab out of AUTH0_ENABLED_PROVIDERS');
-  const enabledProviders = listedProviders.filter(value => value !== 'anonymous');
-  const anonymousListed = enabledProviders.length !== listedProviders.length;
-  if (anonymousListed && !enabledProviders.length)
+  if (listedProviders.includes('apple'))
+    throw new Error('Apple sign-in was removed: take apple out of AUTH0_ENABLED_PROVIDERS');
+  const configuredProviders = listedProviders.filter(value => value !== 'anonymous');
+  const anonymousListed = configuredProviders.length !== listedProviders.length;
+  if (anonymousListed && !configuredProviders.length)
     throw new Error(
-      'Anonymous access was removed: replace anonymous with github, apple or sso in AUTH0_ENABLED_PROVIDERS',
+      'Anonymous access was removed: replace anonymous with github in AUTH0_ENABLED_PROVIDERS',
     );
   if (
-    !enabledProviders.length ||
-    enabledProviders.some(value => !PROVIDERS.has(value)) ||
-    new Set(enabledProviders).size !== enabledProviders.length
+    !configuredProviders.length ||
+    configuredProviders.some(value => !PROVIDERS.has(value)) ||
+    new Set(configuredProviders).size !== configuredProviders.length
   ) {
-    throw new Error('AUTH0_ENABLED_PROVIDERS must list configured providers: github, apple, sso');
+    throw new Error('AUTH0_ENABLED_PROVIDERS must list configured providers: github, sso');
   }
+  const enabledProviders = configuredProviders.filter(value => !HIDDEN_PROVIDERS.has(value));
+  if (!enabledProviders.length)
+    throw new Error('SSO sign-in is hidden for now: add github to AUTH0_ENABLED_PROVIDERS');
   if (anonymousListed)
     log(
       'Anonymous access was removed: anonymous in AUTH0_ENABLED_PROVIDERS is ignored. Take it out of the list.',
     );
+  if (enabledProviders.length !== configuredProviders.length)
+    log('SSO sign-in is hidden for now: the sign-in page does not offer sso.');
   return {
     provider: 'auth0',
     domain: domain.toLowerCase(),
@@ -83,10 +94,10 @@ function auth0Configuration(
 }
 
 // Explicitly reject database/passwordless/anonymous and machine identities, even when enabled in the tenant.
-const STRATEGIES = new Set(['apple', 'github', 'waad', 'ad', 'adfs', 'samlp', 'oidc', 'oauth2']);
+const STRATEGIES = new Set(['github', 'waad', 'ad', 'adfs', 'samlp', 'oidc', 'oauth2']);
 // Strategies whose sign-in was removed. Saved users, members and journals that carry them still load,
 // and administrators can still remove them, but they never sign in or gain access again.
-const RETIRED_STRATEGIES = new Set(['google-oauth2']);
+const RETIRED_STRATEGIES = new Set(['google-oauth2', 'apple']);
 function strategyOf(subject) {
   if (typeof subject !== 'string' || subject.length > 1024 || /[\x00-\x20\x7f]/.test(subject))
     return null;

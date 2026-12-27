@@ -250,8 +250,13 @@
 
   function gateway(company) {
     const INVITATIONS = '/api/access/invitations';
-    // Names for the sign-in providers an invitation can be claimed with; anything else is SSO.
-    const PROVIDERS = { github: 'GitHub', apple: 'Apple' };
+    // Names for the sign-in providers an invitation can be claimed with; anything else is SSO. A saved
+    // claim may still name one whose sign-in was removed, and approving that account is refused.
+    const PROVIDERS = {
+      github: 'GitHub',
+      apple: 'unsupported Apple',
+      'google-oauth2': 'unsupported Google',
+    };
 
     function memberRow(member) {
       const { subject, userId, displayName, email, role, blocked } = member;
@@ -363,7 +368,7 @@
 
     const add = {
       heading: 'Invite a member',
-      help: "We'll email an invitation from support@threatlint.dev. They can join with GitHub, Apple or your single sign-on. If the account they use has a different email address, you'll be asked to approve it.",
+      help: "We'll email an invitation from support@threatlint.dev. They join with GitHub. If the account they use has a different email address, you'll be asked to approve it.",
       label: 'Email address',
       input: { type: 'email', maxLength: 254 },
       roleLabel: 'Role for the invited member',
