@@ -37315,7 +37315,7 @@
           "Hosted web app"
         ],
         "summary": "Answers the public sign-in settings of this deployment.",
-        "description": "No sign-in is needed.",
+        "description": "No sign-in is needed. With organizations in Supabase, `organizations` says so, and `company` is ignored: everybody signs in alike and opens an organization afterwards.",
         "parameters": [
           {
             "name": "company",
@@ -37330,7 +37330,7 @@
         ],
         "responses": {
           "200": {
-            "description": "`provider`, `domain`, `clientId`, `audience`, `redirectUri`, `connections` and `enabledProviders`, and `company` when one was named.",
+            "description": "`provider`, `domain`, `clientId`, `audience`, `redirectUri`, `connections` and `enabledProviders`, and `company` when one was named; `organizations`: `supabase` with organizations in Supabase.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37384,6 +37384,13 @@
                           "type": "string"
                         }
                       }
+                    },
+                    "organizations": {
+                      "type": "string",
+                      "enum": [
+                        "supabase"
+                      ],
+                      "description": "Only with organizations in Supabase."
                     }
                   }
                 }
@@ -37391,7 +37398,7 @@
             }
           },
           "404": {
-            "description": "The company workspace does not exist."
+            "description": "The company workspace does not exist. Never with organizations in Supabase."
           }
         }
       }
@@ -37405,7 +37412,7 @@
         "summary": "Tells who is signed in with the session cookie, and what they may do.",
         "responses": {
           "200": {
-            "description": "`user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role` and `permissions`; also `explanation` for a viewer.",
+            "description": "`user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role` and `permissions`; also `explanation` for a viewer, or when the organization is suspended, and `organizations`: `supabase` with organizations in Supabase.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37474,7 +37481,14 @@
                     },
                     "explanation": {
                       "type": "string",
-                      "description": "Only for a viewer: why you may only view."
+                      "description": "Only when you may only view: the reason."
+                    },
+                    "organizations": {
+                      "type": "string",
+                      "enum": [
+                        "supabase"
+                      ],
+                      "description": "Only with organizations in Supabase."
                     }
                   }
                 }
@@ -37482,13 +37496,86 @@
             }
           },
           "401": {
-            "description": "Nobody is signed in."
+            "description": "Nobody is signed in. With organizations in Supabase, `access_ended`: your access to the organization of this session ended in the last ten minutes, and `error` names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "access_ended"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
           },
           "409": {
-            "description": "With organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one."
+            "description": "With organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. `user` has your `id`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "paused"
+                      ]
+                    },
+                    "user": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The signed-in profile. Send its `id` as `X-Threatlint-Profile` with the next step."
+                    }
+                  }
+                }
+              }
+            }
           },
           "503": {
-            "description": "`organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now."
+            "description": "`organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. `user` has your `id` then.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "organization_management_unavailable",
+                        "access_unknown"
+                      ]
+                    },
+                    "user": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The signed-in profile. Send its `id` as `X-Threatlint-Profile` with the next step."
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       },

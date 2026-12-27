@@ -268,7 +268,7 @@
     },
     "threatlint:member-changed": {
       "kind": "notice",
-      "summary": "An administrator removed someone from the open organization of the team library, or gave a member another role, on Settings > Roles & access. Also sent when the change was made and only the list could not be read again. Not sent by the web app, whose members have no GitHub account number.",
+      "summary": "An administrator removed someone from the open organization of the team library, or gave a member another role, on Settings > Roles & access. Also sent when the change was made and only the list could not be read again. In the web app it is sent only for a shared organization; the gateway's own members have no GitHub account number.",
       "dispatchers": ["management-members.js"],
       "listeners": ["management.js"],
       "detail": {
@@ -637,7 +637,7 @@
     },
     "threatlint:shared-library-ready": {
       "kind": "notice",
-      "summary": "shared-library.js has shown the first status of a team library whose sign-in is GitHub's, and window.ThreatlintSharedLibrary (its requests, status and dialogs) is there for shared-organizations.js. Never sent with the email code, nor in the web portal.",
+      "summary": "shared-library.js has shown the first status of a team library whose sign-in is GitHub's, and window.ThreatlintSharedLibrary (its requests, status and dialogs) is there for shared-organizations.js. In the web app it is sent only when the web app shares its organizations with the desktop app. Never sent with the email code.",
       "dispatchers": ["shared-library.js"],
       "listeners": ["shared-organizations.js"],
       "detail": null,

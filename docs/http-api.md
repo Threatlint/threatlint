@@ -5639,7 +5639,7 @@ These endpoints exist only in the web app.
 
 Answers the public sign-in settings of this deployment.
 
-No sign-in is needed.
+No sign-in is needed. With organizations in Supabase, `organizations` says so, and `company` is ignored: everybody signs in alike and opens an organization afterwards.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -5647,8 +5647,8 @@ No sign-in is needed.
 
 | Status | Answer |
 | --- | --- |
-| 200 | `provider`, `domain`, `clientId`, `audience`, `redirectUri`, `connections` and `enabledProviders`, and `company` when one was named. |
-| 404 | The company workspace does not exist. |
+| 200 | `provider`, `domain`, `clientId`, `audience`, `redirectUri`, `connections` and `enabledProviders`, and `company` when one was named; `organizations`: `supabase` with organizations in Supabase. |
+| 404 | The company workspace does not exist. Never with organizations in Supabase. |
 
 ### `GET /auth/session`
 
@@ -5656,10 +5656,10 @@ Tells who is signed in with the session cookie, and what they may do.
 
 | Status | Answer |
 | --- | --- |
-| 200 | `user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role` and `permissions`; also `explanation` for a viewer. |
-| 401 | Nobody is signed in. |
-| 409 | With organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. |
-| 503 | `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. |
+| 200 | `user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role` and `permissions`; also `explanation` for a viewer, or when the organization is suspended, and `organizations`: `supabase` with organizations in Supabase. |
+| 401 | Nobody is signed in. With organizations in Supabase, `access_ended`: your access to the organization of this session ended in the last ten minutes, and `error` names it. |
+| 409 | With organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. `user` has your `id`. |
+| 503 | `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. `user` has your `id` then. |
 
 ### `POST /auth/session`
 

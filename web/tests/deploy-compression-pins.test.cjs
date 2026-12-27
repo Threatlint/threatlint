@@ -148,6 +148,10 @@ describe('Feature: the static Content-Types that nginx compresses are pinned', (
  */
 const RESPONSE_CALLS = {
   'web-server.cjs': {
+    'return res.redirect(SIGN_IN_PAGES.get(error.code));':
+      'redirect: one of the fixed locations in SIGN_IN_PAGES, Express escapes it into a fixed body',
+    "Boolean(headers.accept?.includes('text/html'));":
+      'not a response: reads the Accept header, to tell a page load from a request of a page',
     "return res.redirect('/login');":
       'redirect: a fixed location, Express escapes it into a fixed body',
     'if (tokenHash) void sets?.end(tokenHash);':

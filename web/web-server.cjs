@@ -24,7 +24,7 @@ const { createRateLimiter } = require('./lib/gateway/rate-limits.cjs');
 const { createLiveSessions } = require('./lib/gateway/live-sessions.cjs');
 const { registerMemberRoutes } = require('./lib/gateway/member-routes.cjs');
 const { registerAccountRoutes } = require('./lib/gateway/account-routes.cjs');
-const { createMembership } = require('./lib/gateway/membership.cjs');
+const { createMembership, pausedAccess } = require('./lib/gateway/membership.cjs');
 const { createGithubFreshness } = require('./lib/gateway/github-freshness.cjs');
 const {
   registerOrganizationRoutes,
@@ -58,6 +58,20 @@ const { HttpError, LOOPBACK_HOSTS } = require('./lib/http.cjs');
 
 // The install's web/ folder: the sign-in pages and the packaged Auth0 SPA SDK are served from here.
 const webRoot = __dirname;
+/**
+ * With organizations in Supabase, where a page load goes when the Workbench cannot be opened now, by the
+ * code of the refusal. Fixed addresses that are served before the session gate, so none leads back here.
+ */
+const SIGN_IN_PAGES = new Map([
+  ['paused', '/login'],
+  ['access_unknown', '/login'],
+  ['profile_capacity', '/login?notice=full'],
+]);
+/** Whether a browser loads a page. The pages' own requests take any type, and get the refusal itself. */
+const isPageLoad = ({ method, path: route, headers }) =>
+  method === 'GET' &&
+  !route.toLowerCase().startsWith('/api/') &&
+  Boolean(headers.accept?.includes('text/html'));
 
 function createWebApp(options = {}) {
   const origin = webOrigin(
@@ -347,6 +361,7 @@ function createWebApp(options = {}) {
     sets = createModuleSets({
       ...{ link, lookup, names: createGitHubNames({ lookup }), project: shared.config.host },
       onAccessChanged: organizationId => live.recheck(organizationId),
+      pausedText: name => pausedAccess(name).message,
       log: logLine,
       ...(shared.now ? { now: shared.now } : {}),
     });
@@ -544,7 +559,9 @@ function createWebApp(options = {}) {
     beforeUpgrade: req => gatewayManagement.handScm(req, { socket: true }),
   });
   app.use(forward);
-  app.use((error, _req, res, _next) => {
+  app.use((error, req, res, _next) => {
+    if (shared && SIGN_IN_PAGES.has(error.code) && isPageLoad(req))
+      return res.redirect(SIGN_IN_PAGES.get(error.code));
     const status =
       Number.isInteger(error.status) && error.status >= 400 && error.status < 600
         ? error.status

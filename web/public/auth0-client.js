@@ -67,6 +67,8 @@
       throw new Error(
         'Sign-in callback does not match this application. Contact your administrator.',
       );
+    // Shared organizations: everybody signs in alike, on every page, and opens one afterwards.
+    if (config.organizations === 'supabase') return config;
     if (companySlug && (config.company?.slug !== companySlug || !config.company?.organizationId))
       throw new Error('Company sign-in is not configured. Contact your administrator.');
     return config;

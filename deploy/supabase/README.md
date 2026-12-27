@@ -408,7 +408,7 @@ commit;
 
 ### Members of a GitHub organization (migration 0008)
 
-With this, an organization in Threatlint can be connected to one GitHub organization. Everybody who is a member there gets in when they sign in to the desktop app, without an invitation, as an administrator unless the person who connects it chooses a lower role. Somebody who leaves the GitHub organization loses the access again. The web app still keeps its own organizations and does not use this; [migration 0010](#organizations-in-the-web-app-migration-0010) prepares it.
+With this, an organization in Threatlint can be connected to one GitHub organization. Everybody who is a member there gets in when they sign in to the desktop app, without an invitation, as an administrator unless the person who connects it chooses a lower role. Somebody who leaves the GitHub organization loses the access again. The web app keeps its own organizations by default. As [a trial](../../docs/web-app.md#organizations-in-supabase-trial) it can use these, with [migration 0010](#organizations-in-the-web-app-migration-0010).
 
 It has three parts: migration 0008, a GitHub App that you register once for the whole project, and the Edge Function `threatlint-github`, which holds the App's private key. Only the function for the web app ([migration 0010](#organizations-in-the-web-app-migration-0010)) can read that key too, once you deploy it. The App can read who is a member of an organization that installed it, and nothing else: no code, no repository. It is neither the OAuth App of [GitHub sign-in](#9-github-sign-in-in-the-desktop-releases) nor the App that connects repositories ([docs/github-app.md](../../docs/github-app.md)); do not reuse either.
 
@@ -528,7 +528,7 @@ order by m.id desc;
 
 ### Organizations in the web app (migration 0010)
 
-Migration 0010 is the database's part of using these organizations in the web app too: one list of organizations for both apps. **No release of the web app uses it yet**, so there is no need to apply it now. It changes nothing for the desktop app.
+Migration 0010 is the database's part of using these organizations in the web app too: one list of organizations for both apps. The web app uses it only as [a trial](../../docs/web-app.md#organizations-in-supabase-trial), so there is no need to apply it unless you want to try that. It changes nothing for the desktop app.
 
 It adds what the web gateway may ask: what somebody's access to an organization is at this moment, the connection with a GitHub organization, and **tickets**. The web app has no Supabase sign-in of a person, so the [function of 0008](#members-of-a-github-organization-migration-0008) could not know who asks. A ticket of the database tells it: good once, for a minute, for one person and one action. The migration also lets the role `threatlint_gateway` call the functions for invitations by email, so that a gateway needs no secret key of the project for them.
 

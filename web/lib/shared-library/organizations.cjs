@@ -138,7 +138,7 @@ const confirmedAgain = () =>
 const suspendedText = name =>
   `${name} is suspended by the library owner. You can read its reports, but you cannot start anything new there until that ends.`;
 
-const pausedText = name =>
+const pausedOnComputer = name =>
   `GitHub could not confirm that you are still a member of ${name}. Until it does, you cannot start anything new there, and your reports for it wait on this computer. Try again shortly.`;
 
 const signedOut = () => new SupabaseError('unavailable', 'signed_out', 'Not signed in');
@@ -248,7 +248,8 @@ function organizationFailure(error, { step = '', name = null, login = null } = {
 }
 
 /**
- * The organizations of session (createSharedSession), asked for through client. timers is
+ * The organizations of session (createSharedSession), asked for through client. pausedText(name) is the
+ * sentence for a paused one; the web app has its own, as no reports wait on a computer there. timers is
  * { setTimeout, clearTimeout }, timings some of TIMINGS; tests pass both. access says how the look at
  * GitHub went (github-access.cjs createGithubAccessCheck). onAccessChanged is told of a leave and a
  * deletion (access-changes.cjs).
@@ -258,6 +259,7 @@ function createOrganizations({
   client,
   access = null,
   onAccessChanged = null,
+  pausedText = pausedOnComputer,
   now = Date.now,
   timers = { setTimeout, clearTimeout },
   log = message => console.error(message),

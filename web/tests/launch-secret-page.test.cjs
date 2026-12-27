@@ -752,7 +752,7 @@ const OTHER_SINKS = {
   'fpreview-run.js': 2,
   'insights.js': 2,
   'launch-secret.js': 1,
-  'login.js': 4,
+  'login.js': 5,
   'management-github-access.js': 1,
   'management-members.js': 1,
   'management.js': 2,
@@ -762,7 +762,7 @@ const OTHER_SINKS = {
   'sidekick.js': 1,
   'sources-page.js': 1,
   'two-shell.js': 1,
-  'web-profile.js': 3,
+  'web-profile.js': 4,
   'workbench-false-positives.js': 1,
 };
 

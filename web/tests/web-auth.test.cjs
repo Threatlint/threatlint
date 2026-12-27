@@ -148,12 +148,40 @@ it('leaves the sessions it is told to when it revokes, and says which one a sign
   assert.deepEqual([auth.isLive(tokenHash), auth.logout({ headers: {} })], [false, null]);
 });
 
+it('Scenario: Given a loss, when a session is asked for, then the name of the organization is answered to that person’s own ones only', t => {
+  let time = Date.now();
+  const auth = createAuth({ directory: directory(t), now: () => time });
+  const company = { slug: 'acme', name: 'Acme', organizationId: 'org_Acme' };
+  const { issuer, subject } = identity();
+  const signOut = cookie => auth.logout(cookie);
+  for (const [what, { who = subject, isSpared = true, then = () => {} }, name] of [
+    ['one that ended', { isSpared: false }, 'Acme'],
+    ['one with a step under way, signed out after it', { then: signOut }, 'Acme'],
+    ['one with a step under way that goes on', {}, null],
+    ['another person’s with a step under way', { who: 'github|other', then: signOut }, null],
+    ['one replaced after the person’s own leave', { then: (_, hash) => auth.replace(hash) }, null],
+    ['one whose browser has signed out', { then: c => auth.forgetLoss(auth.logout(c)) }, null],
+    ['one asked for too late', { isSpared: false, then: () => (time += 600_000) }, null],
+  ]) {
+    const expiresAt = time + 3600_000;
+    const cookie = request(auth.establish(identity({ subject: who, company, expiresAt })).token);
+    const { tokenHash } = auth.authenticate(cookie);
+    const except = new Set(isSpared ? [tokenHash] : []);
+    auth.revoke({ issuer, subject, organizationId: company.organizationId, except });
+    then(cookie, tokenHash);
+    assert.equal(auth.accessEnded(cookie), name, what);
+  }
+  assert.equal(auth.accessEnded({ headers: {} }), null);
+});
+
 it('restores a stable issuer/subject profile without persisting provider or session tokens', t => {
   const root = directory(t),
     auth = createAuth({ directory: root });
   assert.deepEqual(Object.keys(auth).sort(), [
+    'accessEnded',
     'authenticate',
     'establish',
+    'forgetLoss',
     'identity',
     'isLive',
     'logout',

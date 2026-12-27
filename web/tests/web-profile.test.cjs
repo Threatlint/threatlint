@@ -37,6 +37,8 @@ function start(
 ) {
   const events = {};
   const navigations = [];
+  const posted = [];
+  const timers = [];
   let reloads = 0;
   const context = vm.createContext({
     window: {
@@ -67,13 +69,16 @@ function start(
     },
     fetch: fetchImpl,
     setInterval: () => 1,
+    setTimeout: (callback, delay) => timers.push({ callback, delay }),
     URL,
     Headers,
     BroadcastChannel: class {
       addEventListener(type, listener) {
         events[type] = listener;
       }
-      postMessage() {}
+      postMessage(message) {
+        posted.push({ ...message });
+      }
     },
   });
   bootstrap.runInContext(context);
@@ -84,6 +89,8 @@ function start(
     session,
     events,
     navigations,
+    posted,
+    timers,
     get reloads() {
       return reloads;
     },
@@ -209,9 +216,99 @@ test('sign out revokes the application session before redirecting through Auth0 
   );
   await client.profile.ready;
   client.events['document:DOMContentLoaded']();
-  await nodes['web-signout'].handlers.click();
+  void nodes['web-signout'].handlers.click();
+  await settled();
   assert.deepEqual(order, ['revoke-cookie', 'auth0-logout']);
   assert.deepEqual(client.navigations, []);
+});
+
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
+describe('Feature: signing out waits for the identity provider before another page loads', () => {
+  /**
+   * A page whose person has chosen Sign out. answer: what /auth/logout answers, an Error for a lost
+   * answer, null for none; ends: whether the session has ended all the same.
+   */
+  async function signingOut({
+    answer = response(204, null),
+    ends = true,
+    logout = async () => {},
+  }) {
+    const nodes = Object.fromEntries(
+      ['web-profile', 'web-profile-name', 'web-signout', 'web-profile-error'].map(id => [
+        id,
+        { textContent: '', handlers: {}, addEventListener: (type, run) => (nodes[id][type] = run) },
+      ]),
+    );
+    const now = { hasSession: true, providerCalls: 0 };
+    const client = start(
+      async url => {
+        if (url !== '/auth/logout')
+          return now.hasSession ? userResponse('alice') : response(401, {});
+        now.hasSession = !ends;
+        if (answer instanceof Error) throw answer;
+        return answer ?? new Promise(() => {});
+      },
+      {
+        nodes,
+        authLogout: () => {
+          now.providerCalls += 1;
+          return logout();
+        },
+      },
+    );
+    await client.profile.ready;
+    client.events['document:DOMContentLoaded']();
+    void nodes['web-signout'].click();
+    await settled();
+    return { client, nodes, now };
+  }
+  /** Lets the time of the last part of the sign-out pass. */
+  async function runOut(client) {
+    const { callback, delay } = client.timers.at(-1);
+    assert.equal(delay, 15_000);
+    callback();
+    await settled();
+  }
+
+  for (const [what, logout] of [
+    ['is asked and the browser does not leave', async () => {}],
+    ['does not answer', () => new Promise(() => {})],
+  ])
+    it(`Scenario: Given a sign-out whose provider ${what}, when the page notices that the session has ended, then nothing loads for 15 seconds, and then the notice`, async () => {
+      const { client } = await signingOut({ logout });
+      assert.equal(await client.profile.check(), false, 'the closed socket asks this');
+      client.events.message({ data: { type: 'session-changed' } });
+      let isAnswered = false;
+      void client.profile.fetch('/api/reports').then(() => (isAnswered = true));
+      await settled();
+      assert.equal(isAnswered, false, 'no script hears of a 401 and leaves the page');
+      assert.deepEqual([client.navigations, client.reloads], [[], 0]);
+      await runOut(client);
+      assert.deepEqual(client.navigations, ['/login?notice=provider-logout']);
+    });
+
+  for (const [what, answer] of [
+    ['had ended before', response(409, { code: 'profile_changed' })],
+    ['ended and the answer was lost', new TypeError('Failed to fetch')],
+    ['ended without an answer', null],
+  ])
+    it(`Scenario: Given a session that ${what}, when the person signs out, then the provider's session ends too`, async () => {
+      const { client, now } = await signingOut({ answer });
+      if (!answer) await runOut(client);
+      assert.equal(now.providerCalls, 1);
+      assert.deepEqual(client.navigations, []);
+    });
+
+  it('Scenario: Given a sign-out that was refused, when the session ends later, then the sign-in page says that the provider may not have ended', async () => {
+    const { client, nodes, now } = await signingOut({ answer: response(503, {}), ends: false });
+    assert.match(nodes['web-profile-error'].textContent, /could not complete/);
+    assert.equal(nodes['web-signout'].disabled, false);
+    assert.equal(now.providerCalls, 0);
+    now.hasSession = false;
+    await client.profile.check();
+    assert.deepEqual(client.navigations, ['/login?notice=provider-logout']);
+  });
 });
 
 test('a provider logout failure still leaves the revoked Threatlint session and returns to explicit sign in', async () => {
@@ -688,4 +785,166 @@ describe('Feature: a local Workbench learns at start whether it is signed in to 
     assert.equal(client.profile.shared, false);
     assert.equal(client.profile.sharedLibrary, null);
   });
+});
+
+describe('Feature: a page of the web app follows its session to the shared organization that is open', () => {
+  const ACME = { slug: 'acme', name: 'Acme', organizationId: 'org_acme' };
+  const BETA = { slug: 'beta', name: 'Beta', organizationId: 'org_beta' };
+  const HP = { slug: 'hp', name: 'HP', organizationId: 'org_hp' };
+  /** What GET /auth/session answers: each organization of a person has its own profile. */
+  const session = (company, fields = {}) =>
+    response(200, {
+      web: true,
+      user: {
+        id: company ? `profile-${company.slug}` : 'profile-personal',
+        email: 'alice@example.test',
+        displayName: 'Alice',
+        ...(company ? { company } : {}),
+      },
+      role: company ? 'analyst' : 'administrator',
+      organizations: 'supabase',
+      ...fields,
+    });
+  /** A page loaded with `first`; answer.next is what the session answers from then on. */
+  async function open(first) {
+    const answer = { next: first };
+    const client = start(
+      async () => {
+        if (answer.next instanceof Error) throw answer.next;
+        return answer.next;
+      },
+      { pathname: '/c/acme/', hash: '#settings' },
+    );
+    await client.profile.ready;
+    return { client, answer };
+  }
+
+  for (const [what, answer, shared, organization] of [
+    [
+      'an open organization',
+      session(ACME),
+      true,
+      { id: 'org_acme', name: 'Acme', role: 'analyst' },
+    ],
+    ['the personal workspace', session(null), true, null],
+    ['a company of the Auth0 mode', session(ACME, { organizations: undefined }), false, null],
+  ])
+    it(`Scenario: Given a session with ${what}, when the page loads, then webOrganization says it, the desktop's fields stay empty and starts name no organization`, async () => {
+      const { client } = await open(answer);
+      const { profile, window } = client;
+      assert.equal(profile.sharedOrganizations, shared);
+      assert.deepEqual(profile.webOrganization && { ...profile.webOrganization }, organization);
+      assert.deepEqual(
+        [profile.organization, profile.sharedLibrary, profile.person],
+        [null, null, null],
+      );
+      window.ThreatlintSharedLibrary = {
+        status: () => ({ schema: '0004', organization: { active: { id: 'org_acme' } } }),
+      };
+      assert.deepEqual({ ...profile.startsFor() }, {});
+    });
+
+  for (const [what, next, navigations, reloads] of [
+    ['another organization', session(BETA), ['/c/beta/#settings'], 0],
+    ['one with a slug of two characters', session(HP), ['/c/hp/#settings'], 0],
+    [
+      'one with a slug that is no address',
+      session({ ...BETA, slug: '/x.test' }),
+      ['/#settings'],
+      0,
+    ],
+    ['the personal workspace', session(null), ['/#settings'], 0],
+    [
+      'another person in the same organization',
+      session(ACME, { user: { id: 'profile-bob', company: ACME } }),
+      [],
+      1,
+    ],
+  ])
+    for (const [how, ask] of [
+      ['the page checks', client => client.profile.check()],
+      [
+        'another tab says that the session changed',
+        client => client.events.message({ data: { type: 'session-changed' } }),
+      ],
+    ])
+      it(`Scenario: Given ${what} in the session, when ${how}, then the page of that profile loads and no other tab is told`, async () => {
+        const { client, answer } = await open(session(ACME));
+        answer.next = next;
+        await ask(client);
+        await settled();
+        assert.deepEqual(client.navigations, navigations);
+        assert.equal(client.reloads, reloads);
+        assert.deepEqual(client.posted, []);
+      });
+
+  it('Scenario: Given a suspension that keeps the role, when the page checks, then it loads again, and not while the reason stays the same', async () => {
+    const suspended = session(ACME, { explanation: 'Your access to Acme is suspended.' });
+    const { client, answer } = await open(session(ACME));
+    assert.equal(await client.profile.check(), true);
+    answer.next = suspended;
+    assert.equal(await client.profile.check(), false);
+    assert.equal(client.reloads, 1);
+    const { client: loaded } = await open(suspended);
+    assert.equal(await loaded.profile.check(), true);
+    assert.equal(loaded.reloads, 0);
+  });
+
+  for (const [whose, id, navigations] of [
+    ['another tab opened', 'profile-beta', ['/login']],
+    ['is open here', null, []],
+  ])
+    it(`Scenario: Given a paused organization that ${whose}, when the page checks, then it ${navigations.length ? 'goes to the sign-in page' : 'stays'}`, async () => {
+      const { client, answer } = await open(session(ACME));
+      const user = { id: id ?? client.profile.user.id };
+      answer.next = response(409, { code: 'paused', user });
+      assert.equal(await client.profile.check(), false);
+      assert.deepEqual(client.navigations, navigations);
+      assert.equal(client.reloads, 0);
+    });
+
+  const CHANGED = [{ type: 'session-changed' }];
+  for (const [what, next, loads, navigations, posted] of [
+    ['has another profile', session(BETA), true, ['/c/beta/#settings'], CHANGED],
+    ['is the same', session(ACME), false, [], []],
+    ['has ended', response(401, {}), true, ['/login'], []],
+    ['is of a paused organization', response(409, { code: 'paused' }), true, ['/login'], []],
+    ['cannot be read', new Error('offline'), false, [], []],
+  ])
+    it(`Scenario: Given a step that has ended, when the session ${what}, then the page ${loads ? `goes to ${navigations[0]}` : 'stays'}`, async () => {
+      const { client, answer } = await open(session(ACME));
+      answer.next = next;
+      assert.equal(await client.profile.reload(), loads);
+      assert.deepEqual(client.navigations, navigations);
+      assert.equal(client.reloads, 0);
+      assert.deepEqual(client.posted, posted);
+    });
+
+  // The socket closes with the step's answer, and its check may still have carried the old cookie.
+  for (const [what, checked, last] of [
+    ['with the new cookie, answered last', session(BETA), 'check'],
+    ['with the new cookie, answered first', session(BETA), 'step'],
+    ['with the old cookie, answered last', response(401, {}), 'check'],
+    ['with the old cookie, answered first', response(401, {}), 'step'],
+  ])
+    it(`Scenario: Given a step and the closed socket at once, when the check asks ${what}, then the page ends at the organization's address`, async () => {
+      const waiting = [];
+      let loaded = false;
+      const client = start(
+        () => (loaded ? new Promise(resolve => waiting.push(resolve)) : session(ACME)),
+        { pathname: '/c/acme/' },
+      );
+      await client.profile.ready;
+      loaded = true;
+      const check = client.profile.check();
+      const step = client.profile.reload();
+      const answers = [
+        async () => (waiting[0](checked), await check),
+        async () => (waiting[1](session(BETA)), await step),
+      ];
+      for (const give of last === 'check' ? answers.reverse() : answers) await give();
+      assert.equal(client.navigations.at(-1), '/c/beta/');
+      assert.deepEqual(client.posted, CHANGED);
+      assert.equal(client.reloads, 0);
+    });
 });

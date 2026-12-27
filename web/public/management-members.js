@@ -4,8 +4,8 @@
 // for an administrator, the steps that change them. One screen draws both apps, and each app has a small
 // adapter that says where its people come from and what may be done with them:
 //   gateway()   the web app: Auth0 members and invitations by email (lib/gateway/member-routes.cjs)
-//   library()   the open organization of the team library: GitHub accounts and usernames
-//               (lib/routes/shared-members.cjs)
+//   library()   the open organization of the team library, in the desktop app and in a web app that
+//               shares its organizations: GitHub accounts and usernames (lib/routes/shared-members.cjs)
 // The adapter's show() draws what the server answered, and offers a step only when that answer allows
 // it; the server decides again on every step. management-access.js calls createMembersPanel once and
 // passes, by name, every page global and helper these functions use; no browser global but window
@@ -682,11 +682,9 @@
     );
   };
   const company = profile?.user?.company;
-  const panel = company
-    ? { show: gateway(company) }
-    : profile?.organization
-      ? library(profile.organization)
-      : { show: own };
+  // First: on the web the shared list has a company too, and the gateway's own routes refuse then.
+  const open = profile?.organization ?? profile?.webOrganization;
+  const panel = open ? library(open) : { show: company ? gateway(company) : own };
   /** throughGithub() names who is in the open organization only through GitHub, by the list drawn last. */
   return { throughGithub: () => [], ...panel, roleSelect };
 };

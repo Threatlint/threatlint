@@ -680,6 +680,7 @@ const URL_SINKS = [
     'one of two fixed same-origin paths with a fixed query',
   ],
   ['login.js', "location.replace('/')", 'a fixed same-origin path'],
+  ['login.js', "location.replace('/login')", 'a fixed same-origin path'],
   ['login.js', "location.assign('/login?workspace=personal')", 'a fixed same-origin path'],
   [
     'management-github-access.js',
@@ -715,6 +716,11 @@ const URL_SINKS = [
   ['sources-page.js', 'link.href = href', "repository links: the kernel's checkedPlainHttpsUrl"],
   ['two-shell.js', 'link.href = url', BLOB],
   ['web-profile.js', 'location.replace(loginPath())', SIGN_IN],
+  [
+    'web-profile.js',
+    "location.replace(`${home}${location.hash || ''}`)",
+    '/c/<slug>/ only for a slug of the company pattern, otherwise /',
+  ],
   [
     'web-profile.js',
     "location.replace(`${canonical}${location.hash || ''}`)",

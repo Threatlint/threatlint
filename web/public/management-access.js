@@ -68,14 +68,15 @@
       ? 'You can choose your review model. Ask an administrator to change shared integrations or saved service credentials.'
       : 'You can choose your own preferences. Ask an administrator to change the rest of these settings.';
     const company = profile?.user?.company;
-    const organization = profile?.organization;
+    // On the web the organization of the shared list is the company too.
+    const organization = profile?.organization ?? profile?.webOrganization;
     $('management-scope').textContent = company
-      ? `Shared with ${company.name}. Administrators manage connections; analysts can work with findings.`
+      ? `Shared with ${company.name}. Administrators manage connections; analysts can work with findings.${profile.webOrganization ? ' Connections and reports on the web are separate from those of the desktop app.' : ''}`
       : 'Connections are saved in your workspace. Add separate named connections for each team or account.';
-    $('management-access-scope').textContent = company
-      ? `Roles apply within ${company.name}. Access is enforced by the server.`
-      : organization
-        ? `You are ${ROLE_NAMES[state.access?.role] || 'a member'} in ${organization.name}. Your role is the same in the app and on the web.`
+    $('management-access-scope').textContent = organization
+      ? `You are ${ROLE_NAMES[state.access?.role] || 'a member'} in ${organization.name}. Your role is the same in the app and on the web.`
+      : company
+        ? `Roles apply within ${company.name}. Access is enforced by the server.`
         : 'This is your personal workspace. You have administrator access.';
     refreshPullControls();
   }

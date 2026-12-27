@@ -9,6 +9,8 @@ const COOKIE_NAME = 'threatlint_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long a sign-out with a replaced cookie ends the session that took its place. */
 const SUCCESSOR_MS = 60_000;
+/** How long a browser can still learn which organization its session was ended for. */
+const LOSS_MS = 10 * 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const HEX_32 = /^[0-9a-f]{64}$/;
@@ -183,7 +185,11 @@ function validateState(value) {
  *                                     one never lives longer, and the caller has checked the membership.
  *                                     For a minute, logout() with the replaced cookie ends the new one: the
  *                                     browser may not have it yet. The old cookie gives no access
- *   revoke({ …, except })             leaves the sessions whose token hashes are in the set except
+ *   revoke({ …, except })             leaves the sessions whose token hashes are in the set except. For ten
+ *                                     minutes it is known which organization all of them were in, those too
+ *   accessEnded(req)                  that organization's name, for the request's own session once it has
+ *                                     ended, or null. replace() forgets it: the person left by themselves
+ *   forgetLoss(tokenHash)             the same for a browser that signs out: the next person there reads nothing
  */
 function createAuth({
   directory,
@@ -216,6 +222,9 @@ function createAuth({
   }
   /** By token hash, the sessions replaced in the last minute: { next, userId, until }. */
   const successors = new Map();
+  /** By token hash, the sessions of people who lost their organization: { name, until }. */
+  const losses = new Map();
+  const forgetLoss = hash => void losses.delete(hash);
   /** A new session for user. The one with replacedHash, if any, ends in the same write. */
   function issue(user, identityExpiry, nextUsers, replacedHash = null) {
     const current = now();
@@ -314,6 +323,7 @@ function createAuth({
     const next = tokenHash(issued.token);
     for (const [old, { until }] of successors) if (until <= now()) successors.delete(old);
     successors.set(hash, { next, userId: live.user.id, until: now() + SUCCESSOR_MS });
+    forgetLoss(hash);
     return { ...issued, tokenHash: next };
   }
   function successorOf(hash) {
@@ -349,6 +359,12 @@ function createAuth({
     const user = userOf({ issuer, subject }, organizationId);
     return user ? publicUser(user) : null;
   }
+  function accessEnded(req) {
+    const token = requestToken(req);
+    const hash = token && tokenHash(token);
+    const loss = hash && losses.get(hash);
+    return loss && loss.until > now() && !isLive(hash) ? loss.name : null;
+  }
   function revoke({ issuer, subject, organizationId, except = new Set() }) {
     if (
       !validIssuer(issuer) ||
@@ -356,7 +372,7 @@ function createAuth({
       !/^org_[A-Za-z0-9]{1,128}$/.test(organizationId || '')
     )
       throw failure();
-    const ids = new Set(
+    const names = new Map(
       state.users
         .filter(
           user =>
@@ -364,16 +380,20 @@ function createAuth({
             user.subject === subject &&
             user.company?.organizationId === organizationId,
         )
-        .map(user => user.id),
+        .map(user => [user.id, user.company.name]),
     );
+    for (const [old, { until }] of losses) if (until <= now()) losses.delete(old);
+    // Never by `except`, which has the sessions of other people too.
+    for (const { userId, tokenHash: hash } of state.sessions)
+      if (names.has(userId)) losses.set(hash, { name: names.get(userId), until: now() + LOSS_MS });
     const sessions = state.sessions.filter(
-      session => !ids.has(session.userId) || except.has(session.tokenHash),
+      session => !names.has(session.userId) || except.has(session.tokenHash),
     );
     if (sessions.length !== state.sessions.length) persist({ ...state, sessions });
   }
   return {
     ...{ establish, authenticate, isLive, replace, replacedProfile },
-    ...{ logout, identity, profile, revoke },
+    ...{ logout, identity, profile, revoke, accessEnded, forgetLoss },
   };
 }
 

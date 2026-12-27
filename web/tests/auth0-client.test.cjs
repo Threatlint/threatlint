@@ -102,7 +102,10 @@ function setup({
     fetch: async (url, options) => {
       calls.push({ kind: 'fetch', url, options });
       if (url.startsWith('/auth/config')) {
-        const slug = new URL(url, 'https://app.threatlint.dev').searchParams.get('company');
+        // With the shared organizations the gateway ignores the slug.
+        const slug =
+          config.organizations !== 'supabase' &&
+          new URL(url, 'https://app.threatlint.dev').searchParams.get('company');
         return {
           ok: !slug || !!companies[slug],
           json: async () => ({ ...config, ...(slug ? { company: companies[slug] } : {}) }),
@@ -229,6 +232,17 @@ test('Auth0 logout uses the registered root return URL and never starts login', 
     calls.some(call => call.kind === 'login' || call.kind === 'token'),
     false,
   );
+});
+
+test('Scenario: Given the address of a shared organization, when somebody signs out, then the provider’s session ends too', async () => {
+  const { auth, calls } = setup({
+    pathname: '/c/acme/',
+    config: { ...publicConfig, organizations: 'supabase' },
+  });
+  await auth.logout();
+  assert.equal(calls.filter(call => call.kind === 'logout').length, 1);
+  const { authorizationParams } = calls.find(call => call.kind === 'create').options;
+  assert.equal(Object.hasOwn(authorizationParams, 'organization'), false);
 });
 
 test('a callback URL outside this application is rejected before SDK initialization', async () => {
