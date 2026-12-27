@@ -24,6 +24,7 @@
  *     .rpc[name] = (args, call) =>    answers instead: a body, or refusal(status, code, message)
  *     .calls                          { name, args, headers }; .argsOf(name) lists the args
  *     .tokens                         GitHub number by access token
+ *     .tickets                        what a ticket of the web gateway is for (0010), by ticket; one use
  *     .fetchImpl
  */
 const crypto = require('node:crypto');
@@ -211,13 +212,20 @@ function createGithub({ clock = createClock() } = {}) {
 const refusal = (status, code, message) => ({ [REFUSAL]: { status, body: { code, message } } });
 
 function createGithubDatabase({ clock = createClock() } = {}) {
-  const database = { links: [], rpc: {}, calls: [], tokens: new Map() };
+  const database = { links: [], rpc: {}, calls: [], tokens: new Map(), tickets: new Map() };
   const answers = {
     threatlint_github_caller: (_, { headers }) => {
       const token = headers.get('authorization')?.replace(/^Bearer /, '');
       return database.tokens.has(token)
         ? { githubId: database.tokens.get(token) }
         : refusal(403, '42501', 'not_signed_in: sign in to Threatlint with GitHub');
+    },
+    threatlint_svc_github_ticket: ({ p_ticket: ticket }) => {
+      const said = database.tickets.get(ticket);
+      database.tickets.delete(ticket);
+      return (
+        said ?? refusal(403, '42501', 'forbidden: this ticket is not valid; ask for a new one')
+      );
     },
     threatlint_svc_github_candidates: () => ({
       ...{ asOf: new Date(clock.now()).toISOString(), throttled: false, more: false },
@@ -258,8 +266,7 @@ const linkOf = ({ id, installation }, ...people) => ({
 });
 
 /** A whole project: GitHub, the database and the service between them, for people who are signed in. */
-async function startGithubProject(options = {}) {
-  const clock = createClock();
+async function startGithubProject({ clock = createClock(), ...options } = {}) {
   const github = createGithub({ clock });
   const database = createGithubDatabase({ clock });
   const fetchImpl = (url, init) =>
@@ -275,6 +282,12 @@ async function startGithubProject(options = {}) {
     const token = `caller-token-${githubId}`;
     database.tokens.set(token, Number(githubId));
     return token;
+  };
+  /** A ticket as the database gives the web gateway for this person. */
+  project.ticketOf = ({ githubId }, action, organization = null) => {
+    const ticket = crypto.randomBytes(32).toString('hex');
+    database.tickets.set(ticket, { githubId: Number(githubId), action, organization });
+    return ticket;
   };
   project.ask = async (body, { person = OCTOCAT, headers = {}, method = 'POST' } = {}) => {
     const response = await project.handle(

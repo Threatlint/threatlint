@@ -23,11 +23,11 @@ The first two create:
 | `public.threatlint_reports`, `public.threatlint_findings` | The shared reports and their findings. A deleted report keeps a tombstone row, so no Workbench publishes it again. |
 | `public.threatlint_*` functions | The RPCs the Workbench calls through the Data API. |
 | `public.threatlint_organizations`, `public.threatlint_invitations`, `public.threatlint_invitation_tokens`, `public.threatlint_invitation_claims`, `public.threatlint_invitation_events` | The web gateway's organizations, its email invitations, each link sent (only a SHA-256 hash of its token), the accounts waiting for an administrator's approval, and the history of each invitation. Email addresses and names are encrypted by the gateway before they arrive. Rows are never deleted: an invitation ends with a status. |
-| `public.threatlint_gateway_*` functions | The RPCs the web gateway calls with the secret key. Only `service_role` may run them. |
+| `public.threatlint_gateway_*` functions | The RPCs the web gateway calls with the secret key. Only `service_role` may run them, and from [migration 0010](#organizations-in-the-web-app-migration-0010) on also the gateway's own role. |
 | schema `threatlint_private` | Helper functions. Never add it to Exposed schemas. |
 | bucket `threatlint-reports` | Private. 32 MiB a file. Markdown, PDF and Word only. |
 
-A fourth migration, [migrations/0004_threatlint_organizations.sql](migrations/0004_threatlint_organizations.sql), applied after the first three (it does not need 0003), replaces this library with GitHub sign-in and organizations; once it is applied, 0001 and 0003 refuse to run again. Do not apply it to a project members use until a Threatlint release supports it: see [step 8](#8-organizations-migration-0004). A fifth, [migrations/0005_threatlint_organization_data.sql](migrations/0005_threatlint_organization_data.sql), adds the organizations' connections and settings to it: see [Connections and settings](#connections-and-settings-migration-0005). A sixth, [migrations/0006_threatlint_organization_decisions.sql](migrations/0006_threatlint_organization_decisions.sql), adds their triage decisions: see [Triage decisions](#triage-decisions-migration-0006). A seventh, [migrations/0007_threatlint_found_counts.sql](migrations/0007_threatlint_found_counts.sql), counts how often each finding was found: see [Found counts](#found-counts-migration-0007). An eighth, [migrations/0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql), lets the members of a GitHub organization into the Threatlint organization it is connected to: see [Members of a GitHub organization](#members-of-a-github-organization-migration-0008). A ninth, [migrations/0009_threatlint_organization_model.sql](migrations/0009_threatlint_organization_model.sql), lets an administrator choose the organization's model: see [The organization's model](#the-organizations-model-migration-0009).
+A fourth migration, [migrations/0004_threatlint_organizations.sql](migrations/0004_threatlint_organizations.sql), applied after the first three (it does not need 0003), replaces this library with GitHub sign-in and organizations; once it is applied, 0001 and 0003 refuse to run again. Do not apply it to a project members use until a Threatlint release supports it: see [step 8](#8-organizations-migration-0004). A fifth, [migrations/0005_threatlint_organization_data.sql](migrations/0005_threatlint_organization_data.sql), adds the organizations' connections and settings to it: see [Connections and settings](#connections-and-settings-migration-0005). A sixth, [migrations/0006_threatlint_organization_decisions.sql](migrations/0006_threatlint_organization_decisions.sql), adds their triage decisions: see [Triage decisions](#triage-decisions-migration-0006). A seventh, [migrations/0007_threatlint_found_counts.sql](migrations/0007_threatlint_found_counts.sql), counts how often each finding was found: see [Found counts](#found-counts-migration-0007). An eighth, [migrations/0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql), lets the members of a GitHub organization into the Threatlint organization it is connected to: see [Members of a GitHub organization](#members-of-a-github-organization-migration-0008). A ninth, [migrations/0009_threatlint_organization_model.sql](migrations/0009_threatlint_organization_model.sql), lets an administrator choose the organization's model: see [The organization's model](#the-organizations-model-migration-0009). A tenth, [migrations/0010_threatlint_web_organizations.sql](migrations/0010_threatlint_web_organizations.sql), is for a web app that uses the same organizations: see [Organizations in the web app](#organizations-in-the-web-app-migration-0010).
 
 ## 0. Before you start
 
@@ -69,7 +69,7 @@ The repository's tests apply all three migrations, in order and twice, to a real
 
 The first two can be applied again too: they create only what is missing, replace their functions, drop and recreate their policies and triggers, and apply their grants again. The first also makes the bucket private again with its limits, even if someone changed them in the Dashboard.
 
-The gateway tables of the second migration have row level security on and no policy, and every right on them is revoked from `anon`, `authenticated` and `service_role`. Not even the secret key reads or writes them through the Data API: the gateway goes through the `threatlint_gateway_*` functions, which only `service_role` may run. A trigger refuses every `delete` and `truncate` on them, also yours in the SQL editor, and any change to the invitation history.
+The gateway tables of the second migration have row level security on and no policy, and every right on them is revoked from `anon`, `authenticated` and `service_role`. Not even the secret key reads or writes them through the Data API: the gateway goes through the `threatlint_gateway_*` functions, which only `service_role` may run, and from [migration 0010](#organizations-in-the-web-app-migration-0010) on also the gateway's own role. A trigger refuses every `delete` and `truncate` on them, also yours in the SQL editor, and any change to the invitation history.
 
 Then check the result:
 
@@ -408,9 +408,9 @@ commit;
 
 ### Members of a GitHub organization (migration 0008)
 
-With this, an organization in Threatlint can be connected to one GitHub organization. Everybody who is a member there gets in when they sign in to the desktop app, without an invitation, as an administrator unless the person who connects it chooses a lower role. Somebody who leaves the GitHub organization loses the access again. The web app keeps its own organizations and does not use this.
+With this, an organization in Threatlint can be connected to one GitHub organization. Everybody who is a member there gets in when they sign in to the desktop app, without an invitation, as an administrator unless the person who connects it chooses a lower role. Somebody who leaves the GitHub organization loses the access again. The web app still keeps its own organizations and does not use this; [migration 0010](#organizations-in-the-web-app-migration-0010) prepares it.
 
-It has three parts: migration 0008, a GitHub App that you register once for the whole project, and the Edge Function `threatlint-github`, the only place that holds the App's private key. The App can read who is a member of an organization that installed it, and nothing else: no code, no repository. It is neither the OAuth App of [GitHub sign-in](#9-github-sign-in-in-the-desktop-releases) nor the App that connects repositories ([docs/github-app.md](../../docs/github-app.md)); do not reuse either.
+It has three parts: migration 0008, a GitHub App that you register once for the whole project, and the Edge Function `threatlint-github`, which holds the App's private key. Only the function for the web app ([migration 0010](#organizations-in-the-web-app-migration-0010)) can read that key too, once you deploy it. The App can read who is a member of an organization that installed it, and nothing else: no code, no repository. It is neither the OAuth App of [GitHub sign-in](#9-github-sign-in-in-the-desktop-releases) nor the App that connects repositories ([docs/github-app.md](../../docs/github-app.md)); do not reuse either.
 
 **Apply the migration.** Apply it after 0007, as the `postgres` role, the same way: paste [0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0008_threatlint_github_access.sql`. Without 0007 it refuses and changes nothing, and so it does after 5 seconds when the project is too busy: apply it again. `schema_version` then has a row `0008`. Use 0005, 0006 and 0007 from the same version of this repository when you apply them again: earlier copies refuse to run after 0008. 0005 can be applied again until [0009](#the-organizations-model-migration-0009) is. Until the function below is set up too, members notice nothing.
 
@@ -526,6 +526,38 @@ where m.org_id = '<org_id>'
 order by m.id desc;
 ```
 
+### Organizations in the web app (migration 0010)
+
+Migration 0010 is the database's part of using these organizations in the web app too: one list of organizations for both apps. **No release of the web app uses it yet**, so there is no need to apply it now. It changes nothing for the desktop app.
+
+It adds what the web gateway may ask: what somebody's access to an organization is at this moment, the connection with a GitHub organization, and **tickets**. The web app has no Supabase sign-in of a person, so the [function of 0008](#members-of-a-github-organization-migration-0008) could not know who asks. A ticket of the database tells it: good once, for a minute, for one person and one action. The migration also lets the role `threatlint_gateway` call the functions for invitations by email, so that a gateway needs no secret key of the project for them.
+
+**Apply the migration.** Apply it after 0009, as the `postgres` role, the same way: paste [0010_threatlint_web_organizations.sql](migrations/0010_threatlint_web_organizations.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0010_threatlint_web_organizations.sql`. Without 0009 it refuses and changes nothing. It ends with the same checks, and `schema_version` then has a row `0010`. You can apply it again at any time, and 0002 and 0006 to 0009 after it.
+
+**Deploy the web app's function.** `threatlint-github-web` does the same as `threatlint-github`, with the same App and key, which it finds in the project's secrets. Set up [that one](#members-of-a-github-organization-migration-0008) first.
+
+1. To connect a GitHub organization, the person has to be there: the function wants a sign-in to the web app from the last five minutes, and checks it with the web app's Auth0 tenant. Tell it which tenant, API and application that is. They are the values the gateway has as `AUTH0_DOMAIN`, `AUTH0_AUDIENCE` and `AUTH0_CLIENT_ID`, and no secrets. The issuer is the domain with `https://` before it and a slash at the end:
+
+   ```sh
+   supabase secrets set THREATLINT_WEB_SIGN_IN_ISSUER=https://<domain>/ THREATLINT_WEB_SIGN_IN_AUDIENCE=<audience> THREATLINT_WEB_SIGN_IN_CLIENT_ID=<client ID> --remote=<ref>
+   ```
+
+   Without them the function still checks who is a member, but connects nothing.
+
+2. Deploy it, from the root of this repository:
+
+   ```sh
+   supabase functions deploy threatlint-github-web --no-verify-jwt --remote=<ref> --workdir deploy --use-api
+   ```
+
+   Both commands name the project and ask before they change anything: answer `y`, as Enter alone means no. Go on only when each has reported success.
+
+`--no-verify-jwt` is right for this function only: its callers have a ticket and no JWT of Supabase. The function refuses whatever comes without a valid ticket before it asks GitHub anything. Never use the option for `threatlint-github` or `threatlint-credentials`.
+
+The repository's tests run the function against a GitHub, a database and a sign-in service in memory. It has not been deployed to a real project yet. That is to be tried on a throwaway project before a release of the web app uses it.
+
+**Turn it off.** Delete the function in the Dashboard (**Edge Functions → threatlint-github-web**). The desktop app and the connections do not notice. Leave the migration applied.
+
 ### Sign-in with GitHub only
 
 A person is their GitHub account, and an account that can also sign in another way is refused (`not_signed_in`). Supabase links a GitHub sign-in to an existing user with the same verified email address, so a member of this library who signs in with GitHub keeps their email sign-in too. A web gateway with `THREATLINT_SUPABASE_CREATE_USERS=1` also makes users with an email sign-in; leave that setting off for this project.
@@ -593,7 +625,7 @@ Its files are under `<org_id>/<report id>/` in the `threatlint-reports` bucket: 
 
 ### Connect the web gateway
 
-The migration creates the Postgres role `threatlint_gateway` without a login. A web gateway connects as this role. It can call the gateway functions (`public.threatlint_gw_*`) and nothing else: no table, no file, and no bypass of row level security. The desktop app never uses it.
+The migration creates the Postgres role `threatlint_gateway` without a login. A web gateway connects as this role. It can call the gateway functions (`public.threatlint_gw_*`, and from [migration 0010](#organizations-in-the-web-app-migration-0010) on also `public.threatlint_gateway_*`) and nothing else: no table, no file, and no bypass of row level security. The desktop app never uses it.
 
 1. Connect with psql as `postgres` and set the role's password:
 
@@ -601,7 +633,7 @@ The migration creates the Postgres role `threatlint_gateway` without a login. A 
    \password threatlint_gateway
    ```
 
-   psql asks for the password twice and sends only its hash. Use a long random value, such as the output of `openssl rand -base64 33`. Avoid `alter role … password '…'` in the SQL editor: the editor keeps the statement, password included, in its history.
+   psql asks for the password twice and sends only its hash. Use a long random value, such as the output of `openssl rand -hex 32`: it has no character that the connection string of step 3 would need encoded. Avoid `alter role … password '…'` in the SQL editor: the editor keeps the statement, password included, in its history.
 
 2. Allow it to log in:
 
@@ -612,12 +644,36 @@ The migration creates the Postgres role `threatlint_gateway` without a login. A 
 3. Give the gateway the **Session pooler** connection string from the project's **Connect** dialog, with the user `postgres.<project ref>` changed to `threatlint_gateway.<project ref>` and your password in place of `[YOUR-PASSWORD]`:
 
    ```text
-   postgresql://threatlint_gateway.abcdefghijklmnopqrst:<password>@<pooler host>:5432/postgres
+   postgresql://threatlint_gateway.abcdefghijklmnopqrst:<password>@<pooler host>:5432/postgres?sslmode=verify-full&sslrootcert=<path of the certificate>
    ```
 
-   This string is a secret. Keep it only in the gateway server's environment.
+   Download the certificate in the Dashboard's database settings (**SSL Configuration**) and put it on the gateway's server. Do not leave `sslmode=verify-full` out: without it, somebody between the two could pose as the database. The string is a secret. Keep it only in the gateway server's environment.
 
-To cut the gateway off, run `alter role threatlint_gateway nologin;`. New connections are refused at once; restart the gateway to end the ones already open. To rotate the password, set a new one (step 1), update the gateway, then restart it.
+Whoever has this string can act in every organization as any of its members, so treat a leak as an emergency. **To cut the gateway off**, also when its server is no longer yours, do all of this:
+
+1. Refuse new connections:
+
+   ```sql
+   alter role threatlint_gateway nologin;
+   ```
+
+2. End those that are open. They would go on otherwise, whatever the password is:
+
+   ```sql
+   select pg_terminate_backend(pid) from pg_stat_activity where usename = 'threatlint_gateway';
+   ```
+
+   Then look whether any is left. If one is, or the statement is refused, restart the database in the Dashboard's project settings:
+
+   ```sql
+   select count(*) from pg_stat_activity where usename = 'threatlint_gateway';
+   ```
+
+3. If the gateway also had the project's secret key (`THREATLINT_SUPABASE_SECRET_KEY`), replace that as well: it can do more than this role, and the steps before do not touch it. Create a new secret key in Project Settings → API Keys, then delete the old one. If it was the older `service_role` key, turn the legacy keys off there. Afterwards check that the project's Edge Functions still answer, and deploy them again if not. The other secrets on that server, such as Auth0's and the encryption keys, are no longer secret either.
+4. Set a new password (step 1 above) before you ever allow the login again.
+5. Look through the open invitations by email and revoke those that nobody made.
+
+To change the password without a leak, set a new one, update the gateway, then restart it.
 
 ### Limits and organizations
 

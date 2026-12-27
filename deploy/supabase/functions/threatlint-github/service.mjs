@@ -4,11 +4,13 @@
  * member of a linked GitHub organization and records the answers in the database.
  *
  *   createGithubService({ projectUrl, secretKeys, serviceRoleKey, appId, privateKey,
- *                         fetchImpl, now, timers }) -> handle(request)
+ *                         person, fetchImpl, now, timers }) -> handle(request)
  *     secretKeys      the project's secret keys as Supabase gives them: { "default": "sb_secret_…" }
  *     serviceRoleKey  the older key, used when there is no secret key
  *     privateKey      the App's key: the PEM as GitHub gives it (PKCS#1) or PKCS#8, or that PEM in
  *                     base64 on one line
+ *     person          for the web app's entrance (threatlint-github-web): the check of a person's own
+ *                     sign-in (person-token.mjs there). With it, callers show a ticket of the web gateway
  *     timers          { signal(ms), wait(ms) }: an AbortSignal that aborts, a promise that resolves, after ms
  *
  * POST, JSON in and out, with the caller's own access token and the project's publishable key:
@@ -22,8 +24,13 @@
  *   { action: 'connect', organization, githubOrganization, role }
  *       -> what threatlint_svc_github_connect answers, for an owner of the GitHub organization
  *
+ * With person, a request has no token of the caller but `ticket`, which the database gave the web gateway
+ * for that person, that action and, to connect, that organization; to connect also `personToken`, the
+ * access token of the person's own sign-in to the web app, not older than five minutes. The gateway alone
+ * can so not connect a GitHub organization in the name of an owner who is not there.
+ *
  * It decides nothing about rights in Threatlint. Who calls is what the database answers to the
- * caller's own token, never a value of the request. The caller's token goes to the database only, and the App's
+ * caller's own token or ticket, never a value of the request. The caller's token goes to the database only, and the App's
  * key and GitHub's tokens go to GitHub only.
  *
  * An answer of GitHub counts only when it is certain. Whatever else happens (a refusal, a limit, an
@@ -58,6 +65,7 @@ const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const BEARER = /^Bearer [A-Za-z0-9._~+/-]+=*$/;
 const TOKEN = /^[\x21-\x7e]{1,4096}$/;
+const TICKET = /^[0-9a-f]{64}$/;
 const JWT = /^[\w-]+\.[\w-]+\.[\w-]+$/;
 const SECRET_KEY = /^sb_secret_[\w-]+$/;
 const PEM =
@@ -86,6 +94,8 @@ const refuse = (code, text, status = 400) =>
   new Refusal(status, { code: 'P0001', message: `${code}: ${text}` });
 const invalid = text => refuse('invalid', text);
 const forbidden = text => new Refusal(403, { code: '42501', message: `forbidden: ${text}` });
+/** The database's own words for a ticket it does not take. */
+const notATicket = () => forbidden('this ticket is not valid; ask for a new one');
 const unavailable = who => refuse('unavailable', `${who} did not answer`, 503);
 /**
  * One text for every reason once GitHub was asked about the organization, so that nobody but an owner
@@ -257,6 +267,7 @@ export function createGithubService({
   serviceRoleKey = '',
   appId,
   privateKey,
+  person = null,
   fetchImpl = globalThis.fetch,
   now = Date.now,
   timers = TIMERS,
@@ -325,14 +336,37 @@ export function createGithubService({
     return body;
   }
 
-  /** The GitHub number of whoever sent the request, as the database knows it from their token. */
-  async function callerOf(call, request, args = {}) {
+  /** The GitHub number of whoever sent the request, as the database knows it from their token or ticket. */
+  async function callerOf(call, request, body, organization) {
+    if (person) return holderOf(call, body, organization);
+    const args = organization ? { p_org: organization } : {};
     const said = await ask(call, 'threatlint_github_caller', args, {
       Authorization: request.headers.get('authorization'),
       apikey: request.headers.get('apikey') ?? '',
     });
     if (!isNumber(said?.githubId)) throw unavailable('the database');
     return said.githubId;
+  }
+
+  /** Whom the ticket in the request is for. It is used up by this, whatever comes after. */
+  async function holderOf(call, { action, ticket, personToken }, organization = null) {
+    const said = await askAsService(call, 'threatlint_svc_github_ticket', { p_ticket: ticket });
+    if (!isNumber(said?.githubId)) throw unavailable('the database');
+    if (said.action !== action || (said.organization ?? null) !== organization) throw notATicket();
+    if (action !== 'connect') return said.githubId;
+    let proven;
+    try {
+      proven = await person.personIn(personToken);
+    } catch {
+      throw unavailable('the sign-in service');
+    }
+    if (proven !== said.githubId)
+      throw refuse(
+        'sign_in_again',
+        'sign in to Threatlint again, then connect the GitHub organization within five minutes',
+        403,
+      );
+    return proven;
   }
 
   /** Asks as the service. What the database thinks of the service's own key is not the caller's matter. */
@@ -716,11 +750,12 @@ export function createGithubService({
     }
   }
 
-  async function check(request, { scope }) {
+  async function check(request, asked) {
+    const { scope } = asked;
     if (scope !== 'all' && scope !== 'mine') throw invalid('the scope is all or mine');
     await requireSettings();
     const call = callOf(ASK_MS, CHECK_MS);
-    const actor = await callerOf(call, request);
+    const actor = await callerOf(call, request, asked);
     const total = { joined: 0, ended: 0, refused: [], complete: true, more: false };
     const isActor = each => each === actor;
     const links = gateOf(CONCURRENCY);
@@ -789,15 +824,19 @@ export function createGithubService({
     return found;
   }
 
-  async function connect(request, { organization, githubOrganization, role = 'administrator' }) {
+  async function connect(request, body) {
+    const { organization, githubOrganization, role = 'administrator' } = body;
     if (typeof organization !== 'string' || !ORGANIZATION.test(organization))
       throw invalid('the organization is missing');
     if (typeof githubOrganization !== 'string' || !GITHUB_ORGANIZATION.test(githubOrganization))
       throw invalid('this is not the name of a GitHub organization');
     if (!ROLES.includes(role)) throw invalid('this role is not known');
+    // Before the ticket is used up.
+    if (person && !person.ready)
+      throw refuse('not_configured', 'the sign-in of the web app is not set up here', 503);
     const { appId: ours } = await requireSettings();
     const call = callOf(CONNECT_MS, CONNECT_MS + ANSWER_MS);
-    const actor = await callerOf(call, request, { p_org: organization });
+    const actor = await callerOf(call, request, body, organization);
     const place = await installationAt(call, githubOrganization);
     // The organization's requests are for its own members first.
     if (isLow(place.id)) throw notAnOwner();
@@ -821,10 +860,10 @@ export function createGithubService({
   const keyRefused = () =>
     refuse('not_configured', 'GitHub does not take the App ID and key of this project', 503);
 
-  async function status(request) {
+  async function status(request, body) {
     await requireSettings();
     const call = callOf(ASK_MS, CHECK_MS);
-    await callerOf(call, request);
+    await callerOf(call, request, body);
     if (!app || app.until <= now()) {
       const said = await shared(call, 'app', () => askAsApp(call, '/app'));
       if (said.status === 401) throw keyRefused();
@@ -844,10 +883,13 @@ export function createGithubService({
       if (request.method !== 'POST') throw refuse('invalid', 'only POST is answered', 405);
       // The Workbench asks from its own server. No page of a browser has a reason to.
       if (request.headers.get('origin')) throw forbidden('not for a web page');
-      if (!BEARER.test(request.headers.get('authorization') ?? ''))
+      if (!person && !BEARER.test(request.headers.get('authorization') ?? ''))
         throw new Refusal(401, { code: 'PGRST301', message: 'a sign-in is required' });
       const body = await readBody(request);
-      if (!Object.hasOwn(ACTIONS, String(body.action))) throw invalid('this action is not known');
+      if (typeof body.action !== 'string' || !Object.hasOwn(ACTIONS, body.action))
+        throw invalid('this action is not known');
+      if (person && !(typeof body.ticket === 'string' && TICKET.test(body.ticket)))
+        throw notATicket();
       return answer(200, await ACTIONS[body.action](request, body));
     } catch (error) {
       if (error instanceof Refusal) return answer(error.status, error.body);
