@@ -1,6 +1,6 @@
-# Organizations in Supabase: the database contract (migrations 0004 to 0009)
+# Organizations in Supabase: the database contract (migrations 0004 to 0010)
 
-This is the interface the desktop app (directly, with the person's own session) and the web gateway (through its own Postgres role) build on. Migration `0004_threatlint_organizations.sql` implements it, and the real-Postgres suite `web/tests/shared-library-orgs-rls.test.cjs` checks it. Change the three together. Section 11 is the same for `0005_threatlint_organization_data.sql` (connections and settings), which `web/tests/shared-library-org-data-rls.test.cjs` checks, section 12 for `0006_threatlint_organization_decisions.sql` (triage decisions), section 13 for `0007_threatlint_found_counts.sql` (found counts), section 14 for `0008_threatlint_github_access.sql` (access through a GitHub organization), which `web/tests/shared-library-org-github-rls.test.cjs` checks, and section 15 for `0009_threatlint_organization_model.sql` (the organization's model), which `web/tests/shared-library-org-model-rls.test.cjs` checks. 0008 also replaces the functions of 0004 whose rules it changes; sections 1 to 13 describe a project that has it.
+This is the interface the desktop app (directly, with the person's own session) and the web gateway (through its own Postgres role) build on. Migration `0004_threatlint_organizations.sql` implements it, and the real-Postgres suite `web/tests/shared-library-orgs-rls.test.cjs` checks it. Change the three together. Section 11 is the same for `0005_threatlint_organization_data.sql` (connections and settings), which `web/tests/shared-library-org-data-rls.test.cjs` checks, section 12 for `0006_threatlint_organization_decisions.sql` (triage decisions), section 13 for `0007_threatlint_found_counts.sql` (found counts), section 14 for `0008_threatlint_github_access.sql` (access through a GitHub organization), which `web/tests/shared-library-org-github-rls.test.cjs` checks, and section 15 for `0009_threatlint_organization_model.sql` (the organization's model), which `web/tests/shared-library-org-model-rls.test.cjs` checks, and section 16 for `0010_threatlint_web_organizations.sql` (the web app's entrances), which the suite of section 14 checks. 0008 also replaces the functions of 0004 whose rules it changes; sections 1 to 13 describe a project that has it.
 
 It comes after `0001_threatlint_shared_library.sql` (the shared library it replaces) and `0002_threatlint_gateway_directory.sql` (the web gateway's invitation directory, which it leaves as it is).
 
@@ -12,7 +12,7 @@ Examples are neutral: Acme, octocat (GitHub account 583231), alice@example.com.
 - **Each rule is implemented once**, as `threatlint_private.op_*(p_actor bigint, …)`. There are three thin wrapper families:
   - **Desktop:** `public.threatlint_*`, EXECUTE for `authenticated` only. The actor is `caller_github_id()`.
   - **Gateway:** `public.threatlint_gw_*`, EXECUTE for `threatlint_gateway` only. The actor is `p_actor`. Each wrapper also refuses (`forbidden`) unless `pg_has_role(session_user, 'threatlint_gateway', 'member')`, so a stray grant still can't open it to PostgREST, whose session user is `authenticator`.
-  - **Service:** `public.threatlint_svc_*`, EXECUTE for `service_role` only, for the Edge Function `threatlint-github` (§14). The actor is `p_actor`. Each wrapper also refuses (`forbidden`) unless the request runs as `service_role` (the setting `role`, which PostgREST sets for each request), so a stray grant still can't open it.
+  - **Service:** `public.threatlint_svc_*`, EXECUTE for `service_role` only, for the Edge Functions `threatlint-github` (§14) and `threatlint-github-web` (§16). The actor is `p_actor`. Each wrapper also refuses (`forbidden`) unless the request runs as `service_role` (the setting `role`, which PostgREST sets for each request), so a stray grant still can't open it.
 - **Access is read from tables on every call.** Nothing is cached in tokens.
 - **Nothing is deleted.** No function deletes a row of a table this migration creates, no foreign key cascades, and a trigger refuses `DELETE` and `TRUNCATE` on every one of them, also for the project owner in the SQL editor (`hard_delete_refused`, §2). A row ends with a status and a time (`ended_at`, `status`, `deleted_at`) and stays. The audit trail (`events`) and what every published version says, its texts, findings and files (`threatlint_report_versions`, `threatlint_findings`, `threatlint_report_files`), also refuse `UPDATE` (`append_only`), so nothing rewrites what was recorded or published. One update passes them: a version's `uploader_id` set to null with nothing else changed, only once that `auth.users` row no longer exists. It is the update the column's `on delete set null` key makes when Supabase Auth deletes the user, so deleting a user who published versions succeeds and leaves those versions otherwise as they were. Any other update of a version is refused, also one that sets `uploader_id` alone to null while the user still exists, changes it to another user, or nulls it together with any other column. The row is compared as text, not as `jsonb`, so a number of `quality`, `upload` or `local` written in another form of the same value (`1` as `1.0`) is a change too. These triggers, and the last-administrator backstop (§4), fire always (`ENABLE ALWAYS`), also with `session_replication_role = replica`. The project owner may redact a deleted report's texts by the procedure of the README (section 8), which turns the versions' and findings' triggers off and on again in one transaction. Files in Storage are not rows of these tables: replaced and unpublished files are still removed from the bucket (§9), as Storage counts their bytes.
 - **The tables are in third normal form.** No column holds a list or a group that other rows or rules read (such lists are rows of their own table), and no column holds a value another column or other rows already determine: copies, counts, sums and values computed from another column (a rank from a severity, a sort key from an id) are computed when read, with an index on the expression where a query needs one. A JSON document the Workbench sends and gets back whole, which no rule, filter or quota reads inside (a report's `quality`, `upload` and `local`, a finding's `evidence`; a publish of a version again only compares the `agentId` of `local` with the one sent, §6), is one value. Deliberate exceptions, each a fact of its own moment rather than a copy kept in step: an event's columns (what was true when it happened), an invitation's `expires_at` (the expiry it was made with), an organization's `created_by` (who created it, which the creator limits and the creation request read, also after that membership ends), and `people.user_id` and a version's `uploader_id` (the Supabase user of the last sign-in, and of the version's upload). A link's `app_id` and `github_org_id` (§14) are what its installation is at GitHub: the database cannot look that up, GitHub no longer answers for one that is gone, and the second is what has to be unique. In one table two columns depend on a part of the key: `finding_decision_findings.org_id` (the decision gives it) and `.version` (the decision and the report give it). They are there for its foreign keys: a finding's own key has both, and `org_id` in both keys is what keeps a decision from naming a finding of another organization. No row of these tables ever changes, so they stay the same. One table pair is a kept count, on purpose: `upload_totals` and `upload_hours` (§4) repeat what `storage.objects` determines, because that table is Supabase's, which allows policies and triggers on it but no index ([its change of April 2025](https://supabase.com/changelog/34270-restricting-access-on-auth-storage-and-realtime-schemas-on-april-21-2025), [Storage schema](https://supabase.com/docs/guides/storage/schema/design)), and without one every upload would read every file of the project (§9).
@@ -104,7 +104,7 @@ Every table here has the no-delete triggers (§1). Foreign keys never cascade.
 
 - **`organization_changes(org_id, change_group, number)`**, pk `(org_id, change_group)`: a number for each group of an organization's data: `library`, `members`, `decisions`, `trackers`, `settings`, `team` and `work`. Every function that changes such data adds one (`record_change`) as the last step of its transaction, so a number that grew says that change is committed. An event's id would not do: it is given when the event is written, so a client could miss a change that commits late. No row reads as 0. 0004 writes `library` (a publish that changes the current version, and a delete) and `members` (every change of the list of members and invitations: an addition, invitation, binding, acceptance, decline, role, removal, leaving, revocation or drop, and the events of §14; one operation may add more than one). `members` is written with the event of the change (`log_event`), under the organization's row lock that each such operation holds. It does not count a new GitHub username or name of a member, nor an invitation that expires: the next read of the list shows those. 0005 writes `settings` (§11), 0006 `decisions` (§12). The other groups are written by nothing yet.
 - **`upload_totals(owner_id, org_id, objects, bytes)`**, pk `(owner_id, org_id)`, and **`upload_hours(hour, shard, bytes)`**, pk `(hour, shard)`: what the bucket holds by uploader and organization, and the bytes it took in each hour of the last two days, for the caps of §9. Three triggers on `storage.objects` (`threatlint_uploads_added`, `_changed`, `_removed`) keep them in the transaction that changes the objects, whoever changes them; they never refuse anything. `threatlint_private.recount_uploads()` counts the bucket again and corrects them: the migration runs it, and the project owner does after changing `storage.objects` with triggers off (a restore with `session_replication_role = replica`; a trigger on Supabase's table cannot be `ENABLE ALWAYS`).
-- **`schema_version(version text pk, applied_at)`**: holds the row `'0004'`, and `'0005'` once that is applied; 0004 then refuses to run. `'0006'` follows with section 12, `'0007'` with section 13, `'0008'` with section 14, and `'0009'` with section 15, after which 0005 refuses to run.
+- **`schema_version(version text pk, applied_at)`**: holds the row `'0004'`, and `'0005'` once that is applied; 0004 then refuses to run. `'0006'` follows with section 12, `'0007'` with section 13, `'0008'` with section 14, `'0009'` with section 15, after which 0005 refuses to run, and `'0010'` with section 16.
 - **`archive_0001_members`, `archive_0001_reports`, `archive_0001_findings`**: 0001's library tables, moved here unchanged on the first application (§10). Nothing reads them; they keep 0001's rows.
 
 ## 5. Library tables (`public`)
@@ -185,6 +185,8 @@ Each one takes `p_actor bigint` as its first argument (the verified GitHub numbe
 Two are gateway-only:
 - `threatlint_gw_membership(p_actor bigint, p_org text) → jsonb | null`: `{ role, accepted, slug, name, suspended }` for a current membership that is not paused (§14) in a non-deleted organization, else null. It never raises for a non-member.
 - `threatlint_gw_organization(p_id text default null, p_slug text default null) → jsonb | null`: `{ id, slug, name, createdAt, suspended, deleted }`. Given both, both must name the same organization (else null); given neither, null. This replaces the gateway's company registry.
+
+Section 16 has five more. A gateway asks `threatlint_gw_access` for what somebody may do, not `threatlint_gw_membership`, whose null does not say why.
 
 ## 8. Binding (`op_sync_person`)
 
@@ -386,7 +388,7 @@ It refuses to run without 0006 and records `'0007'`. It can be applied again, an
 
 ## 14. Access through a GitHub organization (migration 0008)
 
-An organization can be linked to one GitHub organization whose owners installed the project's Threatlint GitHub App. Its members then get into the organization without an invitation, and lose that access when they leave the GitHub organization. Only the desktop app shows and changes the link; the web gateway has no entrance to it. Its functions follow the same rules, as those are in `op_*`.
+An organization can be linked to one GitHub organization whose owners installed the project's Threatlint GitHub App. Its members then get into the organization without an invitation, and lose that access when they leave the GitHub organization. The desktop app shows and changes the link; the web gateway's entrances to it are in §16. Its functions follow the same rules, as those are in `op_*`.
 
 The database never asks GitHub. The Edge Function `threatlint-github` (`functions/threatlint-github/`) holds the App's private key, asks, and records the answers through `threatlint_svc_*`. It decides nothing about rights here.
 
@@ -427,7 +429,7 @@ EXECUTE for `authenticated`. The **link answer** is `{ link, mayChange }`: `link
 
 ### Service functions
 
-EXECUTE for `service_role`, the project's secret key, and refused (`forbidden`) in any other session. `p_actor` is what `threatlint_github_caller` answered for the caller's own sign-in.
+EXECUTE for `service_role`, the project's secret key, and refused (`forbidden`) in any other session. `p_actor` is what `threatlint_github_caller` answered for the caller's own sign-in, or, for the web app's function, what `threatlint_svc_github_ticket` answered for the ticket (§16).
 
 - **`threatlint_svc_github_candidates(p_actor, p_scope)`** → `{ asOf, throttled, more, position, links: [{ id, appId, installationId, githubOrgId, people: [githubId], join }] }`: what to ask GitHub about. `asOf` goes back with the answers.
   - `mine`: the links of the organizations where the actor is an accepted member, a paused one included. `people` holds the actor, when their membership is automatic and their last answer is older than 5 minutes, missing or a no, and up to 20 other automatic members not looked at for 10 minutes, the longest first. So whoever is online keeps the list right for everyone. Who is handed out is not handed out again for 5 minutes. A link with nobody due is there only when it is suspended or was not looked at for 5 minutes.
@@ -477,3 +479,48 @@ It refuses to run without 0008 and records `'0009'`. It replaces four functions 
 A project without it answers `PGRST202` for its two functions and refuses the new fields as `invalid`. An app from before it does not know the fields: a connection that such an app saves loses its model, and with it the choice.
 
 The suite is `web/tests/shared-library-org-model-rls.test.cjs`, with the scenarios about the organization's model in `web/tests/helpers/organizations-conformance.cjs`.
+
+## 16. The web app's entrances (migration 0010)
+
+`0010_threatlint_web_organizations.sql` is for a web gateway that uses these organizations. It adds no rule about them: the gateway gets what the desktop has in §14, an answer that says why somebody has no access, and a way to ask the GitHub access service.
+
+### Gateway functions
+
+EXECUTE for `threatlint_gateway`, `p_actor` first, as in §7.
+
+- **`threatlint_gw_access(p_actor, p_org)`** → what the person may do there right now, never null. It never raises for a person without access:
+  - `{ access: 'member', role, suspended, slug, name }`
+  - `{ access: 'not_accepted', slug, name }`: added or invited, and not accepted yet.
+  - `{ access: 'paused', slug, name }`: GitHub does not confirm an automatic membership now (§14). It may again.
+  - `{ access: 'lost' }`: everything else: no membership, a deleted organization, and one that does not exist, which are not told apart.
+
+  A failed call is no answer. The gateway must not take it for `lost`.
+- **`threatlint_gw_github_link(p_actor, p_org)`**, **`threatlint_gw_set_github_role(p_actor, p_org, p_role)`** and **`threatlint_gw_unlink_github(p_actor, p_org)`** do what their desktop twins do (§14).
+- **`threatlint_gw_github_ticket(p_actor, p_action, p_org = null)`** → `{ ticket }`, 64 hexadecimal characters. `p_action` is `status`, `check` or `connect`; `connect` needs `p_org`, the others take none (`invalid`). It does what `threatlint_github_caller` does, so one to connect is a try, with the same refusals, and the tries of both apps count together.
+- The fifteen functions `threatlint_gateway_*` of 0002 (invitations by email) may be executed by `threatlint_gateway` too, besides `service_role`.
+
+### Tickets
+
+**`web_tickets(github_id, action, org_id, ticket_hash, issued_at, used_at)`** holds the last ticket of each person for each action: a new one replaces it. The person need not be in `people` yet. The database makes the ticket from 244 random bits and keeps only its SHA-256. Row level security, no grants and the no-delete triggers, as everywhere.
+
+- **`threatlint_svc_github_ticket(p_ticket)`** → `{ githubId, action, organization }`, for `service_role` only. It uses the ticket up. A ticket that is wrong, used, replaced or 60 seconds old gets one refusal, `forbidden`; of two uses at the same time one gets the answer.
+
+### The Edge Function `threatlint-github-web`
+
+`functions/threatlint-github-web/` is the service of §14 with another way to know who calls. Each request has a `ticket` in its body and no token of Supabase, so Supabase's own check of a JWT is off for it. The ticket's action, and for `connect` its organization, must be those of the request.
+
+To connect, a ticket is not enough: it proves that the gateway asks, not that the person is there. The request also has `personToken`, the access token of the person's own sign-in to the web app. The function checks its signature with the keys of the Auth0 tenant, its issuer, audience, application and times, that it was given at most five minutes ago, and that its subject is `github|<number>` with the ticket's number. Otherwise the answer is `sign_in_again`, and the ticket is used up. Without the settings of the sign-in `connect` answers `not_configured`; `status` and `check` need none.
+
+### What a gateway's login can do
+
+It speaks for every person, so whoever has it can read and change what any member can, through `threatlint_gw_*`. It also reads and changes the invitations by email and the organization records of 0002, through `threatlint_gateway_*`: these check no person, and their limits are values the caller gives. Email addresses and names stay encrypted for it.
+
+It can fill tables whose rows cannot be deleted. With made-up GitHub numbers it can also use up the requests to GitHub that the App has to spare: until they are given back, nobody new joins through GitHub and no organization can be connected, in the desktop app too. Members who are in already keep their half.
+
+It cannot read a table, record an answer of GitHub, use a ticket up, or connect a GitHub organization whose owner did not sign in to the web app within the last five minutes. How to cut it off is in the [README](README.md#connect-the-web-gateway).
+
+### Behaviour of the migration
+
+It refuses to run without 0009 and records `'0010'`. It replaces no function. It can be applied again, and so can 0002 and 0006 to 0009 after it. Its closing block asserts for what it creates what that of 0005 does, and that 0002's functions are the gateway's and `service_role`'s alone. Nothing changes for the desktop app.
+
+The suites are `web/tests/shared-library-org-github-rls.test.cjs` for the database and `web/tests/github-access-web.test.cjs` for the function.

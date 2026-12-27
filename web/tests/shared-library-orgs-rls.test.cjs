@@ -416,6 +416,7 @@ const TYPES = Object.freeze({
   p_after: 'text',
   p_reports: 'jsonb',
   p_actor: 'bigint',
+  p_action: 'text',
   p_fresh_at: 'timestamptz',
   p_invited_at: 'timestamptz',
   p_slug: 'text',
@@ -1252,6 +1253,11 @@ function gatewayCalls(orgId) {
     ['create_organization', { p_name: 'Globex', p_request: crypto.randomUUID() }],
     ...desktopCalls(orgId).filter(([name]) => TWINS.includes(name)),
     ['membership', { p_org: orgId }],
+    ['access', { p_org: orgId }],
+    ['github_link', { p_org: orgId }],
+    ['set_github_role', { p_org: orgId, p_role: 'viewer' }],
+    ['unlink_github', { p_org: orgId }],
+    ['github_ticket', { p_action: 'check' }],
   ];
 }
 
@@ -6474,6 +6480,27 @@ describe('Feature: organizations in Supabase (migration 0004)', { skip: SKIP }, 
               [ALICE.githubId, acme.id],
             ],
             ['SELECT public.threatlint_gw_organization(p_id => $1::text)', [acme.id]],
+            [
+              'SELECT public.threatlint_gw_access(p_actor => $1::bigint, p_org => $2::text)',
+              [ALICE.githubId, acme.id],
+            ],
+            [
+              'SELECT public.threatlint_gw_github_link(p_actor => $1::bigint, p_org => $2::text)',
+              [ALICE.githubId, acme.id],
+            ],
+            [
+              `SELECT public.threatlint_gw_set_github_role(p_actor => $1::bigint, p_org => $2::text,
+                 p_role => 'viewer')`,
+              [ALICE.githubId, acme.id],
+            ],
+            [
+              'SELECT public.threatlint_gw_unlink_github(p_actor => $1::bigint, p_org => $2::text)',
+              [ALICE.githubId, acme.id],
+            ],
+            [
+              "SELECT public.threatlint_gw_github_ticket(p_actor => $1::bigint, p_action => 'check')",
+              [ALICE.githubId],
+            ],
             [
               'SELECT public.threatlint_gw_members(p_actor => $1::bigint, p_org => $2::text)',
               [ALICE.githubId, acme.id],

@@ -140,6 +140,8 @@ describe('Feature: the GitHub access service', () => {
       ['{', 400],
       [[], 400],
       [{ action: 'toString' }, 400],
+      [{ action: ['status'] }, 400],
+      [{ action: { toString: 1, valueOf: 1 } }, 400],
       [{ action: 'check' }, 400],
       [{ action: 'check', scope: 'everyone' }, 400],
       [connect({ organization: '../x' }), 400],

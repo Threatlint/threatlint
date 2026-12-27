@@ -5,6 +5,7 @@
  * (deploy/supabase/migrations/0008_threatlint_github_access.sql) over 0001 to 0007 on a real PostgreSQL
  * server, checked against deploy/supabase/organizations-contract.md, section 14. GitHub is never asked
  * here: the scenarios record its answers as the Edge Function threatlint-github does, as service_role.
+ * The last feature is migration 0010, with which the web gateway reaches the same (section 16).
  *
  * Alice is Acme's administrator, Bob an analyst and Carol a viewer, all lasting; Dave is Beta's
  * administrator and a stranger in Acme. Acme is linked to the GitHub organization acme-corp, whose
@@ -61,6 +62,7 @@ const SERVICE_ROLE = Object.freeze({
 const TABLES = Object.freeze(['github_checks', 'github_links', 'github_scans']);
 const TYPES = Object.freeze({
   ...{ p_org: 'text', p_id: 'text', p_name: 'text', p_login: 'text', p_role: 'text' },
+  ...{ p_action: 'text', p_ticket: 'text' },
   ...{ p_via: 'text', p_scope: 'text', p_purpose: 'text', p_request: 'uuid', p_link: 'uuid' },
   ...{ p_position: 'uuid', p_invitation: 'uuid', p_integration: 'uuid', p_revision: 'integer' },
   ...{ p_github_id: 'bigint', p_actor: 'bigint', p_app: 'bigint', p_github_org: 'bigint' },
@@ -309,10 +311,12 @@ async function access(db, org, file, who) {
   };
   const rows = async (sql, params) => (await asPerson(db, who, sql, params)).rows.length > 0;
   const synced = await desk(db, who, 'sync_me');
+  const web = await gate(db, who, 'access', { p_org: org });
   const ways = {
     desktop: await allowed(() => desk(db, who, 'organization_state', { p_org: org })),
     gateway: await allowed(() => gate(db, who, 'organization_state', { p_org: org })),
     membership: (await gate(db, who, 'membership', { p_org: org })) !== null,
+    web: web.access === 'member',
     open: await allowed(() => desk(db, who, 'open_organization', { p_org: org })),
     table: await rows('SELECT 1 FROM public.threatlint_reports WHERE org_id = $1', [org]),
     findings: await rows('SELECT 1 FROM public.threatlint_findings WHERE org_id = $1', [org]),
@@ -324,6 +328,8 @@ async function access(db, org, file, who) {
   };
   const answers = new Set(Object.values(ways));
   assert.equal(answers.size, 1, JSON.stringify(ways));
+  const paused = synced.paused.some(({ id }) => id === org);
+  assert.equal(web.access, ways.web ? 'member' : paused ? 'paused' : 'lost');
   return {
     access: ways.desktop,
     paused: synced.paused,
@@ -389,63 +395,68 @@ describe('Feature: access through a GitHub organization (0008)', { skip: SKIP },
           );
     });
 
-    it('Scenario: Given a linked organization when each person reads the link and tries to change it then members read it, and only a lasting administrator changes it', async t => {
-      const { db, acme, link } = await linked(t);
-      await record(db, link, [silent(OCTOCAT)], { refused: true });
-      const read = who => desk(db, who, 'github_link', { p_org: acme });
-      const { link: shown, mayChange } = await read(ALICE);
-      const { linkedAt, refusedSince, ...rest } = shown;
-      assert.ok(Date.parse(linkedAt) && Date.parse(refusedSince) && mayChange);
-      assert.deepEqual(rest, {
-        githubOrganization: { id: CORP.id, login: CORP.login },
-        defaultRole: 'administrator',
-        linkedBy: { githubId: ALICE.githubId, login: 'alice' },
-        suspended: false,
-      });
-      assert.deepEqual(await read(OCTOCAT), { link: shown, mayChange: false });
-      assert.deepEqual(await read(CAROL), {
-        link: { ...shown, refusedSince: null },
-        mayChange: false,
-      });
-      await assert.rejects(read(DAVE), NOT_MEMBER);
+    for (const [entrance, act] of Object.entries(ENTRANCES))
+      it(`Scenario: Given the ${entrance} entrance and a linked organization when each person reads the link and tries to change it then members read it, and only a lasting administrator changes it`, async t => {
+        const { db, acme, link } = await linked(t);
+        await record(db, link, [silent(OCTOCAT)], { refused: true });
+        const read = who => act(db, who, 'github_link', { p_org: acme });
+        const { link: shown, mayChange } = await read(ALICE);
+        const { linkedAt, refusedSince, ...rest } = shown;
+        assert.ok(Date.parse(linkedAt) && Date.parse(refusedSince) && mayChange);
+        assert.deepEqual(rest, {
+          githubOrganization: { id: CORP.id, login: CORP.login },
+          defaultRole: 'administrator',
+          linkedBy: { githubId: ALICE.githubId, login: 'alice' },
+          suspended: false,
+        });
+        assert.deepEqual(await read(OCTOCAT), { link: shown, mayChange: false });
+        assert.deepEqual(await read(CAROL), {
+          link: { ...shown, refusedSince: null },
+          mayChange: false,
+        });
+        await assert.rejects(read(DAVE), NOT_MEMBER);
 
-      const changes = {
-        set_github_role: { p_org: acme, p_role: 'viewer' },
-        unlink_github: { p_org: acme },
-        github_caller: { p_org: acme },
-      };
-      const before = await contents(db);
-      for (const [name, args] of Object.entries(changes)) {
-        for (const who of [OCTOCAT, BOB, CAROL])
-          await assert.rejects(desk(db, who, name, args), FORBIDDEN, `${who.login} ${name}`);
-        await assert.rejects(desk(db, DAVE, name, args), NOT_MEMBER, name);
-      }
-      await assert.rejects(
-        desk(db, ALICE, 'set_github_role', { p_org: acme, p_role: 'owner' }),
-        INVALID,
-      );
-      assert.deepEqual(await contents(db), before);
+        const attempt =
+          act === gate
+            ? ['github_ticket', { p_action: 'connect', p_org: acme }]
+            : ['github_caller', { p_org: acme }];
+        const changes = {
+          [attempt[0]]: attempt[1],
+          set_github_role: { p_org: acme, p_role: 'viewer' },
+          unlink_github: { p_org: acme },
+        };
+        const before = await contents(db);
+        for (const [name, args] of Object.entries(changes)) {
+          for (const who of [OCTOCAT, BOB, CAROL])
+            await assert.rejects(act(db, who, name, args), FORBIDDEN, `${who.login} ${name}`);
+          await assert.rejects(act(db, DAVE, name, args), NOT_MEMBER, name);
+        }
+        await assert.rejects(
+          act(db, ALICE, 'set_github_role', { p_org: acme, p_role: 'owner' }),
+          INVALID,
+        );
+        assert.deepEqual(await contents(db), before);
 
-      for (let n = 0; n < 2; n += 1) {
-        const changed = await desk(db, ALICE, 'set_github_role', changes.set_github_role);
-        assert.equal(changed.link.defaultRole, 'viewer');
-      }
-      assert.deepEqual(await eventsOf(db, ['github_role_set']), [
-        {
-          ...{ kind: 'github_role_set', actor: ALICE.githubId, subject: null },
-          ...{ role: 'viewer', reason: 'administrator' },
-        },
-      ]);
-      // The next answer of GitHub that is one clears the note.
-      await record(db, link, [yes(OCTOCAT)]);
-      assert.equal((await read(ALICE)).link.refusedSince, null);
-      assert.deepEqual(await desk(db, ALICE, 'unlink_github', { p_org: acme }), {
-        link: null,
-        mayChange: true,
+        for (let n = 0; n < 2; n += 1) {
+          const changed = await act(db, ALICE, 'set_github_role', changes.set_github_role);
+          assert.equal(changed.link.defaultRole, 'viewer');
+        }
+        assert.deepEqual(await eventsOf(db, ['github_role_set']), [
+          {
+            ...{ kind: 'github_role_set', actor: ALICE.githubId, subject: null },
+            ...{ role: 'viewer', reason: 'administrator' },
+          },
+        ]);
+        // The next answer of GitHub that is one clears the note.
+        await record(db, link, [yes(OCTOCAT)]);
+        assert.equal((await read(ALICE)).link.refusedSince, null);
+        assert.deepEqual(await act(db, ALICE, 'unlink_github', { p_org: acme }), {
+          link: null,
+          mayChange: true,
+        });
+        for (const name of ['unlink_github', 'set_github_role'])
+          await assert.rejects(act(db, ALICE, name, changes[name]), NOT_FOUND, name);
       });
-      for (const name of ['unlink_github', 'set_github_role'])
-        await assert.rejects(desk(db, ALICE, name, changes[name]), NOT_FOUND, name);
-    });
   });
 
   describe('Rule: a member of the GitHub organization gets in without an invitation', () => {
@@ -1541,6 +1552,217 @@ describe('Feature: access through a GitHub organization (0008)', { skip: SKIP },
         db.migrate('0008'),
         /service_role must execute exactly its own functions.*op_members/,
       );
+    });
+  });
+});
+
+describe('Feature: the web gateway’s entrances to organizations (0010)', { skip: SKIP }, () => {
+  const TICKET_REFUSED = error => {
+    assert.equal(error.message, 'forbidden: this ticket is not valid; ask for a new one');
+    return FORBIDDEN(error);
+  };
+  const ticketOf = async (db, who, action, org = null) =>
+    (await gate(db, who, 'github_ticket', { p_action: action, p_org: org })).ticket;
+  const use = (db, ticket) => service(db, 'ticket', { p_ticket: ticket });
+  const accessOf = (db, who, org) => gate(db, who, 'access', { p_org: org });
+
+  describe('Rule: the gateway is told what a person’s access is, never by a missing answer', () => {
+    it('Scenario: Given people with each standing when the gateway asks then member, not_accepted and lost are told apart, and a stranger learns no name', async t => {
+      const { db, acme } = await linked(t);
+      const place = { slug: 'acme', name: 'Acme' };
+      for (const [who, role] of [
+        [ALICE, 'administrator'],
+        [BOB, 'analyst'],
+        [CAROL, 'viewer'],
+        [OCTOCAT, 'administrator'],
+      ])
+        assert.deepEqual(await accessOf(db, who, acme), {
+          ...{ access: 'member', role, suspended: false, ...place },
+        });
+      assert.deepEqual(await accessOf(db, DAVE, acme), { access: 'lost' });
+      assert.deepEqual(await accessOf(db, ALICE, 'org_none'), { access: 'lost' });
+
+      // Removed, and added again: what they accepted before does not count.
+      await desk(db, ALICE, 'remove_member', { p_org: acme, p_github_id: BOB.githubId });
+      assert.deepEqual(await accessOf(db, BOB, acme), { access: 'lost' });
+      await desk(db, ALICE, 'add_member', pinning(acme, BOB, 'analyst'));
+      assert.deepEqual(await accessOf(db, BOB, acme), { access: 'not_accepted', ...place });
+
+      await db.query('UPDATE threatlint_private.organizations SET suspended_at = now()');
+      assert.equal((await accessOf(db, CAROL, acme)).suspended, true);
+      await db.query('UPDATE threatlint_private.organizations SET suspended_at = NULL');
+      await later(db, '2 hours');
+      assert.deepEqual(await accessOf(db, OCTOCAT, acme), { access: 'paused', ...place });
+      await desk(db, ALICE, 'delete_organization', { p_org: acme });
+      for (const who of [ALICE, CAROL, OCTOCAT])
+        assert.deepEqual(await accessOf(db, who, acme), { access: 'lost' });
+    });
+  });
+
+  describe('Rule: a ticket proves once, for a minute, that the gateway asks for one person and one thing', () => {
+    it('Scenario: Given a ticket for each action when it is used then it says for whom and for what, once, and the database keeps only its hash', async t => {
+      const { db, acme } = await unlinked(t);
+      for (const [action, org] of [
+        ['status', null],
+        ['check', null],
+        ['connect', acme],
+      ]) {
+        const ticket = await ticketOf(db, ALICE, action, org);
+        assert.match(ticket, /^[0-9a-f]{64}$/);
+        const kept = JSON.stringify(await contents(db, ['web_tickets']));
+        assert.ok(!kept.includes(ticket));
+        const hash = crypto.createHash('sha256').update(Buffer.from(ticket, 'hex')).digest('hex');
+        assert.ok(kept.includes(hash));
+        const said = { githubId: ALICE.githubId, action, organization: org };
+        assert.deepEqual(await use(db, ticket), said);
+        await assert.rejects(use(db, ticket), TICKET_REFUSED, 'used');
+      }
+      // A person who never signed in to an organization may look for one.
+      const ticket = await ticketOf(db, MONA, 'check');
+      assert.equal((await use(db, ticket)).githubId, MONA.githubId);
+    });
+
+    it('Scenario: Given a ticket that is replaced, old or none when it is used then all get the same refusal, and other people’s tickets stay good', async t => {
+      const { db } = await unlinked(t);
+      const [first, bobs] = [await ticketOf(db, ALICE, 'check'), await ticketOf(db, BOB, 'check')];
+      const second = await ticketOf(db, ALICE, 'check');
+      const status = await ticketOf(db, ALICE, 'status');
+      for (const ticket of [first, 'a'.repeat(64), second.toUpperCase(), `${second} `, '', null])
+        await assert.rejects(use(db, ticket), TICKET_REFUSED, String(ticket));
+      const age = seconds =>
+        db.query(
+          `UPDATE threatlint_private.web_tickets SET issued_at = now() - make_interval(secs => $1)`,
+          [seconds],
+        );
+      await age(55);
+      for (const ticket of [second, bobs]) await use(db, ticket);
+      await age(60);
+      await assert.rejects(use(db, status), TICKET_REFUSED, 'old');
+      const { rows } = await one(
+        db,
+        'SELECT count(*)::int AS rows FROM threatlint_private.web_tickets',
+      );
+      assert.equal(rows, 3, 'one for each person and action');
+    });
+
+    it('Scenario: Given one ticket when it is used twice at the same moment then one of the two gets it', async t => {
+      const { db } = await unlinked(t);
+      const p_ticket = await ticketOf(db, ALICE, 'check');
+      const call = [SERVICE_ROLE, 'svc_github_ticket', { p_ticket }];
+      const second = await inTurn(db, call, call);
+      assert.equal(second.status, 'rejected');
+      TICKET_REFUSED(second.reason);
+    });
+
+    it('Scenario: Given tries to connect when tickets are asked for then the limit of the desktop holds for both together, and nothing else is a ticket', async t => {
+      const { db, acme } = await unlinked(t);
+      await ticketOf(db, ALICE, 'connect', acme);
+      await assert.rejects(ticketOf(db, ALICE, 'connect', acme), LIMIT);
+      await assert.rejects(desk(db, ALICE, 'github_caller', { p_org: acme }), LIMIT);
+      for (let n = 0; n < 9; n += 1) {
+        await later(db, '6 seconds');
+        await ticketOf(db, ALICE, 'connect', acme);
+      }
+      await later(db, '6 seconds');
+      await assert.rejects(ticketOf(db, ALICE, 'connect', acme), LIMIT, 'the eleventh in the hour');
+      await ticketOf(db, ALICE, 'check');
+      for (const [action, org] of [
+        ['connect', null],
+        ['check', acme],
+        ['record', null],
+        [null, null],
+      ])
+        await assert.rejects(ticketOf(db, ALICE, action, org), INVALID, String(action));
+    });
+  });
+
+  describe('Rule: each entrance is its own role’s, also with a stray grant', () => {
+    it('Scenario: Given every other role when it calls the new functions or reads the tickets then it is refused', async t => {
+      const { db, acme } = await unlinked(t);
+      const p_ticket = await ticketOf(db, ALICE, 'check');
+      const of = { p_actor: ALICE.githubId, p_org: acme };
+      const calls = [
+        ['gw_access', of],
+        ['gw_github_link', of],
+        ['gw_set_github_role', { ...of, p_role: 'viewer' }],
+        ['gw_unlink_github', of],
+        ['gw_github_ticket', { p_actor: ALICE.githubId, p_action: 'check' }],
+        ['svc_github_ticket', { p_ticket }],
+      ];
+      const roles = [ANON_ROLE, personRole(ALICE), GATEWAY_ROLE, SERVICE_ROLE];
+      const own = (who, name) => who === (name.startsWith('gw_') ? GATEWAY_ROLE : SERVICE_ROLE);
+      for (const who of roles)
+        for (const [name, args] of calls)
+          if (!own(who, name)) await assert.rejects(desk(db, who, name, args), DENIED, name);
+      for (const who of roles)
+        for (const sql of ['SELECT * FROM', 'DELETE FROM'])
+          await assert.rejects(runAs(db, who, `${sql} threatlint_private.web_tickets`), DENIED);
+      for (const sql of ['DELETE FROM', 'TRUNCATE'])
+        await assert.rejects(
+          db.query(`${sql} threatlint_private.web_tickets`),
+          /never deleted|delete/i,
+        );
+      await db.query(
+        `DO $$ DECLARE f text; BEGIN
+           FOR f IN SELECT p.oid::regprocedure::text FROM pg_proc p
+             WHERE p.proname LIKE 'threatlint\\_svc\\_%' LOOP
+             EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO anon, authenticated, threatlint_gateway', f);
+           END LOOP;
+         END $$`,
+      );
+      // The gateway's own functions look at the session, which here is a superuser's: see the stray grant
+      // of shared-library-orgs-rls.test.cjs.
+      for (const who of [ANON_ROLE, personRole(ALICE), GATEWAY_ROLE])
+        await assert.rejects(desk(db, who, 'svc_github_ticket', { p_ticket }), FORBIDDEN);
+      assert.equal((await use(db, p_ticket)).githubId, ALICE.githubId);
+    });
+
+    it('Scenario: Given the gateway’s role when it calls the functions for invitations by email then it may, and it still reads none of their tables', async t => {
+      const { db } = await unlinked(t);
+      const save = who =>
+        runAs(db, who, 'SELECT public.threatlint_gateway_save_organizations($1::jsonb) AS result', [
+          JSON.stringify({ issuer: 'https://tenant.example/', at: Date.now(), organizations: [] }),
+        ]);
+      for (const who of [GATEWAY_ROLE, SERVICE_ROLE])
+        assert.deepEqual((await save(who)).rows[0].result, { saved: 0 });
+      for (const who of [ANON_ROLE, personRole(ALICE)]) await assert.rejects(save(who), DENIED);
+      await assert.rejects(
+        runAs(db, GATEWAY_ROLE, 'SELECT * FROM public.threatlint_invitations'),
+        DENIED,
+      );
+    });
+  });
+
+  describe('Rule: 0010 builds on 0009 and can be applied again', () => {
+    it('Scenario: Given a project without 0009 when 0010 is applied then it refuses and changes nothing', async t => {
+      const db = await supabaseDatabase(t, { migrations: MIGRATIONS, later: false });
+      await assert.rejects(
+        db.migrate('0010'),
+        /Apply 0009_threatlint_organization_model.sql first/,
+      );
+      const { t: table } = await one(
+        db,
+        "SELECT to_regclass('threatlint_private.web_tickets') AS t",
+      );
+      assert.equal(table, null);
+    });
+
+    it('Scenario: Given a linked project with a ticket when 0002 and 0006 to 0010 are applied again then nothing changes, and the gateway keeps its functions', async t => {
+      const { db, acme } = await linked(t);
+      const ticket = await ticketOf(db, ALICE, 'check');
+      const before = await contents(db);
+      for (const migration of ['0010', '0002', '0006', '0007', '0008', '0009', '0010']) {
+        await db.migrate(migration);
+        assert.deepEqual(await contents(db), before, migration);
+        const { may } = await one(
+          db,
+          `SELECT bool_and(has_function_privilege('threatlint_gateway', p.oid, 'EXECUTE')) AS may
+           FROM pg_proc p WHERE p.proname LIKE 'threatlint\\_gateway\\_%'`,
+        );
+        assert.equal(may, true, migration);
+      }
+      assert.equal((await use(db, ticket)).githubId, ALICE.githubId);
+      assert.equal((await accessOf(db, OCTOCAT, acme)).access, 'member');
     });
   });
 });
