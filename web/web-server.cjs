@@ -93,16 +93,26 @@ function createWebApp(options = {}) {
   const tenantOrigin = `https://${configuration.domain}`;
   const csp = `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss: ${tenantOrigin}; frame-src ${tenantOrigin}; worker-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
   // These are official SDK transports. Test injection changes transport, never token validation.
-  const sdkFetch = async (url, init = {}) =>
-    (options.auth0Fetch || fetch)(url, {
-      ...init,
-      redirect: 'error',
-      signal: AbortSignal.any([
-        authShutdown.signal,
-        AbortSignal.timeout(10_000),
-        ...(init.signal ? [init.signal] : []),
-      ]),
-    });
+  /** How often the tenant did not answer: the SDK says the same of that as of a token that is wrong. */
+  let auth0Failures = 0;
+  const sdkFetch = async (url, init = {}) => {
+    try {
+      const response = await (options.auth0Fetch || fetch)(url, {
+        ...init,
+        redirect: 'error',
+        signal: AbortSignal.any([
+          authShutdown.signal,
+          AbortSignal.timeout(10_000),
+          ...(init.signal ? [init.signal] : []),
+        ]),
+      });
+      if (response.status === 429 || response.status >= 500) auth0Failures += 1;
+      return response;
+    } catch (error) {
+      auth0Failures += 1;
+      throw error;
+    }
+  };
   const auth0Router = createAuth0Api({
     domain: configuration.domain,
     clientId: configuration.clientId,
@@ -406,6 +416,7 @@ function createWebApp(options = {}) {
       ...{ auth, live, membership, sets, endSet, limit, isClosing, secure },
       ...{ project: shared.config.host, log: logLine, places },
       ...{ auth0Router, clientId: configuration.clientId, tenantOrigin },
+      auth0Failures: () => auth0Failures,
     });
   registerAccountRoutes(app, {
     webRoot,
@@ -582,7 +593,13 @@ function createWebApp(options = {}) {
       // The organization records (Supabase) did not answer or are not configured.
       error.code === 'invitation_store_unavailable' ||
       // Organizations in Supabase (lib/gateway/membership.cjs, live-sessions.cjs and organization-routes.cjs).
-      ['access_unknown', 'paused', 'profile_changed', 'sign_in_again'].includes(error.code) ||
+      [
+        'access_unknown',
+        'paused',
+        'profile_changed',
+        'sign_in_again',
+        'sign_in_unavailable',
+      ].includes(error.code) ||
       // The gateway's records could not be saved (lib/data/documents.cjs, saved() above).
       (error.code === 'database_unavailable' && status === 503);
     res.status(status).json({

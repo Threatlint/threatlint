@@ -196,7 +196,7 @@ An organization can be connected to one GitHub organization. Its members then ge
 1. Choose **Install … on GitHub** and install the Threatlint app in the GitHub organization. The app can read who its members are, and nothing else.
 2. Enter the name of the GitHub organization as it is in its address, such as `acme-corp`.
 3. Choose the role its members get. **Administrator** is chosen at first: every member of the GitHub organization then becomes an administrator, who can change members, connections and settings and delete reports. Choose analyst or viewer if that is too much.
-4. Choose **Connect**. In the web app a small window then asks you to sign in with GitHub again, with the account you use there. The members get in when they use Threatlint next.
+4. Choose **Connect**. In the web app a small window then signs you in with GitHub anew, with the account you use there; it may close without a question. The members get in when they use Threatlint next.
 
 The block then says which GitHub organization it is, who connected it and when. A new role there counts for those who join from then on; to change someone's role, use the list of members. A role you set there stays, also if the person leaves the GitHub organization and comes back.
 

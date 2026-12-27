@@ -570,7 +570,8 @@ describe('Feature: what a member may do is the project’s to say', () => {
 describe('Feature: an owner connects a GitHub organization', () => {
   const GITHUB = `${SHARED}/github-access`;
   const AGAIN = 'Sign in with GitHub again to connect.';
-  const ANOTHER = 'You signed in with another GitHub account. Sign in with the one you use here.';
+  const ANOTHER =
+    'You signed in with another GitHub account. Switch to the one you use here on github.com, then choose Connect again.';
   const ago = seconds => ({ iat: Math.floor(Date.now() / 1000) - seconds });
 
   /** Alice, in Acme, owns acme-corp on GitHub, where the app is installed, and Carol is a member of it. */
@@ -664,6 +665,33 @@ describe('Feature: an owner connects a GitHub organization', () => {
     }
     assert.deepEqual([callsOf(TICKET).length, logs.length], before);
     assert.equal(await openIn(alice), acme.id);
+  });
+
+  it('Scenario: Given a sign-in service that does not answer, when an owner connects with a fresh sign-in, then 503 says to try later and the log says why, and it works once the service answers', async t => {
+    const { alice, callsOf, connect, logs, signInService, tokenOf } = await owner(t);
+    // Past the ten minutes for which the SDK keeps what it knows of the service.
+    const start = Date.now();
+    t.mock.method(Date, 'now', () => start + 11 * 60_000);
+    const token = tokenOf(ALICE_GITHUB, { claims: { ...ago(0), exp: ago(-600).iat } });
+    const [tickets, lines] = [callsOf(TICKET).length, logs.length];
+    signInService.isDown = true;
+    const { status, body } = await connect(alice, token);
+    assert.deepEqual(
+      [status, body],
+      [
+        503,
+        {
+          error: 'Your sign-in could not be checked just now. Try again shortly.',
+          code: 'sign_in_unavailable',
+        },
+      ],
+    );
+    assert.equal(callsOf(TICKET).length, tickets);
+    assert.deepEqual(logs.slice(lines), [
+      'Organizations: a sign-in could not be checked, as the sign-in service did not answer.',
+    ]);
+    signInService.isDown = false;
+    assert.equal((await connect(alice, token)).status, 200);
   });
 
   it('Scenario: Given a fresh sign-in, when the request comes without a session or from the page of another profile, then it is refused before the token is looked at', async t => {

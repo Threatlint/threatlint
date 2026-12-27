@@ -103,11 +103,13 @@
   /**
    * What proves who connects. On the web the server asks for a sign-in that was made just now, and its
    * token goes only in this header. In the desktop app the server has the person's own sign-in.
+   * isRefused: the server did not take the last one, which may have been another account's.
    */
+  let isRefused = false;
   async function proof() {
     if (!profile.web) return {};
     progress.textContent = 'Sign in with GitHub in the window that opened.';
-    const token = await window.ThreatlintAuth.signInAgain();
+    const token = await window.ThreatlintAuth.signInAgain({ askGitHub: isRefused });
     progress.textContent = 'Asking GitHub…';
     return { Authorization: `Bearer ${token}` };
   }
@@ -202,7 +204,10 @@
         } catch (error) {
           return error.message;
         }
-        const { link } = await send('connect', chosen, headers);
+        const { link } = await send('connect', chosen, headers).catch(error => {
+          isRefused = error.code === 'sign_in_again';
+          throw error;
+        });
         const to = link?.githubOrganization.login;
         if (to)
           toast(`${name} is connected to ${to}. Its members get in when they use Threatlint next.`);

@@ -16,7 +16,8 @@
  *                                       also an access token of the person's fresh sign-in in the
  *                                       Authorization header (../gateway/organization-routes.cjs): 403
  *                                       sign_in_again without one, 503 not_configured when the
- *                                       project does not take it
+ *                                       project does not take it, 503 sign_in_unavailable when it
+ *                                       could not be checked
  *   POST /api/shared-library/github-access/role        { organization, role }: what who joins from now
  *                                       on gets. 400 invalid_role, 404 not_found (no link any more)
  *   POST /api/shared-library/github-access/disconnect  { organization }: ends the link, and with it the

@@ -1000,19 +1000,25 @@ describe('Feature: the link to a GitHub organization', () => {
     assert.deepEqual(bodies.slice(2), [plain]);
   });
 
-  for (const [said, status, text] of [
+  for (const [said, status, text, code = said] of [
     ['sign_in_again', 403, 'Sign in with GitHub again to connect.'],
     [
       'not_configured',
       503,
       'This project is not set up to connect GitHub organizations on the web.',
     ],
+    [
+      'unavailable',
+      503,
+      'GitHub or the sign-in service could not be asked just now. Try again shortly.',
+      'github_unavailable',
+    ],
   ])
     it(`Scenario: Given a function that refuses the web app with ${said}, when an owner connects there, then the refusal says what to do, and nothing is linked`, async t => {
       const context = await unlinked(t);
       context.service = refusing(status, 'P0001', `${said}: the function's own words`);
       const token = crypto.randomBytes(24).toString('hex');
-      await assert.rejects(withToken(context, token), { status, code: said, message: text });
+      await assert.rejects(withToken(context, token), { status, code, message: text });
       assert.deepEqual(linksOf(context, context.acme), []);
     });
 

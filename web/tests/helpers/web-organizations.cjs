@@ -135,12 +135,18 @@ async function startWebGateway(t) {
   const { project, stub, access, lookup, now, log, logs, closers } = context;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-web-gateway-'));
   const provider = createAuth0Fixture();
+  /** Whether the sign-in service answers. */
+  const signInService = { isDown: false };
+  const auth0Fetch = async (...request) => {
+    if (signInService.isDown) throw new TypeError('fetch failed');
+    return provider.fetch(...request);
+  };
   const { workers, ...seen } = await startWorkers();
   const bound = await boundPort();
   const origin = `http://127.0.0.1:${bound.port}`;
   const web = createWebApp({
     ...{ directory, origin, workers, log, mode: 'process', companies: [], supabaseUsers: false },
-    ...{ auth0: provider.configuration, auth0Fetch: provider.fetch },
+    ...{ auth0: provider.configuration, auth0Fetch },
     adminSubjects: [`github|${BOB_GITHUB.githubId}`],
     webOrganizations: {
       config: { url: stub.url, key: stub.key, host: 'project.example', database: {} },
@@ -223,7 +229,7 @@ async function startWebGateway(t) {
   }
   return {
     ...{ ...context, web, origin, directory, workers: { ...workers, ...seen } },
-    ...{ call, at, tokenOf, signIn },
+    ...{ call, at, tokenOf, signIn, signInService },
   };
 }
 

@@ -590,6 +590,10 @@ test('Scenario: Given a click, when a fresh sign-in is asked for, then the windo
     ['open', 'fetch', 'create', 'popup'],
   );
   assert.equal(hints.size, 0);
+  await auth.signInAgain({ askGitHub: true });
+  assert.deepEqual(plain(calls.at(-1).options), {
+    authorizationParams: { connection: 'github', prompt: 'login' },
+  });
 });
 
 const UNFINISHED = 'You did not finish signing in. Nothing was connected.';

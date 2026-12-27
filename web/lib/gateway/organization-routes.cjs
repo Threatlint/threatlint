@@ -75,6 +75,7 @@ function registerOrganizationRoutes(
     project,
     secure,
     auth0Router,
+    auth0Failures,
     clientId,
     tenantOrigin,
     places,
@@ -116,8 +117,15 @@ function registerOrganizationRoutes(
     const [scheme, token, ...more] = req.headers.authorization?.split(' ') ?? [];
     const isBearer = scheme?.toLowerCase() === 'bearer' && token && !more.length;
     if (!isBearer || token.length > MAX_TOKEN) throw signInAgain();
+    const failures = auth0Failures();
     const claims = await req.auth0.client.verifyAccessToken({ accessToken: token }).catch(() => {
-      throw signInAgain();
+      if (auth0Failures() === failures) throw signInAgain();
+      log('Organizations: a sign-in could not be checked, as the sign-in service did not answer.');
+      throw refusal(
+        'Your sign-in could not be checked just now. Try again shortly.',
+        503,
+        'sign_in_unavailable',
+      );
     });
     const age = Date.now() / 1000 - claims.iat;
     const isFreshSignIn =
@@ -130,7 +138,7 @@ function registerOrganizationRoutes(
     const own = auth.identity(req.threatlintSession.user.id);
     if (claims.iss !== own?.issuer || claims.sub !== own.subject)
       throw signInAgain(
-        'You signed in with another GitHub account. Sign in with the one you use here.',
+        'You signed in with another GitHub account. Switch to the one you use here on github.com, then choose Connect again.',
       );
     req.personToken = token;
     next();

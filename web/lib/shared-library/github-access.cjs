@@ -302,7 +302,12 @@ function refusalOf(error, name, { onWeb }) {
     );
   if (isAbsent(error)) return noAccess();
   if (error?.code === GITHUB_UNAVAILABLE)
-    return refusal('GitHub could not be asked just now. Try again shortly.', 503, error.code);
+    return refusal(
+      // On the web the function also asks the sign-in service, and does not say which did not answer.
+      `GitHub${onWeb ? ' or the sign-in service' : ''} could not be asked just now. Try again shortly.`,
+      503,
+      error.code,
+    );
   switch (raisedCode(error)) {
     case 'sign_in_again':
       return signInAgain();
