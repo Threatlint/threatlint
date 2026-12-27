@@ -86,7 +86,8 @@ const OPEN = (organization = {}) => status({ active: ACME, list: [ACME, BETA], .
  * asks the project (state.status) for { check: true }, when its last answer is over 5 minutes old, or
  * for { now: true } when that was not asked in the last 15 seconds, else it gives that answer again. store is the window's sessionStorage; other the id of another
  * dialog that is open; early runs shared-organizations.js before shared-library.js; unread is a
- * page whose own first read of the status (web-profile.js) failed.
+ * page whose own first read of the status (web-profile.js) failed. web makes the profile the web app's,
+ * with more of its fields when it is an object (onWeb).
  */
 async function page(
   first,
@@ -182,13 +183,14 @@ async function page(
   };
   const window = Object.assign(new EventTarget(), {
     ThreatlintProfile: {
-      web,
+      web: Boolean(web),
       ready: Promise.resolve(),
       sharedLibrary: unread ? null : first,
       person: unread ? null : (first?.person ?? null),
       organization: unread ? null : (first?.organization?.active ?? null),
       explanation,
       fetch,
+      ...web,
     },
     ...(desktop ? { threatlintDesktop: {} } : {}),
     navigator: {},
@@ -304,6 +306,29 @@ async function page(
 }
 const refused = (error, code, httpStatus = 409) =>
   response({ error, code }, { status: httpStatus });
+
+/**
+ * The page of a web app that shares its organizations, whose session has `open` open. p.session counts
+ * the checks of the profile and the ends of steps (web-profile.js reload()), and loads is what such an end
+ * answers: whether the session has changed, so that another page loads.
+ */
+async function onWeb(first, { open = first.organization.active, loads = true, ...options } = {}) {
+  const session = { checks: 0, ends: 0, loads };
+  const elsewhere = () => assert.fail('the store of one profile was used');
+  const p = await page(first, {
+    ...options,
+    web: {
+      sharedOrganizations: true,
+      webOrganization: open && { id: open.id, name: open.name, role: open.role },
+      ...{ sharedLibrary: null, person: null, organization: null },
+      check: async () => (session.checks += 1) < 0,
+      reload: async () => (session.ends += 1) > 0 && session.loads,
+      loginPath: () => '/login',
+      sessionStorage: { getItem: elsewhere, setItem: elsewhere, removeItem: elsewhere },
+    },
+  });
+  return Object.assign(p, { session });
+}
 
 describe('Feature: nothing of the organizations shows without them', () => {
   for (const [what, first, options] of [
@@ -1584,5 +1609,145 @@ describe('Feature: a refused start is read before the page loads again', () => {
     p.state.status = OPEN();
     await p.focus();
     assert.equal(p.reloads(), 1, 'a later change is one like any other');
+  });
+});
+
+describe('Feature: a web app that shares its organizations has the same menu and dialog, and its session decides', () => {
+  const STOPS = 'This stops the review that runs in this window. Go on?';
+
+  it('Scenario: Given the web app, when the menu opens, then it has no Sign out, and the dialog says what holds on the web', async () => {
+    const p = await onWeb(OPEN());
+    await p.click('organization-menu-button');
+    assert.deepEqual(
+      p.items().map(item => item.textContent),
+      [
+        ...['AcmeAnalyst', 'BetaAdministrator', 'Create organization…', 'Check for invitations…'],
+        ...['Work without an organization', 'Leave Acme…'],
+      ],
+    );
+    assert.match(p.text('organization-choose-note'), /Switching stops a review/);
+    assert.match(p.text('organization-create-note'), /through a GitHub organization/);
+  });
+
+  it('Scenario: Given a first read that fails, when the next one works, then the menu shows without a reload', async () => {
+    let answer = refused('Offline.', 'library_unavailable', 503);
+    const p = await onWeb(OPEN(), { table: { [STATUS]: () => answer } });
+    assert.equal(p.shown('organization-header'), false);
+    answer = response(OPEN());
+    await p.minute();
+    assert.equal(p.text('organization-menu-button'), 'Acme ▾');
+    assert.deepEqual([p.reloads(), p.session.checks], [0, 0]);
+  });
+
+  for (const [what, next] of [
+    ['another organization', { active: BETA }],
+    ['none', { active: null }],
+    ['another role in it', { active: { ...ACME, role: 'viewer' } }],
+  ])
+    it(`Scenario: Given a status that names ${what}, when it is shown, then the profile is checked and nothing loads by itself`, async () => {
+      const p = await onWeb(OPEN());
+      p.fields['scope-text'].value = 'the refund flow';
+      assert.equal(p.session.checks, 0);
+      p.state.status = OPEN(next);
+      await p.focus();
+      assert.equal(p.session.checks, 1);
+      assert.equal(p.reloads(), 0);
+      assert.deepEqual([...p.store], [], 'what is typed for one organization stays there');
+      assert.equal(p.node('organization-menu-button').disabled, false);
+    });
+
+  const invited = status({ screen: 'invitation', list: [INVITED] });
+  const creating = status({ screen: 'create' });
+  for (const [what, first, name, act, asked] of [
+    ['Beta is opened', OPEN(), 'open', p => p.choose('Beta'), []],
+    ['an invitation is accepted', invited, 'accept', p => p.click('organization-accept'), []],
+    [
+      'one is created',
+      creating,
+      'create',
+      p => {
+        p.node('organization-name').value = 'Gamma';
+        return p.submit('organization-create');
+      },
+      [],
+    ],
+    [
+      'Acme is left',
+      OPEN(),
+      'leave',
+      p => p.choose('Leave Acme…'),
+      ['Leave Acme? Everything made for it stays there, and you can no longer see or delete it.'],
+    ],
+    [
+      'the person works without one',
+      OPEN(),
+      'not-now',
+      p => p.choose('Work without an organization'),
+      ['Work without an organization? The page loads again, and what you entered in it is lost.'],
+    ],
+  ])
+    it(`Scenario: Given a review that runs in this window, when ${what}, then the page asks first, and "no" sends nothing`, async () => {
+      const p = await onWeb(first, { table: { [ROUTE(name)]: response(first) } });
+      await p.review(true);
+      p.window.confirm = question => p.confirmations.push(question) > 0 && question !== STOPS;
+      await act(p);
+      assert.deepEqual(p.confirmations, [...asked, STOPS]);
+      assert.deepEqual(p.sent(ROUTE(name)), []);
+      p.window.confirm = () => true;
+      await act(p);
+      assert.equal(p.sent(ROUTE(name)).length, 1);
+      assert.equal(p.session.ends, 1);
+      assert.equal(p.shown('organization-held'), false, 'the page waits for no review');
+      assert.equal(p.node('organization-menu-button').disabled, true, 'another page loads');
+      assert.equal(p.reloads(), 0);
+    });
+
+  const joined = status({ screen: 'choose', list: [ACME] });
+  for (const [what, button, name, answer, parts] of [
+    [
+      '"Not now"',
+      'organization-not-now',
+      'not-now',
+      status({ ...invited.organization, notNow: true }),
+      null,
+    ],
+    ['an accept that opens nothing', 'organization-accept', 'accept', joined, ['choose']],
+  ])
+    it(`Scenario: Given ${what}, when the step has left the session as it is, then nothing loads, ${parts ? 'the list shows' : 'the dialog closes'} and the buttons work`, async () => {
+      const p = await onWeb(invited, { loads: false, table: { [ROUTE(name)]: response(answer) } });
+      await p.review(true);
+      await p.click(button);
+      assert.deepEqual(p.confirmations, parts ? [STOPS] : []);
+      assert.equal(p.sent(ROUTE(name)).length, 1);
+      assert.equal(p.session.ends, 1);
+      assert.equal(p.open(), Boolean(parts));
+      if (parts) assert.deepEqual(p.parts(), parts);
+      for (const id of ['organization-menu-button', button])
+        assert.equal(p.node(id).disabled, false, id);
+      assert.equal(p.text('organization-message'), '');
+      assert.deepEqual([p.reloads(), p.session.checks], [0, 0]);
+    });
+
+  it('Scenario: Given a server whose clock is behind this browser’s, when invitations are checked twice, then the first answer is that nothing is new, and neither offers to sign in again', async () => {
+    const syncedAt = NOW - 3 * MINUTE;
+    const p = await onWeb(OPEN({ syncedAt: syncedAt - MINUTE }), {
+      table: { [ROUTE('refresh')]: response(OPEN({ syncedAt })) },
+    });
+    for (const said of [
+      /^Nothing new\. Try again in a few minutes\.$/,
+      /^Your invitations were last read at .* Try again in a moment\.$/,
+    ]) {
+      await p.choose('Check for invitations…');
+      assert.match(p.text('organization-message'), said);
+      assert.equal(p.shown('organization-sign-in-again'), false);
+    }
+  });
+
+  it('Scenario: Given an invitation that was accepted, when the page of the other profile loads, then it says so', async () => {
+    const store = new Map();
+    const p = await onWeb(invited, { store, table: { [ROUTE('accept')]: response(OPEN()) } });
+    await p.click('organization-accept');
+    const next = await onWeb(OPEN(), { store });
+    assert.match(next.text('organization-joined-text'), /^Results go to Acme on the web\./);
   });
 });

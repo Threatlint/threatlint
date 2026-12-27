@@ -16,6 +16,10 @@
     },
     // Why the person may only view, in the server's words, or ''.
     explanation: '',
+    // On the web only: whether its organizations are the shared ones, and the one that is open,
+    // { id, name, role }. profile.organization is the desktop's and stays null there.
+    sharedOrganizations: false,
+    webOrganization: null,
     ready: null,
   };
   let identityResolved = false;
@@ -73,12 +77,17 @@
     if (response.status === 409) profile.check().catch(() => {});
     return response;
   };
-  // The company pattern web/lib/companies.cjs enforces, checked here on both sources too: a profile
-  // slug outside it is ignored, so the page path decides as when the profile has no company.
+  // The company pattern web/lib/companies.cjs enforces, checked here too, or ''.
+  function slugOf(user) {
+    const slug = user?.company?.slug;
+    return typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(slug) ? slug : '';
+  }
+  // A profile slug outside the pattern is ignored, so the page path decides as when the profile has
+  // no company. The shared organizations have one sign-in page, whose list has them all.
   function loginPath() {
-    const slug = profile.user?.company?.slug;
+    if (profile.sharedOrganizations) return '/login';
     const company =
-      (typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(slug) ? slug : '') ||
+      slugOf(profile.user) ||
       /^\/c\/([a-z0-9][a-z0-9-]{0,61}[a-z0-9])(?:\/|$)/.exec(location.pathname || '/')?.[1];
     return company ? `/c/${company}/login` : '/login';
   }
@@ -86,6 +95,26 @@
   const redirect = () => {
     location.replace(loginPath());
   };
+  /** The address of a user's organization, or of the personal workspace. */
+  function homeOf(user) {
+    const slug = slugOf(user);
+    return slug ? `/c/${slug}/` : '/';
+  }
+  // How often loadPageOf ran here: a 401 to a question from before is about the session before.
+  let pageLoads = 0;
+  /** Loads the page of the session's organization, or of the personal workspace. */
+  function loadPageOf(user) {
+    pageLoads += 1;
+    const home = homeOf(user);
+    // replace() to the same address with a hash would only move to the hash.
+    if (location.pathname === home) location.reload();
+    else location.replace(`${home}${location.hash || ''}`);
+  }
+  const askSession = () =>
+    fetch('/auth/session', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
   let channel;
   try {
     channel = new BroadcastChannel('threatlint-auth');
@@ -93,35 +122,44 @@
     /* older browsers still recheck on focus */
   }
   channel?.addEventListener('message', () => {
-    if (profile.web) location.reload();
+    if (!profile.web) return;
+    // This address may be of an organization that the session does not have open any more.
+    if (profile.sharedOrganizations) profile.check().catch(() => {});
+    else location.reload();
   });
   profile.check = async () => {
     if (!profile.web) return true;
-    const response = await fetch('/auth/session', {
-      cache: 'no-store',
-      credentials: 'same-origin',
-    });
+    const loadsBefore = pageLoads;
+    const response = await askSession();
     if (response.status === 401) {
-      redirect();
+      if (pageLoads === loadsBefore) redirect();
       return false;
     }
-    if (!response.ok) return false;
+    if (!response.ok) {
+      // The project says nothing good of another organization that was opened meanwhile. The sign-in
+      // page says what, and this page is not that organization's.
+      const { user } = profile.sharedOrganizations ? await response.json() : {};
+      if (user && user.id !== profile.user.id) redirect();
+      return false;
+    }
     const current = await response.json();
     if (current.user?.id !== profile.user.id) {
-      location.reload();
+      if (profile.sharedOrganizations) loadPageOf(current.user);
+      else location.reload();
       return false;
     }
     if (current.user.company?.slug !== profile.user.company?.slug) {
       profile.user = current.user;
-      const slug = current.user.company?.slug;
-      const canonical =
-        typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(slug)
-          ? `/c/${slug}/`
-          : '/';
+      const canonical = homeOf(current.user);
       location.replace(`${canonical}${location.hash || ''}`);
       return false;
     }
     if (current.role && current.role !== profile.role) {
+      location.reload();
+      return false;
+    }
+    // A suspended member keeps the role and loses the rights.
+    if (profile.sharedOrganizations && (current.explanation || '') !== profile.explanation) {
       location.reload();
       return false;
     }
@@ -131,6 +169,28 @@
       return false;
     }
     return true;
+  };
+  /**
+   * After a step with a shared organization on the web: loads the page of the session when the step
+   * brought another one, and tells the other tabs. Whether another page loads now. Never rejects:
+   * without an answer the page stays, and the next check finds what changed.
+   */
+  profile.reload = async () => {
+    if (!profile.sharedOrganizations) return false;
+    try {
+      const response = await askSession();
+      if (!response.ok) {
+        redirect();
+        return true;
+      }
+      const { user } = await response.json();
+      if (user.id === profile.user.id) return false;
+      channel?.postMessage({ type: 'session-changed' });
+      loadPageOf(user);
+      return true;
+    } catch {
+      return false;
+    }
   };
   /** Runs write once the page's own text is there to be replaced. */
   function whenParsed(write) {
@@ -306,9 +366,10 @@
   /**
    * What every request that starts work says: the organization whose name its start controls show, or
    * 'none', so that the local server refuses it when another window has opened another one since. {}
-   * without organizations.
+   * without organizations, and on the web, where the profile id of each request does this.
    */
   profile.startsFor = () => {
+    if (profile.web) return {};
     const status = window.ThreatlintSharedLibrary?.status() ?? profile.sharedLibrary;
     return status?.schema === '0004'
       ? { organization: status.organization?.active?.id ?? 'none' }
@@ -330,10 +391,7 @@
       return;
     }
     // The Electron/local server has no auth endpoint and serves its app HTML instead.
-    const response = await fetch('/auth/session', {
-      cache: 'no-store',
-      credentials: 'same-origin',
-    });
+    const response = await askSession();
     if (response.status === 401) {
       redirect();
       throw new Error('Sign in to continue.');
@@ -365,6 +423,14 @@
       manageMembers: false,
     };
     profile.explanation = data.explanation || '';
+    profile.sharedOrganizations = data.organizations === 'supabase';
+    const { company } = data.user;
+    if (profile.sharedOrganizations && company)
+      profile.webOrganization = {
+        id: company.organizationId,
+        name: company.name,
+        role: profile.role,
+      };
     identityResolved = true;
     whenParsed(showIdentity);
     window.addEventListener('focus', () => profile.check().catch(() => {}));

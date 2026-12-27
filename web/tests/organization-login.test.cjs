@@ -56,6 +56,8 @@ function loginPage() {
 }
 
 // `signIn` and `opening` are promises a scenario settles itself, to hold the page while it works.
+// `project(step, body)` answers /api/shared-library/organizations/<step>: with it the organizations are
+// the team library's. `session()` answers /auth/session.
 function setup({
   organizations = [],
   canCreate = true,
@@ -78,6 +80,8 @@ function setup({
   accept = () => response({ status: 'accepted', company: acme }),
   redirectError,
   logout = () => response({ ok: true }),
+  project,
+  session,
 } = {}) {
   const { document, nodes } = loginPage();
   const navigations = [],
@@ -86,7 +90,8 @@ function setup({
     values = new Map();
   const logins = [],
     addresses = [],
-    tokens = [];
+    tokens = [],
+    posted = [];
   if (storedInvitation) values.set(INVITATION_KEY, storedInvitation);
   if (storedDraft) values.set('threatlint.organization-create.v1', JSON.stringify(storedDraft));
   const user = {
@@ -97,7 +102,11 @@ function setup({
   let creationCalls = 0;
   const auth = {
     initialize: async () => ({
-      config: { enabledProviders, ...(configCompany ? { company: configCompany } : {}) },
+      config: {
+        enabledProviders,
+        ...(configCompany ? { company: configCompany } : {}),
+        ...(project ? { organizations: 'supabase' } : {}),
+      },
     }),
     callbackPresent: () => callback,
     completeRedirect: async () => {
@@ -129,12 +138,22 @@ function setup({
       search,
       replace: value => navigations.push(value),
       assign: value => navigations.push(value),
+      reload: () => navigations.push('reload'),
+    },
+    BroadcastChannel: class {
+      postMessage(message) {
+        posted.push(plain(message));
+      }
+      close() {}
     },
     history: { replaceState: (_state, _title, url) => addresses.push(url) },
     URLSearchParams,
     crypto,
     fetch: async (url, options = {}) => {
       requests.push({ url, options: plain(options) });
+      if (project && url.startsWith(SHARED))
+        return project(url.slice(SHARED.length), JSON.parse(options.body));
+      if (session && url === '/auth/session') return session();
       if (url === '/auth/session' && !signedIn) return response({}, { status: 401 });
       if (url === '/auth/session') return { ok: true, status: 200, json: async () => ({ user }) };
       if (url === '/auth/invitations/accept') return accept(JSON.parse(options.body));
@@ -159,8 +178,12 @@ function setup({
       };
     },
   });
-  return { nodes, navigations, openings, requests, values, logins, addresses, tokens };
+  return {
+    ...{ document, nodes, navigations, openings, requests, values, logins, addresses, tokens },
+    posted,
+  };
 }
+const SHARED = '/api/shared-library/organizations/';
 const INVITATION_KEY = 'threatlint.auth.pending-invitation.v1';
 const acme = { slug: 'acme', name: 'Acme', organizationId: 'org_acme' };
 const beta = { slug: 'beta', name: 'Beta', organizationId: 'org_beta' };
@@ -746,4 +769,423 @@ describe('Feature: an account refused by an organization is signed out instead o
       assert.equal(ui.nodes['identity-options'].getAttribute('aria-busy'), 'false');
       assert.equal(ui.values.get(INVITATION_KEY), options.storedInvitation);
     });
+});
+
+describe('Feature: the sign-in page lists the organizations of the team library', () => {
+  const ME = 'personal-profile';
+  const UNREAD = 'Your organizations could not be read just now.';
+  const PAUSED = 'GitHub could not confirm that you are still a member of Acme. Try again shortly.';
+  const DRAFT_KEY = 'threatlint.organization-create.v1';
+  const entry = (slug, more = {}) => ({
+    ...{ id: `org_${slug}`, slug, name: slug[0].toUpperCase() + slug.slice(1), role: 'analyst' },
+    ...{ accepted: true, opened: true, suspended: false, lasting: true, paused: false },
+    ...{ createdAt: '2026-03-05T10:00:00Z', addedBy: null },
+    ...more,
+  });
+  const invitation = (slug, more) =>
+    entry(slug, {
+      ...{ accepted: false, opened: false, addedBy: { githubId: '42', login: 'octo' } },
+      ...more,
+    });
+  const status = (organization = {}) => ({
+    ...{ configured: true, method: 'github', state: 'signed_in', schema: '0004' },
+    organization: {
+      ...{ state: 'ready', active: null, list: [], paused: [], canCreate: false },
+      ...{ githubAccess: 'ok' },
+      ...organization,
+    },
+  });
+  const refused = (code, error, httpStatus) => response({ error, code }, { status: httpStatus });
+  /** A session of the profile id, with an organization open or not. */
+  const sessionOf = (id, company) => () =>
+    response({ user: { id, email: 'member@example.test', ...(company ? { company } : {}) } });
+  const text = (ui, id) => ui.nodes[id].textContent;
+  const labels = ui =>
+    ui.nodes['organization-list'].children.map(button => {
+      const [name] = button.children;
+      const note = name.querySelector('small')?.textContent;
+      return note ? [name.ownText, note] : [name.ownText];
+    });
+  const offered = ui =>
+    ['organization-create', 'organizations-retry', 'personal-workspace', 'use-another-account']
+      .filter(id => !ui.nodes[id].hidden)
+      .map(id => id.replace('organization-', '').replace('organizations-', ''));
+  const steps = ui =>
+    ui.requests
+      .filter(({ url }) => url.startsWith(SHARED))
+      .map(({ url, options }) => [url.slice(SHARED.length), JSON.parse(options.body)]);
+  const profiles = ui =>
+    ui.requests
+      .filter(({ url }) => url.startsWith(SHARED))
+      .map(({ options }) => options.headers['X-Threatlint-Profile']);
+  const choose = (ui, index = 0) =>
+    ui.nodes['organization-list'].children[index].trigger('click').then(() => settle(4));
+  const press = (ui, id, type = 'click') => ui.nodes[id].trigger(type).then(() => settle(4));
+
+  /** The page on a plain visit. steps are the answers to other steps than the reading of the list. */
+  async function visit({ list = status(), steps: answers = {}, ...options } = {}) {
+    const ui = setup({
+      ...{ callback: false, pathname: '/login' },
+      project: (step, body) => {
+        const answer = answers[step] ?? list;
+        const given = typeof answer === 'function' ? answer(body) : answer;
+        return given.json ? given : response(given);
+      },
+      ...options,
+    });
+    await settle(6);
+    return ui;
+  }
+
+  const ALWAYS = ['retry', 'personal-workspace', 'use-another-account'];
+  const acmeMember = ['Acme', 'Analyst'];
+  for (const [name, list, expected] of [
+    ['a membership', status({ list: [entry('acme')] }), { labels: [acmeMember] }],
+    [
+      'a membership through GitHub',
+      status({ list: [entry('acme', { lasting: false, role: 'viewer' })] }),
+      { labels: [['Acme', 'Viewer · You are in it through GitHub']] },
+    ],
+    [
+      'two organizations of one name',
+      status({ list: [entry('acme'), entry('acme-2', { name: 'Acme' }), entry('beta')] }),
+      {
+        labels: [
+          ['Acme (acme)', 'Analyst'],
+          ['Acme (acme-2)', 'Analyst'],
+          ['Beta', 'Analyst'],
+        ],
+      },
+    ],
+    [
+      'invitations',
+      status({
+        list: [
+          invitation('acme'),
+          invitation('beta', { addedBy: { githubId: '42', login: null }, role: 'viewer' }),
+        ],
+      }),
+      {
+        labels: [
+          ['Acme', 'Invitation from @octo, as analyst'],
+          ['Beta', 'Invitation from GitHub account 42, as viewer'],
+        ],
+      },
+    ],
+    [
+      'paused memberships, one of which only the answer names',
+      status({
+        list: [entry('acme', { paused: true })],
+        paused: [
+          { id: 'org_acme', name: 'Acme' },
+          { id: 'org_beta', name: 'Beta' },
+        ],
+        canCreate: true,
+      }),
+      {
+        labels: [
+          ['Acme', 'Paused'],
+          ['Beta', 'Paused'],
+        ],
+      },
+    ],
+    [
+      'a list without what GitHub says',
+      status({ list: [entry('acme')], githubAccess: 'unavailable' }),
+      { labels: [acmeMember], hint: /through GitHub may be missing/ },
+    ],
+    [
+      'an empty list',
+      status({ canCreate: true }),
+      { offered: ['create', ...ALWAYS], hint: /add your GitHub username/ },
+    ],
+    [
+      'an empty list of somebody who may create none',
+      status(),
+      { says: /You are in no organization/, hint: /add your GitHub username/ },
+    ],
+    ...[
+      ['a project that is offline', status({ state: 'offline', canCreate: true })],
+      ['a list that is still being read', status({ state: 'checking', canCreate: true })],
+      ['no answer of the project', refused('library_unavailable', 'Unavailable', 503)],
+    ].map(([what, answer]) => [what, answer, { says: new RegExp(`^${UNREAD}$`) }]),
+    [
+      'too many requests',
+      refused('rate_limited', 'Too many organization requests. Try again later.', 429),
+      { says: new RegExp(UNREAD), error: 'Too many organization requests. Try again later.' },
+    ],
+    ...[
+      ['an account without GitHub', refused('github_needed', 'Sign in with GitHub.', 409)],
+      ['a status that is signed out', { configured: true, state: 'signed_out', schema: null }],
+    ].map(([what, answer]) => [
+      what,
+      answer,
+      { says: /^Sign in with GitHub to use organizations\.$/, offered: ALWAYS.slice(1) },
+    ]),
+  ])
+    it(`Scenario: Given ${name}, when the list is drawn, then it offers what can be done`, async () => {
+      const ui = await visit({ list });
+      assert.deepEqual(labels(ui), expected.labels ?? []);
+      assert.deepEqual(offered(ui), expected.offered ?? ALWAYS);
+      assert.match(text(ui, 'workspace-description'), expected.says ?? /./);
+      assert.equal(ui.nodes['invitation-hint'].hidden, !expected.hint);
+      assert.match(text(ui, 'invitation-hint'), expected.hint ?? /^$/);
+      assert.equal(text(ui, 'login-error'), expected.error ?? '');
+      assert.deepEqual(steps(ui), [['refresh', {}]]);
+      assert.deepEqual(profiles(ui), [ME]);
+    });
+
+  it('Scenario: Given a list that was not read, when Check again is pressed, then the project is asked now', async () => {
+    let list = status({ state: 'offline' });
+    const ui = await visit({ steps: { refresh: () => list } });
+    assert.equal(text(ui, 'organizations-retry'), 'Check again');
+    list = status({ list: [entry('acme')] });
+    await press(ui, 'organizations-retry');
+    assert.deepEqual(steps(ui).at(-1), ['refresh', { now: true }]);
+    assert.deepEqual(labels(ui), [acmeMember]);
+    assert.deepEqual(ui.navigations, [], 'only a sign-in opens the organization');
+  });
+
+  const one = status({ list: [entry('acme')] });
+  for (const [name, options, opens] of [
+    ['the one organization that the person has opened before', { list: one }, true],
+    ['two', { list: status({ list: [entry('acme'), entry('beta')] }) }],
+    ['an invitation beside it', { list: status({ list: [entry('acme'), invitation('beta')] }) }],
+    ['one that is paused', { list: status({ list: [entry('acme', { paused: true })] }) }],
+    ['one that was never opened', { list: status({ list: [entry('acme', { opened: false })] }) }],
+    ['a plain visit', { list: one, callback: false }],
+  ])
+    it(`Scenario: Given ${name}, when a sign-in is completed, then ${opens ? 'it opens' : 'the list waits for a choice'}`, async () => {
+      const ui = await visit({
+        ...{ callback: true, steps: { open: status({ active: entry('acme') }) } },
+        ...options,
+      });
+      assert.deepEqual(ui.navigations, opens ? ['/c/acme/'] : []);
+      assert.deepEqual(steps(ui).slice(1), opens ? [['open', { organization: 'org_acme' }]] : []);
+    });
+
+  it('Scenario: Given a membership, when it is chosen, then the page of the open organization loads and other tabs hear of it', async () => {
+    const ui = await visit({
+      list: status({ list: [entry('acme'), entry('beta')] }),
+      steps: { open: status({ active: entry('beta') }) },
+    });
+    await choose(ui, 1);
+    assert.deepEqual(steps(ui).at(-1), ['open', { organization: 'org_beta' }]);
+    assert.deepEqual(ui.navigations, ['/c/beta/']);
+    assert.deepEqual(ui.posted, [{ type: 'session-changed' }]);
+    assert.equal(ui.nodes['personal-workspace'].disabled, true, 'locked until the page loads');
+  });
+
+  it('Scenario: Given an invitation, when it is chosen, then a question says what it is to, and only a yes accepts it', async () => {
+    const ui = await visit({
+      list: status({ list: [invitation('acme')] }),
+      steps: { accept: status({ active: entry('acme') }) },
+    });
+    await choose(ui);
+    const day = new Date('2026-03-05T10:00:00Z').toLocaleDateString(undefined, {
+      ...{ day: 'numeric', month: 'long', year: 'numeric' },
+    });
+    assert.equal(text(ui, 'login-title'), 'Join Acme?');
+    assert.equal(
+      text(ui, 'workspace-description'),
+      `@octo added you to Acme as Analyst. Acme was created on ${day} (acme). Joining opens it.`,
+    );
+    assert.equal(ui.document.activeElement, ui.nodes['login-title'], 'no button that joins');
+    await choose(ui, 1);
+    assert.deepEqual(labels(ui), [['Acme', 'Invitation from @octo, as analyst']]);
+    assert.equal(steps(ui).length, 1, 'nothing was accepted');
+    await choose(ui);
+    await choose(ui);
+    assert.deepEqual(steps(ui).at(-1), ['accept', { organization: 'org_acme' }]);
+    assert.deepEqual(ui.navigations, ['/c/acme/']);
+  });
+
+  for (const [name, active] of [
+    ['none', null],
+    ['the one from before', entry('beta')],
+  ])
+    it(`Scenario: Given an invitation that is accepted and leaves ${name} open, when the step ends, then the list shows again and the next step carries the profile of now`, async () => {
+      let id = ME;
+      const ui = await visit({
+        session: () => sessionOf(id)(),
+        list: status({ list: [invitation('acme')], active }),
+        steps: {
+          accept: () => {
+            id = 'other-profile';
+            return status({ list: [entry('acme')], active });
+          },
+        },
+      });
+      await choose(ui);
+      await choose(ui);
+      assert.deepEqual(ui.navigations, []);
+      assert.equal(text(ui, 'login-status'), 'You joined Acme. Choose it to open it.');
+      assert.deepEqual(profiles(ui), [ME, ME, 'other-profile']);
+    });
+
+  it('Scenario: Given no organization, when one is created, then a second try sends the same request, and its page loads', async () => {
+    let tries = 0;
+    const ui = await visit({
+      list: status({ canCreate: true }),
+      steps: {
+        create: () => {
+          if (++tries === 1) throw new TypeError('Failed to fetch');
+          return status({ active: entry('acme') });
+        },
+      },
+    });
+    assert.equal(ui.nodes['organization-name'].getAttribute('maxlength'), '80');
+    assert.match(text(ui, 'organization-create-note'), /connected GitHub organization/);
+    ui.nodes['organization-name'].value = ' Acme ';
+    await press(ui, 'organization-create', 'submit');
+    assert.match(text(ui, 'login-error'), /did not answer/);
+    assert.equal(ui.nodes['organization-name'].value, 'Acme', 'the draft is kept');
+    await press(ui, 'organization-create', 'submit');
+    const [first, second] = steps(ui).filter(([step]) => step === 'create');
+    assert.deepEqual(Object.keys(first[1]), ['name', 'request']);
+    assert.equal(first[1].name, 'Acme');
+    assert.deepEqual(second, first);
+    assert.deepEqual(ui.navigations, ['/c/acme/']);
+    assert.equal(ui.values.has(DRAFT_KEY), false);
+  });
+
+  it('Scenario: Given a step that is refused, when the answer comes, then its text shows and the list is read again', async () => {
+    const ui = await visit({
+      list: one,
+      steps: { open: refused('not_member', 'You are not a member of Acme.', 403) },
+    });
+    await choose(ui);
+    assert.equal(text(ui, 'login-error'), 'You are not a member of Acme.');
+    assert.deepEqual(
+      steps(ui).map(([step]) => step),
+      ['refresh', 'open', 'refresh'],
+    );
+    assert.deepEqual(ui.navigations, []);
+    assert.equal(ui.nodes['organization-list'].children[0].disabled, false);
+  });
+
+  for (const [name, answer, navigation] of [
+    ['the session has ended', refused('access_ended', 'Your access ended.', 401), '/login'],
+    ['another profile is signed in', refused('profile_changed', 'Changed.', 409), 'reload'],
+  ])
+    it(`Scenario: Given that ${name}, when a step is sent, then the page loads again and sends no more`, async () => {
+      const ui = await visit({ list: one, steps: { open: answer } });
+      await choose(ui);
+      assert.deepEqual(ui.navigations, [navigation]);
+      assert.equal(steps(ui).length, 2);
+    });
+
+  const unverified = (code, httpStatus) => () =>
+    response({ error: PAUSED, code, user: { id: ME } }, { status: httpStatus });
+  const failing = refused('library_unavailable', 'Not saved. Try again.', 503);
+  for (const [name, options, expected] of [
+    [
+      'an organization is open',
+      { session: sessionOf(ME, acme), steps: { 'not-now': status() } },
+      { navigations: ['/'], posted: 1 },
+    ],
+    [
+      'an organization is open and cannot be closed',
+      { session: sessionOf(ME, acme), steps: { 'not-now': failing } },
+      { navigations: [], error: 'Not saved. Try again.' },
+    ],
+    [
+      'the open organization is paused and cannot be closed',
+      { session: unverified('paused', 409), steps: { 'not-now': failing } },
+      { navigations: [], error: 'Not saved. Try again.' },
+    ],
+    [
+      'none is open, and the answer is not saved',
+      { steps: { 'not-now': failing } },
+      { navigations: ['/'] },
+    ],
+    [
+      'the account has no GitHub sign-in',
+      { list: refused('github_needed', 'Sign in with GitHub.', 409) },
+      { navigations: ['/'], asks: 0 },
+    ],
+  ])
+    it(`Scenario: Given that ${name}, when the personal workspace is chosen, then ${expected.error ? 'the failure stays on the page' : 'it loads'}`, async () => {
+      const ui = await visit({ list: one, ...options });
+      await press(ui, 'personal-workspace');
+      const asked = steps(ui).filter(([step]) => step === 'not-now');
+      assert.deepEqual(asked, expected.asks === 0 ? [] : [['not-now', {}]]);
+      assert.deepEqual(ui.navigations, expected.navigations);
+      assert.equal(text(ui, 'login-error'), expected.error ?? '');
+      assert.equal(ui.posted.length, expected.posted ?? 0);
+    });
+
+  for (const [name, session] of [
+    ['paused', unverified('paused', 409)],
+    ['unknown', unverified('access_unknown', 503)],
+  ])
+    it(`Scenario: Given a session whose access is ${name}, when the page opens, then the server's sentence is above the list, and steps carry the profile`, async () => {
+      const ui = await visit({
+        ...{ session, list: status({ list: [entry('acme', { paused: true }), entry('beta')] }) },
+        steps: { open: status({ active: entry('beta') }) },
+      });
+      assert.equal(text(ui, 'workspace-description'), PAUSED);
+      assert.equal(labels(ui).length, 2);
+      await choose(ui, 1);
+      assert.deepEqual(profiles(ui), [ME, ME]);
+      assert.deepEqual(ui.navigations, ['/c/beta/']);
+    });
+
+  it('Scenario: Given an access that ended, when the page opens, then it says so beside the sign-in, and signs out so that nobody reads it again', async () => {
+    const ended = 'Your access to Acme ended. Sign in again.';
+    const ui = await visit({ session: () => refused('access_ended', ended, 401) });
+    assert.equal(text(ui, 'login-error'), ended);
+    assert.equal(ui.nodes['identity-options'].children[0].disabled, false);
+    assert.deepEqual(
+      ui.requests.map(({ url }) => url),
+      ['/auth/session', '/auth/logout'],
+    );
+    assert.equal(ui.requests[1].options.headers['X-Threatlint-Profile'], undefined);
+    const plainly = await visit({ signedIn: false });
+    assert.equal(text(plainly, 'login-error'), '');
+    assert.equal(plainly.requests.length, 1, 'nothing to end');
+  });
+
+  it('Scenario: Given an answer without a user id, when the page opens, then it offers no step and reads no draft', async () => {
+    const draft = { name: 'Earlier Team', idempotencyKey: crypto.randomUUID() };
+    const ui = await visit({
+      list: status({ canCreate: true }),
+      ...{ session: () => refused('paused', PAUSED, 409), storedDraft: draft },
+    });
+    assert.equal(text(ui, 'workspace-description'), PAUSED);
+    assert.deepEqual(offered(ui), ['retry', 'use-another-account']);
+    assert.deepEqual(steps(ui), []);
+    assert.equal(ui.nodes['organization-name'].value, '');
+    assert.deepEqual(JSON.parse(ui.values.get(DRAFT_KEY)), draft);
+  });
+
+  const EMAILED =
+    'Invitations by email do not work here yet. Ask an administrator to add your GitHub username.';
+  const TOKEN = 'E'.repeat(43);
+  for (const [name, options] of [
+    ['a link of an email invitation', { pathname: '/invite', hash: `#t=${TOKEN}` }],
+    ['the same, signed out', { pathname: '/invite', hash: `#t=${TOKEN}`, signedIn: false }],
+    ['a token kept in this tab', { storedInvitation: TOKEN }],
+    ['a token kept over the sign-in', { storedInvitation: TOKEN, callback: true }],
+  ])
+    it(`Scenario: Given ${name}, when the page opens, then the token is gone and the page says whom to ask`, async () => {
+      const ui = await visit(options);
+      assert.equal(ui.values.has(INVITATION_KEY), false);
+      assert.deepEqual(ui.addresses, options.hash ? ['/invite'] : []);
+      assert.equal(text(ui, 'login-error'), EMAILED);
+      assert.equal(
+        ui.requests.some(({ url }) => url === '/auth/invitations/accept'),
+        false,
+      );
+    });
+
+  it('Scenario: Given a server without a free place, when it sends the person here, then the page says so and opens nothing', async () => {
+    const ui = await visit({ list: one, search: '?notice=full' });
+    assert.equal(
+      text(ui, 'login-error'),
+      'All places on this server are in use. Try again shortly.',
+    );
+    assert.deepEqual(labels(ui), [acmeMember]);
+    assert.deepEqual(ui.navigations, []);
+  });
 });

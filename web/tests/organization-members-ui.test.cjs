@@ -5,8 +5,9 @@
  * (web/public/management-members.js), with the GitHub organization it is connected to
  * (web/public/management-github-access.js). The real page scripts run in the fake DOM, and their requests go
  * to a whole Workbench (helpers/organization-workbench.cjs), so what the page sends and what the server
- * answers are the real ones; GitHub is a fake fetch. The same screen in the web app is held by
- * ui-management-flows-invariants.test.cjs, and the routes by shared-library-members.test.cjs.
+ * answers are the real ones; GitHub is a fake fetch. The web app that shares its organizations has the same
+ * list; the one with its own is held by ui-management-flows-invariants.test.cjs, and the routes by
+ * shared-library-members.test.cjs.
  */
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
@@ -52,13 +53,14 @@ const github = {
  * The octocat's Workbench with Acme open and its page on Roles & access. people(project, acme) sets who
  * else is there. instead maps a request's path to an answer that the server does not give; access is
  * one for the role that the page asks for as it starts. linked and automatic are inAcme's: Acme is
- * connected to a GitHub organization, and the octocat is in it only through that. quiet() ends once the page has every answer it
+ * connected to a GitHub organization, and the octocat is in it only through that. web: the page is the web
+ * app's. quiet() ends once the page has every answer it
  * asked for, and has drawn them.
  */
 async function pageIn(
   t,
   role = 'administrator',
-  { people, wait = true, access, linked, automatic } = {},
+  { people, wait = true, access, linked, automatic, web } = {},
 ) {
   const here = await inAcme(t, role, { integrations: github, linked, automatic });
   people?.(here.project, here.acme);
@@ -95,6 +97,7 @@ async function pageIn(
   const page = organizationPage({
     api,
     organization: { id: here.acme.id, name: 'Acme', role },
+    web,
     globals: { ThreatlintSharedLibrary: library },
   });
   const { $, document } = page;
@@ -550,6 +553,30 @@ describe('Feature: an administrator changes who is in the open organization', ()
     assert.ok(p.asked.includes(STATUS));
     assert.equal(p.rows().length, 0);
     assert.deepEqual(p.changed, []);
+  });
+});
+
+describe('Feature: the web app that shares its organizations has the same list', () => {
+  it('Scenario: Given the web app, when Access opens, then the list of the shared organization shows, not the gateway’s, and the page says what is separate from the desktop app', async t => {
+    const p = await pageIn(t, 'administrator', { web: true, linked: true });
+    assert.ok(p.row(ALICE_GITHUB.name));
+    assert.ok(p.form().querySelector('button').textContent === 'Find', 'by GitHub username');
+    assert.equal(
+      p.$('management-access-scope').textContent,
+      'You are an administrator in Acme. Your role is the same in the app and on the web.',
+    );
+    assert.match(
+      p.$('management-scope').textContent,
+      / Connections and reports on the web are separate from those of the desktop app\.$/,
+    );
+    await p.press(p.row(ALICE_GITHUB.name), 'Remove access');
+    assert.equal(p.row(ALICE_GITHUB.name), undefined);
+    assert.equal(p.changed.length, 1);
+    assert.equal(p.$('organization-access-received').children.length, 0);
+    // Connecting to GitHub, connections and tokens are not there on the web.
+    const paths = p.requests.map(({ url }) => url.split('?')[0]);
+    assert.deepEqual([...new Set(paths)].sort(), [ACCESS, MEMBERS, `${MEMBERS}/remove`]);
+    assert.equal(p.block.hidden, true);
   });
 });
 

@@ -34,6 +34,10 @@
 // On a project with organizations (schema '0004') the section says what status.organization means for
 // this computer's reports; choosing, creating, joining and leaving them is shared-organizations.js,
 // which works through window.ThreatlintSharedLibrary (publish below), there only with GitHub.
+//
+// The web app has its own sign-in and keeps its reports on the server. Where it takes its organizations
+// from the project (web-profile.js: sharedOrganizations), this script reads the status and hands it
+// over in the same way, and shows nothing itself.
 (async () => {
   const $ = id => document.getElementById(id);
   const form = $('shared-library-form');
@@ -52,10 +56,11 @@
   }
   // The web portal signs in its own way and shares its library through the gateway: the section
   // leaves the General settings for good, so choosing that category never shows it.
-  if (window.ThreatlintProfile?.web) {
+  const onWeb = Boolean(window.ThreatlintProfile?.web);
+  if (onWeb) {
     form.removeAttribute('data-settings-panel');
     form.hidden = true;
-    return;
+    if (!window.ThreatlintProfile.sharedOrganizations) return;
   }
   const STATES = new Set([
     'off',
@@ -89,8 +94,7 @@
     'GitHub could not be asked just now whether you are in an organization. To try again, choose Check for invitations in the menu at the top right.';
   /** Why GitHub's confirmation let the person in nowhere new (the status's githubRefused). */
   const GITHUB_REFUSED = Object.freeze({
-    invited:
-      'Someone invited your GitHub username to an organization that is also open to you through GitHub. Sign in with GitHub again to answer the invitation.',
+    invited: `Someone invited your GitHub username to an organization that is also open to you through GitHub. ${onWeb ? 'Choose Check for invitations' : 'Sign in with GitHub again'} to answer the invitation.`,
     full: 'An organization is open to you through GitHub, but it has no free place. Ask one of its administrators.',
     limit:
       'An organization is open to you through GitHub, but the team library takes in no more new people today. Try again tomorrow.',
@@ -180,7 +184,8 @@
 
   /**
    * A GET, or a POST of `body`, to the local server. Rejects with the server's error text, carrying
-   * its code (not_member, otp_expired, …) and the HTTP status.
+   * its code (not_member, otp_expired, …) and the HTTP status. On the web a session that has ended
+   * leads to the sign-in page, and one that was replaced meanwhile to the page of its organization.
    */
   async function api(url, body) {
     const response = await (window.ThreatlintProfile?.fetch || fetch)(
@@ -193,6 +198,7 @@
             body: JSON.stringify(body),
           },
     );
+    if (onWeb && response.status === 401) window.ThreatlintProfile.check().catch(() => {});
     let data = null;
     try {
       data = await response.json();
@@ -320,8 +326,25 @@
     return `Last synced ${at}: ${parts.join(', ')}.`;
   }
 
+  /**
+   * The web app: hands the status over, and shows nothing itself. Until the project has answered, the
+   * status names no open organization, and the session says which one it is.
+   */
+  function showOnWeb(next) {
+    const { organization } = next;
+    const isUnread = organization && organization.state !== 'ready' && !organization.syncedAt;
+    const active = organization?.active || window.ThreatlintProfile.webOrganization || null;
+    status = isUnread ? { ...next, organization: { ...organization, active } } : next;
+    publish();
+    for (const listener of [...listeners]) listener(status);
+  }
+
   /** Shows the section, the banner and the controls for `next`, the server's status answer. */
   function render(next) {
+    if (onWeb) {
+      showOnWeb(next);
+      return;
+    }
     status = next;
     const state = stateOf(status);
     const project = text(status?.project);
@@ -472,9 +495,10 @@
     const active = organization?.active;
     const name = text(active?.name) || 'this organization';
     if (!text(active?.id)) return '';
-    return (
-      text(organization.startRefused) || `Results go to ${name}. Everyone in ${name} sees them.`
-    );
+    const results = onWeb
+      ? `Results go to ${name} on the web. Everyone in ${name} sees them in the web app. The desktop app has its own reports.`
+      : `Results go to ${name}. Everyone in ${name} sees them.`;
+    return text(organization.startRefused) || results;
   }
 
   const isSuspended = ({ active, list }) =>
@@ -499,8 +523,10 @@
    * answer that is a status is shown first (and told to onStatus's listeners); status() is the one
    * shown now, resultsLine() what it says about the results of work, githubRefusals() why GitHub's
    * confirmation let the person in nowhere new, signIn starts a GitHub
-   * sign-in, and signOut signs out as the header does. A script that loads later finds the object; one
-   * that is already there hears the event.
+   * sign-in, and signOut signs out as the header does (neither is for the web app, which signs in its
+   * own way). reload() loads the page again; on the web it answers whether it does, since the session
+   * decides (web-profile.js). A script that loads later finds the object; one that is already there
+   * hears the event.
    */
   function publish() {
     if (published) return;
@@ -521,7 +547,7 @@
       },
       openDialog,
       closeDialog,
-      reload: () => location.reload(),
+      reload: onWeb ? window.ThreatlintProfile.reload : () => location.reload(),
       signIn: startSignIn,
       signOut: async () => {
         await afterSignOut(await api('/api/shared-library/sign-out', {}));
@@ -1559,6 +1585,14 @@
     } catch {
       note.textContent = link;
     }
+  }
+
+  if (onWeb) {
+    // A read that failed says as much as a project that has not answered: shared-organizations.js
+    // reads the status again every minute and when the window takes the focus.
+    const unread = { configured: true, method: 'github', state: 'signed_in', schema: null };
+    render((await api('/api/shared-library').then(statusOf, () => null)) || unread);
+    return;
   }
 
   /**

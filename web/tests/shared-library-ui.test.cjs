@@ -64,7 +64,8 @@ const MEMBER = status({
 /**
  * The page with shared-library.js loaded. `first` is what ThreatlintProfile.sharedLibrary holds
  * (web-profile.js read it at start); `table` answers requests by "METHOD url" (a reply, or a
- * function of the request); `web` makes the profile the web portal's; `desktop` puts the preload's
+ * function of the request); `web` makes the profile the web portal's, with more of its fields when it is
+ * an object; `desktop` puts the preload's
  * window.threatlintDesktop there (Electron, not npm start); `clipboard` is navigator.clipboard;
  * `now`, when given, is the page's clock (Date.now); `prepare` gets the document before the script loads.
  */
@@ -91,6 +92,7 @@ async function page({
   const timers = [];
   const intervals = [];
   const focused = [];
+  const replaced = [];
   let reloads = 0;
   const fetch = async (url, init = {}) => {
     const request = {
@@ -106,7 +108,10 @@ async function page({
     return typeof reply === 'function' ? reply(request) : reply;
   };
   const shared = first?.active === true;
-  const profile = { web, shared, sharedLibrary: first, ready, fetch, explanation };
+  const profile = {
+    ...{ web: Boolean(web), shared, sharedLibrary: first, ready, fetch, explanation },
+    ...web,
+  };
   const window = {
     ThreatlintProfile: profile,
     ...(desktop ? { threatlintDesktop: {} } : {}),
@@ -137,6 +142,7 @@ async function page({
       reload: () => {
         reloads += 1;
       },
+      replace: address => replaced.push(address),
     },
     setTimeout: (callback, ms) => timers.push({ callback, ms }),
     setInterval: (callback, ms) => intervals.push({ callback, ms }),
@@ -148,6 +154,7 @@ async function page({
     document,
     window,
     announced,
+    replaced,
     node,
     requests,
     timers,
@@ -3313,6 +3320,82 @@ describe('Feature: GitHub sign-in on the page, only when the project signs in wi
       );
       assert.equal(p.shown('shared-library-account'), true);
     });
+  });
+});
+
+describe('Feature: a web app that shares its organizations hands the status over, and shows nothing of the desktop', () => {
+  const STATUS = 'GET /api/shared-library';
+  const ACME = { id: 'org_acme', name: 'Acme', role: 'analyst' };
+  const reload = async () => false;
+  /** The web app with the session's open organization, whose status is `answer`. */
+  const onWeb = (answer, { webOrganization = ACME, check, ...options } = {}) =>
+    page({
+      first: null,
+      web: { sharedOrganizations: true, webOrganization, reload, check },
+      hidden: [...HIDDEN_IN_MARKUP, 'shared-library-banner'],
+      table: { [STATUS]: answer },
+      ...options,
+    });
+  const answered = organization =>
+    response(
+      github({
+        ...{ state: 'signed_in', schema: '0004', person: OCTOCAT, active: true, welcome: true },
+        consent: { needed: true, existing: 3 },
+        organization: { ...{ state: 'ready', active: ACME, list: [ACME] }, ...organization },
+      }),
+    );
+
+  it('Scenario: Given the web app, when the status is read, then the seam is there, and nothing of the desktop’s section, banner or welcome shows', async () => {
+    const p = await onWeb(answered({ githubRefused: ['invited'] }));
+    assert.equal(p.announced.length, 1);
+    const seam = p.window.ThreatlintSharedLibrary;
+    const told = [];
+    seam.onStatus(status => told.push(status.organization.active.name));
+    await seam.api('/api/shared-library');
+    assert.deepEqual(told, ['Acme']);
+    assert.equal(
+      seam.resultsLine(),
+      'Results go to Acme on the web. Everyone in Acme sees them in the web app. The desktop app has its own reports.',
+    );
+    assert.match(
+      seam.githubRefusals(),
+      / Choose Check for invitations to answer the invitation\.$/,
+    );
+    assert.equal(seam.reload, reload, 'the session decides whether the page loads');
+    p.document.dispatchEvent(new DetailEvent('threatlint:view', { detail: { view: 'settings' } }));
+    await settle(5);
+    assert.deepEqual(p.asked(), [STATUS, STATUS], 'and no route that the web app does not have');
+    for (const id of ['shared-library-form', 'shared-library-banner', ...HIDDEN_IN_MARKUP])
+      assert.equal(p.shown(id), false, id);
+    assert.equal(p.node('welcome-dialog').open, undefined);
+  });
+
+  for (const [what, organization, webOrganization, active] of [
+    ['has not answered yet', { state: 'checking' }, ACME, ACME],
+    ['could not be reached so far', { state: 'offline' }, ACME, ACME],
+    ['has not answered, in the personal workspace', { state: 'checking' }, null, null],
+    ['answered before, without it', { state: 'offline', syncedAt: LAST_SYNC }, ACME, null],
+    ['answers without it', { state: 'ready' }, ACME, null],
+  ])
+    it(`Scenario: Given a project that ${what}, when the status is read, then the open organization is ${active ? 'the session’s' : 'none'}`, async () => {
+      const p = await onWeb(answered({ active: null, syncedAt: null, ...organization }), {
+        webOrganization,
+      });
+      assert.deepEqual(
+        plain(p.window.ThreatlintSharedLibrary.status().organization.active),
+        active,
+      );
+    });
+
+  it('Scenario: Given a session that ended, when a request is refused with 401, then the profile finds out which page to load', async () => {
+    let answer = answered();
+    let checks = 0;
+    const p = await onWeb(() => answer, { check: async () => (checks += 1) });
+    assert.equal(checks, 0);
+    answer = response({ error: 'Sign in to continue' }, { status: 401 });
+    await assert.rejects(p.window.ThreatlintSharedLibrary.api('/api/shared-library'));
+    assert.equal(checks, 1);
+    assert.deepEqual(p.replaced, []);
   });
 });
 
