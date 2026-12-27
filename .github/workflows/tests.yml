@@ -128,7 +128,7 @@ jobs:
           THREATLINT_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
         run: >-
           node --require ./tests/helpers/no-network.cjs --require ./tests/helpers/no-child-process.cjs
-          --test ${{ matrix.files }}
+          --require ./tests/helpers/suite-errors.cjs --test ${{ matrix.files }}
 
   # One check for all parts, under the name the single job had. It always runs, because a job that is
   # skipped would count as passed, and fails unless every part passed or was cancelled: a cancelled

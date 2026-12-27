@@ -635,13 +635,13 @@ describe('Feature: every npm test script preloads the guard', () => {
   ).scripts;
   const testScripts = Object.entries(scripts).filter(([, command]) => /--test\b/.test(command));
 
-  it('Scenario: Given web/package.json when a script runs node --test then it preloads the network guard and the child-process guard before --test', () => {
+  it('Scenario: Given web/package.json when a script runs node --test then it preloads the network guard, the child-process guard and the suite error check before --test', () => {
     const names = testScripts.map(([name]) => name);
     assert.ok(names.includes('test') && names.includes('test:coverage'), names.join(', '));
     for (const [name, command] of testScripts) {
       assert.match(
         command,
-        /^node --require \.\/tests\/helpers\/no-network\.cjs --require \.\/tests\/helpers\/no-child-process\.cjs --test /,
+        /^node --require \.\/tests\/helpers\/no-network\.cjs --require \.\/tests\/helpers\/no-child-process\.cjs --require \.\/tests\/helpers\/suite-errors\.cjs --test /,
         name,
       );
     }

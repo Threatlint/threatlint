@@ -32,13 +32,16 @@ npm --prefix web ci
 npm --prefix web test
 ```
 
-The npm scripts preload two guards: the network guard
+The npm scripts preload three modules: the network guard
 (`web/tests/helpers/no-network.cjs`), which refuses any connection or lookup
-off this machine, and the child-process guard below. To run one test file,
-preload both yourself, from the repository root:
+off this machine, the child-process guard below, and
+`web/tests/helpers/suite-errors.cjs`, which fails the run when the body of a
+`describe` throws. Without it, node reports that suite as `not ok`, runs none
+of its tests and still exits 0. To run one test file, preload all three
+yourself, from the repository root:
 
 ```bash
-node --require ./web/tests/helpers/no-network.cjs --require ./web/tests/helpers/no-child-process.cjs --test web/tests/<name>.test.cjs
+node --require ./web/tests/helpers/no-network.cjs --require ./web/tests/helpers/no-child-process.cjs --require ./web/tests/helpers/suite-errors.cjs --test web/tests/<name>.test.cjs
 ```
 
 Every Workbench test script preloads the child-process guard

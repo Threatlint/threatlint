@@ -1,5 +1,4 @@
 const path = require('node:path');
-const { createSlugger, parseMarkdownHeadingId } = require('@docusaurus/utils');
 const { publishedIds, retired } = require('./navigation.cjs');
 const { writeSearchIndex } = require('./scripts/search-index.cjs');
 const docsRoot = path.resolve(__dirname, '../docs');
@@ -9,6 +8,8 @@ const retiredFiles = new Set(retired.map(item => path.resolve(docsRoot, item.fil
 const searchIndex = ({ baseUrl }) => ({
   name: 'threatlint-search-index',
   async postBuild({ outDir, plugins }) {
+    // Loaded here: the Workbench tests read this file without the packages of docs-site.
+    const { createSlugger, parseMarkdownHeadingId } = require('@docusaurus/utils');
     const { loadedVersions } = plugins.find(plugin => plugin.name === 'docusaurus-plugin-content-docs').content;
     writeSearchIndex({ outDir, baseUrl, createSlugger, headingId: parseMarkdownHeadingId,
       docs: loadedVersions.flatMap(version => version.docs).map(doc => ({ title: doc.title, permalink: doc.permalink,
