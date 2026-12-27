@@ -37352,9 +37352,6 @@
                     "connections": {
                       "type": "object",
                       "properties": {
-                        "apple": {
-                          "type": "string"
-                        },
                         "github": {
                           "type": "string"
                         }
@@ -37365,9 +37362,7 @@
                       "items": {
                         "type": "string",
                         "enum": [
-                          "github",
-                          "apple",
-                          "sso"
+                          "github"
                         ]
                       }
                     },
@@ -37495,7 +37490,7 @@
           "Hosted web app"
         ],
         "summary": "Exchanges an access token of the sign-in provider for a ThreatLint session.",
-        "description": "The sign-in page does this after the browser sign-in.\n\nNeeds the header `Authorization`: `Bearer` and an access token of the sign-in provider with the `openid` scope, from an interactive GitHub, Apple or enterprise sign-in. Contacts the sign-in provider and ends the session the request came with.",
+        "description": "The sign-in page does this after the browser sign-in.\n\nNeeds the header `Authorization`: `Bearer` and an access token of the sign-in provider with the `openid` scope, from an interactive GitHub or enterprise sign-in. Contacts the sign-in provider and ends the session the request came with.",
         "security": [
           {
             "signInToken": []
@@ -37826,7 +37821,7 @@
           "Hosted web app"
         ],
         "summary": "Accepts an emailed invitation to a company workspace, with a personal session of the same account.",
-        "description": "Needs the header `Authorization`: `Bearer` and an access token of the sign-in provider with the `openid` scope, from an interactive GitHub, Apple or enterprise sign-in. Contacts the sign-in provider and can make you a member. No other body field is accepted.",
+        "description": "Needs the header `Authorization`: `Bearer` and an access token of the sign-in provider with the `openid` scope, from an interactive GitHub or enterprise sign-in. Contacts the sign-in provider and can make you a member. No other body field is accepted.",
         "security": [
           {
             "signInToken": []
@@ -38617,7 +38612,7 @@
                     "type": "string",
                     "description": "`subject` of the member in GET /api/access. Give either this or `userId`.",
                     "maxLength": 1024,
-                    "pattern": "^(?:apple|github|waad|ad|adfs|samlp|oidc|oauth2)\\|[^\\u0000-\\u0020\\u007f]+$"
+                    "pattern": "^(?:github|waad|ad|adfs|samlp|oidc|oauth2)\\|[^\\u0000-\\u0020\\u007f]+$"
                   },
                   "userId": {
                     "type": "string",

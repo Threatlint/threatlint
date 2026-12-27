@@ -5661,7 +5661,7 @@ Exchanges an access token of the sign-in provider for a ThreatLint session.
 
 The sign-in page does this after the browser sign-in.
 
-Needs the header `Authorization`: `Bearer` and an access token of the sign-in provider with the `openid` scope, from an interactive GitHub, Apple or enterprise sign-in. Contacts the sign-in provider and ends the session the request came with.
+Needs the header `Authorization`: `Bearer` and an access token of the sign-in provider with the `openid` scope, from an interactive GitHub or enterprise sign-in. Contacts the sign-in provider and ends the session the request came with.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -5743,7 +5743,7 @@ Creates an organization at the sign-in provider. No other body field is accepted
 
 Accepts an emailed invitation to a company workspace, with a personal session of the same account.
 
-Needs the header `Authorization`: `Bearer` and an access token of the sign-in provider with the `openid` scope, from an interactive GitHub, Apple or enterprise sign-in. Contacts the sign-in provider and can make you a member. No other body field is accepted.
+Needs the header `Authorization`: `Bearer` and an access token of the sign-in provider with the `openid` scope, from an interactive GitHub or enterprise sign-in. Contacts the sign-in provider and can make you a member. No other body field is accepted.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |

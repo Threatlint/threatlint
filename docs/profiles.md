@@ -16,11 +16,11 @@ The web app saves your work to a signed-in profile. The desktop app asks you to 
 ## Sign in to the web app
 
 1. Open [app.threatlint.dev](https://app.threatlint.dev).
-2. Choose an available sign-in provider, or use your organization's SSO connection.
-3. Complete sign-in with that provider and return to Threatlint.
+2. Continue with GitHub.
+3. Complete sign-in with GitHub and return to Threatlint.
 4. Check the signed-in profile in the top bar before opening a repository or changing settings.
 
-Threatlint does not offer local username-and-password accounts. Your identity provider manages your password and any verification steps. Only configured providers appear on the sign-in screen.
+Threatlint does not offer local username-and-password accounts. GitHub manages your password and any verification steps.
 
 To end your Threatlint session, choose **Sign out** in the top bar. Logging out does not delete saved settings or reports. Your identity provider may keep its own session, so signing in again can reuse that provider account.
 
@@ -105,7 +105,7 @@ Organization creation does not enable automatic membership. Invite each teammate
 Organization administrators can open **Settings → Access** to see every member, including people who have not opened the Workbench yet.
 
 1. To add a teammate, enter their email address under **Invite a member**, choose a role (Viewer by default), then choose **Send invitation**. They do not need to have signed in before.
-2. They get an email from support@threatlint.dev with a link that works once and lasts 7 days. They open it and sign in with GitHub, Apple or your single sign-on.
+2. They get an email from support@threatlint.dev with a link that works once and lasts 7 days. They open it and sign in with GitHub.
 3. If the account they sign in with has a verified email that matches the invitation, they join right away. Otherwise, and for every Administrator invitation, the invitation appears under **Pending invitations** with the account that used it. Choose **Approve** to add that account, or **Decline**.
 4. Use **Resend** to send a new link (the old one stops working), or **Revoke** to cancel an invitation.
 5. To change an existing member's role, choose the role on their row and select **Save role**.
