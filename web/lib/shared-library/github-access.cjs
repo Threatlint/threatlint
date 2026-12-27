@@ -24,9 +24,11 @@
  *     that sync said is paused may be so only because nobody asked GitHub.
  *
  *   createGithubAccess({ session, client, organizations, check, log }) -> { read(org),
- *       connect({ organization, githubOrganization, role }), setRole({ organization, role }),
+ *       connect({ organization, githubOrganization, role, personToken }), setRole({ organization, role }),
  *       disconnect(org), settle(), close() }
  *     The link of the open organization, for the page (lib/routes/shared-github-access.cjs).
+ *     personToken is for the web app alone: the access token of the person's own fresh sign-in, which the
+ *     gateway has verified (../gateway/organization-routes.cjs). It is sent to the function and kept nowhere.
  *
  * The check
  * - It looks at 'all' links for an organization the person may be new in when the sync says so (a
@@ -275,6 +277,9 @@ const noAccess = () =>
     409,
     'github_access_off',
   );
+/** The person has to sign in anew, just before they connect: only on the web. */
+const signInAgain = (message = 'Sign in with GitHub again to connect.') =>
+  refusal(message, 403, 'sign_in_again');
 const connectedAlready = name =>
   refusal(
     `${name} is connected to a GitHub organization already. Disconnect that one first.`,
@@ -285,13 +290,22 @@ const connectedAlready = name =>
 /**
  * The refusal for a failed attempt to connect the organization called name, or the error itself when
  * it is one that every call may meet. That the caller may do it was read just before, so 'forbidden' is
- * the function's: GitHub does not show them as an owner. It has one text for every reason.
+ * the function's: GitHub does not show them as an owner. It has one text for every reason. On the web,
+ * a function that is not set up may still serve the desktop apps.
  */
-function refusalOf(error, name) {
+function refusalOf(error, name, { onWeb }) {
+  if (onWeb && error?.code === 'not_configured')
+    return refusal(
+      'This project is not set up to connect GitHub organizations on the web.',
+      503,
+      error.code,
+    );
   if (isAbsent(error)) return noAccess();
   if (error?.code === GITHUB_UNAVAILABLE)
     return refusal('GitHub could not be asked just now. Try again shortly.', 503, error.code);
   switch (raisedCode(error)) {
+    case 'sign_in_again':
+      return signInAgain();
     case 'forbidden':
       return refusal(
         'Threatlint could not confirm that you are an owner of this GitHub organization. Check that the name is right and belongs to an organization, not a personal account, that you are one of its owners, and that the Threatlint app is installed there, is not suspended, may read the members and is not kept out by an IP allow list, or GitHub did not answer; try again later.',
@@ -400,9 +414,9 @@ function createGithubAccess({
 
   /**
    * Connects the open organization to githubOrganization, of which the function has to find the person
-   * an owner. role is what its members get.
+   * an owner. role is what its members get. The desktop app has no personToken, and sends none.
    */
-  async function connect({ organization, githubOrganization, role } = {}) {
+  async function connect({ organization, githubOrganization, role, personToken } = {}) {
     await turns.requirePerson();
     requireOrganization(organization);
     const name = requireGithubName(githubOrganization);
@@ -426,8 +440,11 @@ function createGithubAccess({
           await session.withTokenFor(turn.who, token =>
             client.invoke(
               GITHUB_SERVICE,
-              { action: 'connect', organization, githubOrganization: name, role },
-              { token },
+              {
+                ...{ action: 'connect', organization, githubOrganization: name, role },
+                ...(personToken ? { personToken } : {}),
+              },
+              { token, ...(personToken ? { secrets: [personToken] } : {}) },
             ),
           );
         } catch (error) {
@@ -440,7 +457,7 @@ function createGithubAccess({
       const shown = ({ link }) =>
         link?.githubOrganization.login.toLowerCase() === name.toLowerCase();
       return turn.change({ send, read: () => read(turn), shown }).catch(error => {
-        throw refusalOf(error, turn.open.name);
+        throw refusalOf(error, turn.open.name, { onWeb: Boolean(personToken) });
       });
     });
   }
@@ -493,5 +510,6 @@ module.exports = {
   createGithubAccessCheck,
   createGithubAccess,
   isAbsent,
+  signInAgain,
   GITHUB_ACCESS_TIMINGS: TIMINGS,
 };

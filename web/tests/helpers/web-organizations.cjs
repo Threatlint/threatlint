@@ -11,10 +11,11 @@
  *     At the end of the test what closers holds is closed, then the link, and nothing logged may name a
  *     person
  *
- *   startWebGateway(t) -> { …startWebProject(t), web, origin, workers, signIn, call }
+ *   startWebGateway(t) -> { …startWebProject(t), web, origin, workers, tokenOf, signIn, call }
  *     The web gateway itself over that project, with the Auth0 fixture and one fake worker for each profile:
  *     workers.running (id -> { user, sockets }), .acquired and .stopped (ids), .handed (id -> the
  *     connections it was given last). One is started by a request only, and a stop ends its sockets.
+ *     tokenOf(person, { claims }) is an access token of the Auth0 fixture, given to person just now.
  *     signIn(person) -> a browser: { cookie, user, get(route), post(route, json), socket() }. An answer is
  *     { status, body, cookie }, and the browser goes on with the cookie that came last. socket() opens the
  *     page's WebSocket: { status, isOpen() }. at(cookie) is a browser with another cookie
@@ -206,17 +207,24 @@ async function startWebGateway(t) {
     return browser;
   }
 
-  /** person of the project, or the subject of another sign-in; claims and headers as they are sent. */
-  async function signIn(person, { claims, headers } = {}) {
+  /** person of the project, or the subject of another sign-in. */
+  function tokenOf(person, { claims } = {}) {
     const subject = person.githubId ? `github|${person.githubId}` : person.subject;
     const [displayName, email] = ['Somebody', `${crypto.randomUUID()}@example.test`];
-    const Authorization = `Bearer ${provider.issue({ subject, displayName, email, claims })}`;
+    return provider.issue({ subject, displayName, email, claims });
+  }
+  /** claims and headers as they are sent. */
+  async function signIn(person, { claims, headers } = {}) {
+    const Authorization = `Bearer ${tokenOf(person, { claims })}`;
     const answer = await call('/auth/session', {
       ...{ method: 'POST', headers: { Authorization, ...headers } },
     });
     return Object.assign(at(answer.cookie, answer.body.user), { answer });
   }
-  return { ...context, web, origin, directory, workers: { ...workers, ...seen }, call, at, signIn };
+  return {
+    ...{ ...context, web, origin, directory, workers: { ...workers, ...seen } },
+    ...{ call, at, tokenOf, signIn },
+  };
 }
 
 module.exports = { startWebProject, startWebGateway };

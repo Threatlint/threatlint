@@ -12,7 +12,11 @@
  *                                       invalid_github_organization, 400 invalid_role, 403
  *                                       not_an_owner, 409 already_connected (this organization), 409
  *                                       connected_elsewhere (that GitHub organization), 409 limit, 409
- *                                       suspended, 503 github_unavailable
+ *                                       suspended, 503 github_unavailable. On the web
+ *                                       also an access token of the person's fresh sign-in in the
+ *                                       Authorization header (../gateway/organization-routes.cjs): 403
+ *                                       sign_in_again without one, 503 not_configured when the
+ *                                       project does not take it
  *   POST /api/shared-library/github-access/role        { organization, role }: what who joins from now
  *                                       on gets. 400 invalid_role, 404 not_found (no link any more)
  *   POST /api/shared-library/github-access/disconnect  { organization }: ends the link, and with it the
@@ -23,6 +27,8 @@
  *   { organization: { id, name }, available, link: null | { githubOrganization: { id, login },
  *     defaultRole, linkedBy: { githubId, login } | null, linkedAt, suspended, refusedSince | null },
  *     mayChange, app: null | { name, installUrl } }
+ *
+ * On the web each also has places, the number of people the server has room for at a time.
  *
  * What the fields mean is said in lib/shared-library/github-access.cjs. With available false the page
  * shows nothing of it. A refused call answers { error, code }, whose text can be shown as it is.

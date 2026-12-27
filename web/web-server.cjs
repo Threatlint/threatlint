@@ -114,6 +114,8 @@ function createWebApp(options = {}) {
     clientId: configuration.clientId,
     customFetch: sdkFetch,
   });
+  /** How many profiles have a worker at a time. */
+  const places = Number(process.env.THREATLINT_MAX_PROFILES || 8);
   const directory = options.directory || stateDirectory();
   const mode = options.mode || process.env.THREATLINT_PROFILE_MODE || 'docker';
   if (mode === 'process' && !LOOPBACK_HOSTS.has(origin.hostname))
@@ -276,7 +278,7 @@ function createWebApp(options = {}) {
         directory,
         mode,
         image: process.env.THREATLINT_PROFILE_IMAGE || 'threatlint-profile:local',
-        maxWorkers: Number(process.env.THREATLINT_MAX_PROFILES || 8),
+        maxWorkers: places,
         ...(process.env.THREATLINT_PROFILE_NAMESPACE
           ? { namespace: process.env.THREATLINT_PROFILE_NAMESPACE }
           : {}),
@@ -402,7 +404,8 @@ function createWebApp(options = {}) {
   if (shared)
     registerOrganizationRoutes(app, {
       ...{ auth, live, membership, sets, endSet, limit, isClosing, secure },
-      ...{ project: shared.config.host, log: logLine },
+      ...{ project: shared.config.host, log: logLine, places },
+      ...{ auth0Router, clientId: configuration.clientId, tenantOrigin },
     });
   registerAccountRoutes(app, {
     webRoot,
@@ -578,8 +581,8 @@ function createWebApp(options = {}) {
       error.code === 'invitation_capacity' ||
       // The organization records (Supabase) did not answer or are not configured.
       error.code === 'invitation_store_unavailable' ||
-      // Organizations in Supabase (lib/gateway/membership.cjs and live-sessions.cjs).
-      ['access_unknown', 'paused', 'profile_changed'].includes(error.code) ||
+      // Organizations in Supabase (lib/gateway/membership.cjs, live-sessions.cjs and organization-routes.cjs).
+      ['access_unknown', 'paused', 'profile_changed', 'sign_in_again'].includes(error.code) ||
       // The gateway's records could not be saved (lib/data/documents.cjs, saved() above).
       (error.code === 'database_unavailable' && status === 503);
     res.status(status).json({

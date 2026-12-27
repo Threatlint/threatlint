@@ -11,8 +11,8 @@
  * 0008 replaces are in supabase-orgs-fake.cjs. Not copied: waits (a busy organization refuses at once).
  *
  * startGithubAccess(project) puts the real Edge Functions threatlint-github and threatlint-github-web
- * (whose check of a person's own sign-in is told who it is: personToken 'person-<number>'), with GitHub
- * in memory (github-app-stub.cjs), in front of the project:
+ * (which believes the subject of a person's own sign-in token, personToken, unchecked: the real check is
+ * github-access-web.test.cjs's), with GitHub in memory (github-app-stub.cjs), in front of the project:
  *
  *   github            GitHub: .organization, .member, .answers, .calls, … as the stub's header says
  *   link(org, { by, login, role, members, joined })   a GitHub organization (acme-corp) that org is
@@ -807,7 +807,10 @@ async function githubFunction({ url, key, fetchImpl, now }) {
       },
     );
   const handle = await serve();
-  const personIn = async token => Number(/^person-(\d+)$/.exec(token)?.[1]) || null;
+  const personIn = async token => {
+    const claims = JSON.parse(Buffer.from(String(token).split('.')[1] ?? '', 'base64url') || '{}');
+    return Number(/^github\|(\d+)$/.exec(claims.sub)?.[1]) || null;
+  };
   const handleWeb = await serve({ person: { ready: true, personIn } });
   async function ask(token, body) {
     const answer = await handle(
