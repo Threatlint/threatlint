@@ -300,14 +300,14 @@ describe('Feature: signing out waits for the identity provider before another pa
       assert.deepEqual(client.navigations, []);
     });
 
-  it('Scenario: Given a sign-out that was refused, when the session ends later, then the page goes to the sign-in page again', async () => {
+  it('Scenario: Given a sign-out that was refused, when the session ends later, then the sign-in page says that the provider may not have ended', async () => {
     const { client, nodes, now } = await signingOut({ answer: response(503, {}), ends: false });
     assert.match(nodes['web-profile-error'].textContent, /could not complete/);
     assert.equal(nodes['web-signout'].disabled, false);
     assert.equal(now.providerCalls, 0);
     now.hasSession = false;
     await client.profile.check();
-    assert.deepEqual(client.navigations, ['/login']);
+    assert.deepEqual(client.navigations, ['/login?notice=provider-logout']);
   });
 });
 

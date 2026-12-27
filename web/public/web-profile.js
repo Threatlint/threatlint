@@ -94,8 +94,13 @@
     return company ? `/c/${company}/login` : '/login';
   }
   profile.loginPath = loginPath;
+  /** The sign-in page, saying that the identity provider's session may still be active. */
+  const redirectWithNotice = () => {
+    location.replace(`${loginPath()}?notice=provider-logout`);
+  };
   const redirect = () => {
-    location.replace(loginPath());
+    if (hasFailedSignOut) redirectWithNotice();
+    else location.replace(loginPath());
   };
   /** The address of a user's organization, or of the personal workspace. */
   function homeOf(user) {
@@ -108,6 +113,8 @@
   // While the person signs out: the session ends before the provider's does, and nothing that notices it
   // (the closed socket, a request) may load the sign-in page first. The provider would keep its session.
   let leaving = false;
+  // Whether a sign-out failed here. It may still have ended the session later, without the provider's.
+  let hasFailedSignOut = false;
   // How often loadPageOf ran here: a 401 to a question from before is about the session before.
   let pageLoads = 0;
   /** Loads the page of the session's organization, or of the personal workspace. */
@@ -285,6 +292,7 @@
         await endSession();
       } catch (error) {
         leaving = false;
+        hasFailedSignOut = true;
         signout.disabled = false;
         document.getElementById('web-profile-error').textContent = error.message;
         profile.check().catch(() => {});
@@ -295,7 +303,7 @@
         // It answers before the browser has left this page, which may still fail.
         await inTime(window.ThreatlintAuth.logout().then(() => new Promise(() => {})));
       } catch {
-        location.replace(`${loginPath()}?notice=provider-logout`);
+        redirectWithNotice();
       }
     });
   }
