@@ -3,7 +3,8 @@
 // The GitHub organization that the open organization is connected to, on Settings > Roles & access: its
 // members get into the organization without an invitation. The server answers it, and what the person
 // may do about it (web/lib/routes/shared-github-access.cjs); it decides again on every step. The block
-// shows only while an organization of the team library is open whose project has this access.
+// shows only while an organization of the team library is open whose project has this access, in the
+// desktop app and in a web app that shares its organizations (profile.webOrganization).
 // Who is in through it is in the list above, which management-members.js draws.
 // management.js calls createGithubAccessPanel once and passes, by name, every page global and
 // helper these functions use; no browser global but window is defined here (see
@@ -35,7 +36,7 @@
       `an analyst of ${name}. Analysts start work, decide findings, and see and delete every report.`,
     viewer: name => `a viewer of ${name}. Viewers see and download everything and change nothing.`,
   };
-  const { id: organization, name } = profile?.organization || {};
+  const { id: organization, name } = profile?.organization ?? profile?.webOrganization ?? {};
   const place = $('management-github-access');
   const small = message => node('p', 'small subtle', message);
 
@@ -88,15 +89,38 @@
     return Object.assign(button(label, press, `button ${style} small-button`), { id });
   }
 
-  async function send(step, body) {
+  async function send(step, body, headers) {
     const current = ++version;
     const answer = await api(`${GITHUB}/${step}`, {
       method: 'POST',
+      headers,
       body: { organization, ...body },
     });
     if (current === version) draw(answer);
     return answer;
   }
+
+  /**
+   * What proves who connects. On the web the server asks for a sign-in that was made just now, and its
+   * token goes only in this header. In the desktop app the server has the person's own sign-in.
+   */
+  async function proof() {
+    if (!profile.web) return {};
+    progress.textContent = 'Sign in with GitHub in the window that opened.';
+    const token = await window.ThreatlintAuth.signInAgain();
+    progress.textContent = 'Asking GitHub…';
+    return { Authorization: `Bearer ${token}` };
+  }
+
+  /** How many people the server has room for, which only the web app says. */
+  const room = places =>
+    places
+      ? [
+          small(
+            `This server has room for ${places} ${places === 1 ? 'person' : 'people'} at a time.`,
+          ),
+        ]
+      : [];
 
   /** The choice of the role and, under it, what everybody who joins becomes. who begins that sentence. */
   function roleChoice(text, value, who) {
@@ -155,7 +179,7 @@
     return link;
   }
 
-  function connectForm(app) {
+  function connectForm({ app, places }) {
     const form = node('form', 'management-github-connect');
     form.setAttribute('aria-labelledby', 'management-github-title');
     const field = Object.assign(node('input'), {
@@ -171,10 +195,14 @@
       doing: 'Asking GitHub…',
       run: async () => {
         if (!field.reportValidity()) return '';
-        const { link } = await send('connect', {
-          githubOrganization: field.value.trim(),
-          role: select.value,
-        });
+        const chosen = { githubOrganization: field.value.trim(), role: select.value };
+        let headers;
+        try {
+          headers = await proof();
+        } catch (error) {
+          return error.message;
+        }
+        const { link } = await send('connect', chosen, headers);
         const to = link?.githubOrganization.login;
         if (to)
           toast(`${name} is connected to ${to}. Its members get in when they use Threatlint next.`);
@@ -193,6 +221,7 @@
       actions(installLink(app)),
       labelled('Name of the GitHub organization, of which you are an owner', field),
       ...controls,
+      ...room(places),
       actions(connect),
     );
     return form;
@@ -209,12 +238,12 @@
     return last ? `: ${names.length ? `${names.join(', ')} and ` : ''}${last}` : '';
   }
 
-  function connected({ link, mayChange }) {
+  function connected({ link, mayChange, places }) {
     const { githubOrganization, defaultRole, linkedBy, linkedAt, suspended, refusedSince } = link;
     const { login } = githubOrganization;
     const line = node('p', '', `${name} is connected to `);
     line.append(node('strong', '', login), ` on GitHub. Its members get in without an invitation.`);
-    const parts = [line, small(`Connected ${signed(linkedBy?.login, linkedAt)}.`)];
+    const parts = [line, small(`Connected ${signed(linkedBy?.login, linkedAt)}.`), ...room(places)];
     if (suspended)
       parts.push(
         node(
@@ -275,7 +304,7 @@
     const none = () =>
       mayChange
         ? app
-          ? [about(), connectForm(app)]
+          ? [about(), connectForm(answer)]
           : unasked()
         : [small(`${name} is not connected to a GitHub organization.`)];
     place.replaceChildren(

@@ -10,6 +10,7 @@
  * shared-library-members.test.cjs.
  */
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { describe, it } = require('node:test');
 const { parseCss } = require('./helpers/css-reader.cjs');
 const { DetailEvent, plain, publicSource, settle } = require('./helpers/dom.cjs');
@@ -54,13 +55,13 @@ const github = {
  * else is there. instead maps a request's path to an answer that the server does not give; access is
  * one for the role that the page asks for as it starts. linked and automatic are inAcme's: Acme is
  * connected to a GitHub organization, and the octocat is in it only through that. web: the page is the web
- * app's. quiet() ends once the page has every answer it
+ * app's, and signInAgain what its window for signing in answers. quiet() ends once the page has every answer it
  * asked for, and has drawn them.
  */
 async function pageIn(
   t,
   role = 'administrator',
-  { people, wait = true, access, linked, automatic, web } = {},
+  { people, wait = true, access, linked, automatic, web, signInAgain } = {},
 ) {
   const here = await inAcme(t, role, { integrations: github, linked, automatic });
   people?.(here.project, here.acme);
@@ -98,7 +99,7 @@ async function pageIn(
     api,
     organization: { id: here.acme.id, name: 'Acme', role },
     web,
-    globals: { ThreatlintSharedLibrary: library },
+    globals: { ThreatlintSharedLibrary: library, ThreatlintAuth: { signInAgain } },
   });
   const { $, document } = page;
   const changed = [];
@@ -573,10 +574,9 @@ describe('Feature: the web app that shares its organizations has the same list',
     assert.equal(p.row(ALICE_GITHUB.name), undefined);
     assert.equal(p.changed.length, 1);
     assert.equal(p.$('organization-access-received').children.length, 0);
-    // Connecting to GitHub, connections and tokens are not there on the web.
+    // Connections and tokens are not there on the web.
     const paths = p.requests.map(({ url }) => url.split('?')[0]);
-    assert.deepEqual([...new Set(paths)].sort(), [ACCESS, MEMBERS, `${MEMBERS}/remove`]);
-    assert.equal(p.block.hidden, true);
+    assert.deepEqual([...new Set(paths)].sort(), [ACCESS, GITHUB, MEMBERS, `${MEMBERS}/remove`]);
   });
 });
 
@@ -685,6 +685,8 @@ describe('Feature: the open organization is connected to a GitHub organization',
     select.value = role;
     select.dispatchEvent(new Event('change'));
   };
+
+  const room = p => /This server has room for [^.]*\./.exec(p.block.textContent)?.[0];
 
   it('Scenario: Given a project without this access, when Roles & access opens, then nothing is said of it', async t => {
     const p = await pageIn(t);
@@ -875,5 +877,67 @@ describe('Feature: the open organization is connected to a GitHub organization',
     held.resolve(late);
     await p.quiet();
     assert.equal(p.block.querySelector('select').value, 'analyst');
+  });
+
+  describe('in the web app that shares its organizations', () => {
+    /** The page of the web app with the form filled in, and the window for signing in to answer. */
+    const filledIn = async (t, signInAgain) => {
+      const p = await pageIn(t, 'administrator', { ...{ web: true, wait: false }, signInAgain });
+      p.instead.set(GITHUB, answering(p, { app, places: 8 }));
+      p.section('access');
+      await shows(p);
+      p.block.querySelector('input').value = 'acme-corp';
+      choose(p, 'viewer');
+      p.connect = () => p.block.querySelector('#management-github-connect');
+      return p;
+    };
+
+    it('Scenario: Given the web app, when an owner connects, then they sign in within the click, the token goes only in the header, and the block names the places', async t => {
+      const token = crypto.randomBytes(24).toString('hex');
+      const signedIn = Promise.withResolvers();
+      let asked = 0;
+      const p = await filledIn(t, () => {
+        asked += 1;
+        return signedIn.promise;
+      });
+      assert.equal(room(p), 'This server has room for 8 people at a time.');
+      p.instead.set(`${GITHUB}/connect`, answering(p, { link, places: 1 }));
+      p.connect().click();
+      assert.equal(asked, 1, 'a browser opens a window only within the click');
+      assert.match(p.block.textContent, /Sign in with GitHub in the window that opened/);
+      await p.quiet();
+      assert.deepEqual(p.sent(GITHUB), [], 'nothing is sent before the sign-in');
+      signedIn.resolve(token);
+      await until(() => p.toasts.length, 'the connection');
+      await p.quiet();
+      const { headers, ...request } = p.requests.at(-1);
+      assert.deepEqual(plain(request), {
+        ...{ url: `${GITHUB}/connect`, method: 'POST' },
+        body: { organization: p.org, githubOrganization: 'acme-corp', role: 'viewer' },
+      });
+      assert.equal(headers.Authorization, `Bearer ${token}`);
+      assert.equal(room(p), 'This server has room for 1 person at a time.');
+      p.block.querySelector('#management-github-role-save').click();
+      await until(() => p.requests.at(-1).url.endsWith('/role'), 'another step');
+      await p.quiet();
+      const others = p.requests.filter(({ url }) => !url.endsWith('/connect'));
+      assert.equal(asked, 1);
+      const elsewhere = [others, request, p.toasts, [...p.storage], p.block.textContent, p.asked];
+      assert.equal(JSON.stringify(elsewhere).includes(token), false);
+    });
+
+    it('Scenario: Given a sign-in that was not finished, when the window closes, then nothing is sent and what was typed stays', async t => {
+      const p = await filledIn(t, async () => {
+        throw new Error('You did not finish signing in. Nothing was connected.');
+      });
+      const before = p.requests.length;
+      p.connect().click();
+      await until(() => !p.connect().disabled, 'the end of the step');
+      assert.equal(refusalOf(p), 'You did not finish signing in. Nothing was connected.');
+      assert.equal(p.requests.length, before);
+      assert.equal(p.block.querySelector('input').value, 'acme-corp');
+      assert.equal(p.block.querySelector('select').value, 'viewer');
+      assert.doesNotMatch(p.block.textContent, /in the window that opened/);
+    });
   });
 });
