@@ -443,6 +443,7 @@ module.exports = {
   boundPeople,
   personKey,
   emptyRecord,
+  recordFrom,
   entryFrom,
   entriesFrom,
   pausedFrom,

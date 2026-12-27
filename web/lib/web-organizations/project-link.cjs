@@ -7,7 +7,7 @@
  * token: it calls PostgreSQL with the login threatlint_gateway and names the person, a GitHub account
  * number, in each call. So the number must be one that the web app verified itself (github-number.cjs).
  *
- *   createProjectLink({ config, fetchImpl, createPool, now, log, timings }) -> {
+ *   createProjectLink({ config, fetchImpl, createPool, log, timings }) -> {
  *     forPerson(githubId) -> { rpc, invoke, syncPerson, access }, frozen to that person
  *     close() }
  *   config is webOrganizationsConfig()'s (config.cjs)
@@ -189,7 +189,7 @@ function createProjectLink({
     try {
       const { rows } = await connection.query({ ...statement, query_timeout: ms() });
       const [{ result }] = rows;
-      // PostgreSQL gives '' for a function that answers nothing.
+      // A function that answers nothing gives '' or null, by the language it is written in.
       return result === '' ? null : result;
     } catch (error) {
       const state = stateOf(error);
@@ -281,4 +281,4 @@ function createProjectLink({
   return { forPerson, close };
 }
 
-module.exports = { createProjectLink, WEB_FUNCTIONS: FUNCTIONS };
+module.exports = { createProjectLink, statementOf, WEB_FUNCTIONS: FUNCTIONS };

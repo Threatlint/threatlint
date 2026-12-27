@@ -82,6 +82,8 @@ function createModuleSets({
     const counted =
       work =>
       async (...args) => {
+        // Before the modules say that they are closed: the person can do something about this one.
+        if (!isLive()) throw refusal('Signed out: sign in again.', 409, 'not_signed_in');
         running++;
         try {
           return await work(...args);
@@ -179,7 +181,7 @@ function createModuleSets({
       },
     };
     // The status shows 'checking' until it has an answer.
-    void counted(session.load)();
+    counted(session.load)().catch(() => {});
     return set;
   }
 

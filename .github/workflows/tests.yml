@@ -78,6 +78,7 @@ jobs:
               tests/invitation-service.test.cjs
               tests/library-database-integration.test.cjs
               tests/shared-library-organizations-conformance.test.cjs
+              tests/web-organizations-link.test.cjs
           - part: team library
             files: >-
               tests/library-worker-gateway-e2e.test.cjs

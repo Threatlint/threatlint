@@ -36,8 +36,12 @@
  * project at 0007 is one with project.githubAccess = false (an option too): the functions of 0008 are
  * PGRST202, and the answers lack its keys.
  *
- * Not copied: waits (a busy organization refuses at once, not after 3 s), the gateway's functions,
- * and stub.syncPerson (the person answered is the one recorded here).
+ * The web gateway's functions (threatlint_gw_*) for the same organizations and for GitHub, with those of
+ * 0010, are asked through project.gatewayPool, in the place of a PostgreSQL connection pool.
+ *
+ * Not copied: waits (a busy organization refuses at once, not after 3 s), the gateway's functions for
+ * connections, settings, the model, decisions and metrics, and stub.syncPerson (the person answered is
+ * the one recorded here).
  */
 const crypto = require('node:crypto');
 const { startSupabaseAuthStub, githubIdentity, ALICE_GITHUB } = require('./supabase-auth-stub.cjs');
@@ -136,6 +140,34 @@ const FUNCTIONS = Object.freeze({
 });
 /** Who asks with the project's secret key, in the place of an account. */
 const SERVICE_ROLE = Object.freeze({ role: 'service_role' });
+/** The web gateway's login, which names the person in each call. */
+const GATEWAY = Object.freeze({ role: 'threatlint_gateway' });
+/** The gateway's functions: twins of the desktop's, with the person first, and its own. */
+const TWINS = Object.freeze([
+  ...['create_organization', 'accept_organization', 'decline_organization', 'open_organization'],
+  ...['leave_organization', 'delete_organization', 'members', 'add_member', 'invite'],
+  ...['revoke_invitation', 'set_role', 'remove_member', 'organization_state', 'github_link'],
+  ...['set_github_role', 'unlink_github'],
+]);
+const GATEWAY_FUNCTIONS = Object.freeze({
+  threatlint_gw_sync_person: {
+    ...{ p_actor: 'bigint', p_login: 'text', p_name: 'text', p_fresh_at: 'timestamptz' },
+  },
+  threatlint_gw_access: { p_actor: 'bigint', p_org: 'text' },
+  threatlint_gw_github_ticket: { p_actor: 'bigint', p_action: 'text', p_org: 'text?' },
+  ...Object.fromEntries(
+    TWINS.map(name => [
+      `threatlint_gw_${name}`,
+      { p_actor: 'bigint', ...FUNCTIONS[`threatlint_${name}`] },
+    ]),
+  ),
+});
+/** A gateway function as a call of its desktop twin: tests count, hold and fail both alike. */
+const twinOf = name =>
+  name === 'threatlint_gw_sync_person' ? 'threatlint_sync_me' : name.replace('_gw_', '_');
+/** A call as project-link.cjs writes it, with the names and types of its arguments. */
+const GATEWAY_CALL =
+  /^SELECT public\.(threatlint_gw_[a-z_]+)\(((?:(?:, )?p_[a-z_]+ => \$[1-9]::[a-z]+)+)\) AS result$/;
 
 /** 0004's other library functions: only their argument names are checked here. */
 const LIBRARY_FUNCTIONS = Object.freeze({
@@ -324,6 +356,10 @@ const callName = name => (name === 'threatlint_sync_me' ? 'sync_me' : `POST ${RP
  *   project.call(person, name, args)   a function called on another device: { status, body }. It has
  *                                   its full effect and events, and is not in stub.calls
  *   project.callAsService(name, args)   the same as service_role, as the Edge Function calls
+ *   project.gatewayPool(options)    the pool of the web gateway's connections to the project, as
+ *                                   createProjectLink takes it. Its calls are in stub.calls, and fail and
+ *                                   wait by stub.failures and stub.hold, under the names of their desktop
+ *                                   twins; an answer without an SQLSTATE there breaks the connection
  *   project.time(ago)               now, or ago ms before it, as the project writes a time
  *   project.loseAnswer(name, { times, status })   the next HTTP calls of this function take effect,
  *                                   and answer status (504) instead of their result
@@ -709,7 +745,7 @@ async function startOrganizationsProject(
   /** op_sync_person, with sync_answer */
   function syncPerson(context) {
     const { actor, now, claims, account } = context;
-    const fresh = freshAt.get(actor) ?? startedAt;
+    const { fresh = freshAt.get(actor) ?? startedAt, client = 'desktop' } = context;
     let login = claims.login === null ? null : btrim(claims.login);
     if (login !== null && !LOGIN.test(login)) login = null;
     // 1. Whether this sign-in's login is current.
@@ -807,16 +843,16 @@ async function startOrganizationsProject(
     for (const row of people.values()) {
       if (row.github_id === actor) continue;
       if (login !== null && row.login === login) row.login = null;
-      if (row.user_id === account.userId) row.user_id = null;
+      if (account.userId && row.user_id === account.userId) row.user_id = null;
     }
     const person = people.get(actor);
-    person.user_id = account.userId;
+    person.user_id = account.userId ?? person.user_id;
     person.display_name = personName(claims.name) ?? person.display_name;
     if (login !== null) {
       person.login = login;
       person.login_seen_at = Math.max(person.login_seen_at ?? fresh, fresh);
     }
-    logEvent(context, null, 'person_synced', { reason: 'desktop', count: deferred.length });
+    logEvent(context, null, 'person_synced', { reason: client, count: deferred.length });
 
     const byName = (a, b) =>
       compare(a.name.toLowerCase(), b.name.toLowerCase()) || compare(a.id, b.id);
@@ -1189,8 +1225,29 @@ async function startOrganizationsProject(
     };
   }
 
+  /** threatlint_gw_sync_person: what GitHub said of the account, in the place of a token's claims. */
+  const syncGatewayPerson = (context, { p_login, p_name, p_fresh_at: fresh }) =>
+    syncPerson({
+      ...context,
+      ...{ claims: { login: p_login?.toLowerCase() ?? null, name: p_name } },
+      ...{ account: {}, fresh: fresh ?? -Infinity, client: 'gateway' },
+    });
+
+  /** op_access (0010) */
+  function accessOf({ actor }, { p_org: orgId }) {
+    const row = isLive(orgId) ? current(orgId, actor) : null;
+    if (!row) return { access: 'lost' };
+    const { slug, name, suspended_at: suspendedAt } = organizations.get(orgId);
+    if (row.accepted_at === null) return { access: 'not_accepted', slug, name };
+    if (isConfirmed(row))
+      return { access: 'member', role: row.role, suspended: suspendedAt !== null, slug, name };
+    return github.isOver(row) ? { access: 'lost' } : { access: 'paused', slug, name };
+  }
+
   const OPERATIONS = {
     threatlint_sync_me: syncPerson,
+    threatlint_gw_sync_person: syncGatewayPerson,
+    threatlint_gw_access: accessOf,
     threatlint_create_organization: createOrganization,
     threatlint_accept_organization: acceptOrganization,
     threatlint_decline_organization: declineOrganization,
@@ -1233,6 +1290,7 @@ async function startOrganizationsProject(
   function perform(account, name, body) {
     const keys = Object.keys(body);
     const isService = Object.hasOwn(SERVICE_FUNCTIONS, name);
+    const isGateway = Object.hasOwn(GATEWAY_FUNCTIONS, name);
     if (Object.hasOwn(LIBRARY_FUNCTIONS, name)) {
       const { required, optional } = LIBRARY_FUNCTIONS[name];
       const fits =
@@ -1244,9 +1302,10 @@ async function startOrganizationsProject(
         ? restError(403, '42501', NOT_MEMBER.join(': '))
         : null;
     }
-    const is0008 = isService || Object.hasOwn(GITHUB_FUNCTIONS, name);
+    const is0008 = isService || Object.hasOwn(GITHUB_FUNCTIONS, isGateway ? twinOf(name) : name);
+    const known = isGateway ? GATEWAY_FUNCTIONS : FUNCTIONS;
     const types =
-      Object.hasOwn(FUNCTIONS, name) && (project.githubAccess || !is0008) ? FUNCTIONS[name] : null;
+      Object.hasOwn(known, name) && (project.githubAccess || !is0008) ? known[name] : null;
     if (
       !types ||
       (project.organizationModels === null && Object.hasOwn(MODEL_FUNCTIONS, name)) ||
@@ -1254,16 +1313,21 @@ async function startOrganizationsProject(
       !keys.every(key => Object.hasOwn(types, key))
     )
       return noFunction(name, keys);
-    if (isService !== (account === SERVICE_ROLE))
+    if (isService !== (account === SERVICE_ROLE) || isGateway !== (account === GATEWAY))
       return restError(403, '42501', `permission denied for function ${name}`);
     try {
       const args = Object.fromEntries(
         keys.map(key => [key, cast(body[key], types[key].replace('?', ''))]),
       );
-      const claims = isService ? null : claimsOf(account);
-      if (!isService && !claims) deny(...NOT_SIGNED_IN);
-      const context = { actor: claims?.githubId ?? null, now: tick(), claims, account };
-      const answer = OPERATIONS[name](context, args);
+      const claims = isService || isGateway ? null : claimsOf(account);
+      if (!isService && !isGateway && !claims) deny(...NOT_SIGNED_IN);
+      const { p_actor: named, ...others } = args;
+      // gw_actor
+      if (isGateway && !(named !== null && BigInt(named) > 0n)) deny(...NOT_SIGNED_IN);
+      const actor = isGateway ? named : (claims?.githubId ?? null);
+      const context = { actor, now: tick(), claims, account };
+      const operation = OPERATIONS[name] ?? OPERATIONS[twinOf(name)];
+      const answer = operation(context, isGateway ? others : args);
       return answer === undefined ? { status: 204, body: null } : { status: 200, body: answer };
     } catch (error) {
       if (!(error instanceof SqlError)) throw error;
@@ -1346,6 +1410,39 @@ async function startOrganizationsProject(
     return answer;
   };
   project.callAsService = (name, args) => perform(SERVICE_ROLE, name, args);
+
+  /** What a query of the gateway answers: its rows, or it throws as pg does. */
+  async function gatewayQuery({ text, values }) {
+    const [, name, list] = GATEWAY_CALL.exec(text) ?? [];
+    if (!name) throw new TypeError(`not a call of the gateway: ${text}`);
+    const args = list.split(', ').map(each => /^(\w+) => \$(\d)::(\w+)$/.exec(each).slice(1));
+    const types = GATEWAY_FUNCTIONS[name] ?? {};
+    for (const [n, [key, place, type]] of args.entries())
+      if (Number(place) !== n + 1 || type !== types[key]?.replace('?', ''))
+        throw new TypeError(`${name} has no ${key} of type ${type}`);
+    if (values.length !== args.length) throw new TypeError(`${name} has other values`);
+    const body = Object.fromEntries(args.map(([key], n) => [key, values[n]]));
+    const called = callName(twinOf(name));
+    const call = { name: called, method: 'gateway', path: name, query: {}, body, headers: {} };
+    stub.calls.push(call);
+    if (Object.hasOwn(stub.holds, called)) await stub.holds[called].gate;
+    let answer = stub.failures[called]?.(call) || perform(GATEWAY, name, body);
+    const losing = lost.get(twinOf(name));
+    if (losing?.times) {
+      losing.times--;
+      answer = { status: losing.status, body: {} };
+    }
+    if (answer.status < 300) return { rows: [{ result: answer.body }] };
+    const { code, message = 'Connection terminated unexpectedly' } = answer.body;
+    throw Object.assign(new Error(message), code === undefined ? {} : { code });
+  }
+  project.gatewayPool = () => ({
+    on() {},
+    async connect() {
+      return { on() {}, removeListener() {}, release() {}, query: gatewayQuery };
+    },
+    async end() {},
+  });
   project.time = (ago = 0) => timestamp(tick() - ago * 1000);
 
   project.loseAnswer = (name, { times = 1, status = 504 } = {}) => {

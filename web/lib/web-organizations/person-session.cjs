@@ -22,7 +22,8 @@
  *   openChange() says so afterwards: null, or { organization: id | null, isLost } with isLost for a loss
  *   that the person did not ask for. Whoever runs the web app then replaces or ends the browser session.
  *   Wait until the step has ended: it fails when its session goes before.
- * - load() runs the first sync, once. hasAnswer() says whether the project ever answered one: before that
+ * - load() runs the first sync, once. Without a record the person has just signed in, so that one looks at
+ *   GitHub in full, as after a sign-in on a computer. hasAnswer() says whether the project ever answered one: before that
  *   nobody knows what the person may do.
  */
 const { SupabaseError } = require('../shared-library/client.cjs');
@@ -139,11 +140,11 @@ function createPersonSession({
   const exclusive = createSignInQueue({ isCurrent, signedOut, syncNow });
 
   /** A sync after everything queued; null when the session has ended. */
-  async function syncMe() {
+  async function syncMe(options) {
     const who = pin();
     if (!who) return null;
     try {
-      return await exclusive(who, turn => turn.sync());
+      return await exclusive(who, turn => turn.sync(options));
     } catch (error) {
       if (!isCurrent(who)) return null;
       throw error;
@@ -152,7 +153,7 @@ function createPersonSession({
 
   /** Never fails: the modules say 'offline' then, and the page asks again. */
   function load() {
-    loading ??= syncMe().then(
+    loading ??= syncMe({ githubAccess: before ? 'mine' : 'all' }).then(
       () => undefined,
       error => log(`Shared library: the first sync of a session failed (${reasonOf(error)}).`),
     );
@@ -174,7 +175,7 @@ function createPersonSession({
     isCurrent,
     exclusive,
     withTokenFor,
-    syncMe,
+    syncMe: () => syncMe(),
     organizationRecord,
     updateOrganizationRecord,
     schema: () => (pin() ? '0004' : null),
