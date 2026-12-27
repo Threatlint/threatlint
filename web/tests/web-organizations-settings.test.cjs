@@ -4,6 +4,7 @@
  * Feature: what the web app needs to use the organizations of the team library's Supabase project
  * (lib/web-organizations/config.cjs), and who a signed-in person is to them (github-number.cjs).
  */
+const crypto = require('node:crypto');
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -12,7 +13,7 @@ const path = require('node:path');
 const { webOrganizationsConfig } = require('../lib/web-organizations/config.cjs');
 const { createGitHubNames, githubNumberOf } = require('../lib/web-organizations/github-number.cjs');
 
-const PASSWORD = 'private-db-pass';
+const PASSWORD = crypto.randomBytes(16).toString('hex');
 const HOST = 'aws-0-eu-central-1.pooler.supabase.com';
 const LOGIN = 'threatlint_gateway.abcdefghijklmnopqrst';
 const urlOf = ({ login = LOGIN, password = PASSWORD, host = `${HOST}:5432`, rest } = {}) =>

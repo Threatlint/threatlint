@@ -17,7 +17,7 @@ const { until } = require('./helpers/organization-library.cjs');
 
 const ALICE = '1000001';
 const BOB = '1000002';
-const PASSWORD = 'private-db-pass';
+const PASSWORD = crypto.randomBytes(16).toString('hex');
 const TICKET = 'a'.repeat(64);
 const CONFIG = Object.freeze({
   url: 'https://abcdefghijklmnopqrst.supabase.co',
