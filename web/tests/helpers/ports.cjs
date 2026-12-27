@@ -7,15 +7,25 @@
 const net = require('node:net');
 
 /**
- * A loopback port nothing listens on: one the system gave this test and that it closed again. Only
- * for a port that must refuse connections; a server that must listen uses boundPort().
+ * A loopback port that refuses connections until the test t ends: the client side of an open
+ * connection, so the port is in use and nothing listens on it. A port that was only closed again went
+ * back to the system, which could give it to the next server, even the gateway under test (a 403
+ * instead of a 502). A server that must listen uses boundPort().
  */
-async function closedPort() {
-  const reserve = net.createServer();
-  await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve));
-  const port = reserve.address().port;
-  await new Promise(resolve => reserve.close(resolve));
-  return port;
+async function closedPort(t) {
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const accepted = new Promise(resolve => server.once('connection', resolve));
+  // No localAddress: Node would bind it with SO_REUSEADDR, and Linux could then share the port.
+  const client = net.connect(server.address().port, '127.0.0.1');
+  await new Promise((resolve, reject) => client.once('connect', resolve).once('error', reject));
+  const peer = await accepted;
+  t.after(async () => {
+    client.destroy();
+    peer.destroy();
+    await new Promise(resolve => server.close(resolve));
+  });
+  return client.localPort;
 }
 
 /**

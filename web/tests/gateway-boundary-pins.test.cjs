@@ -923,7 +923,7 @@ describe('Feature: the second check after the lease and the proxy failure paths'
   });
 
   it('Scenario: Given a worker port that refuses connections, when a signed-in socket is opened, then the browser gets 502 and the lease is released', async t => {
-    const closed = await closedPort();
+    const closed = await closedPort(t);
     const gateway = await startGateway(t, { lease: worker => ({ ...worker, port: closed }) });
     const alice = await gateway.login('github|alice');
     const response = await gateway.upgrade('/', { Cookie: alice.cookie, Origin: gateway.origin });
@@ -933,7 +933,7 @@ describe('Feature: the second check after the lease and the proxy failure paths'
   });
 
   it('Scenario: Given a worker port that refuses connections, when a signed-in HTTP request is proxied, then it gets 502 "Your Workbench is unavailable. Try again." and the lease is released', async t => {
-    const closed = await closedPort();
+    const closed = await closedPort(t);
     const gateway = await startGateway(t, { lease: worker => ({ ...worker, port: closed }) });
     const alice = await gateway.login('github|alice');
     const response = await gateway.call('/api/agents', { cookie: alice.cookie });

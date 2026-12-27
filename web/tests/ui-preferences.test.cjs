@@ -18,7 +18,7 @@ after(() => fs.rmSync(bootstrap, { recursive: true, force: true }));
 const { createWebApp } = require('../web-server.cjs');
 const { createUiPreferences } = require('../lib/ui-preferences.cjs');
 const { createAuth0Fixture } = require('./helpers/auth0.cjs');
-const { closedPort: availablePort } = require('./helpers/ports.cjs');
+const { boundPort } = require('./helpers/ports.cjs');
 
 const MODEL_PREFERENCES = {
   provider: 'codex',
@@ -274,8 +274,9 @@ it('isolates real personal/company workers, preserves Experience on a new gatewa
   const { root, active } = sandbox(t),
     provider = createAuth0Fixture();
   async function start() {
-    const port = await availablePort(),
-      base = `http://127.0.0.1:${port}`;
+    const bound = await boundPort(),
+      base = `http://127.0.0.1:${bound.port}`;
+    t.after(() => bound.close());
     const web = createWebApp({
       directory: root,
       origin: base,
@@ -285,7 +286,7 @@ it('isolates real personal/company workers, preserves Experience on a new gatewa
       auth0: provider.configuration,
       auth0Fetch: provider.fetch,
     });
-    await new Promise(resolve => web.server.listen(port, '127.0.0.1', resolve));
+    await bound.serveOn(web.server);
     let closed = false;
     const fixture = {
       web,
