@@ -148,7 +148,7 @@ There are no password-creation commands, local password endpoints or development
 
 The web app can use the organizations of the desktop app: one list, in the team library's Supabase project, with the same members, roles, invitations and [access through a GitHub organization](shared-library.md). `THREATLINT_WEB_ORGANIZATIONS` chooses where the gateway takes its organizations from: `auth0` (the default) or `supabase`.
 
-> **This is a trial.** The web app's pages cannot open such an organization yet; only the HTTP API can. Do not turn it on for a site that people use, and try it with a Supabase project made for the trial.
+> **This is a trial.** Connections and reports on the web are still separate from those of the desktop app, and nobody can be invited by email. Do not turn it on for a site that people use, and try it with a Supabase project made for the trial.
 
 To try it:
 
@@ -157,10 +157,18 @@ To try it:
 
 The connection string is a secret: with it, somebody can act as any member of every organization. The gateway takes it out of its environment at the start and gives it to no profile worker.
 
+What people see:
+
+- **The sign-in page lists their organizations and invitations**, the same as in the desktop app. They open an organization, answer an invitation, or continue with the personal workspace. Somebody without an organization can create one. After a sign-in the only organization of a person opens by itself, if they have opened it before. **Check again** asks the project once more.
+- **The menu at the top right** switches between organizations, checks for invitations, creates an organization and leaves one, as [in the desktop app](shared-library.md). Every open tab then follows to the organization that was opened. Switching stops a review that runs in the window, so the page asks first.
+- **Settings → Access** has the members and their roles. An administrator adds somebody by GitHub username.
+- **Members of a [connected GitHub organization](shared-library.md#members-of-a-github-organization) get in by themselves.** Connecting one is possible only in the desktop app so far.
+- **When access is paused, cannot be checked or has ended**, the sign-in page says so, and other organizations and the personal workspace can be opened from there.
+
 What is different from organizations in Auth0:
 
 - **People sign in with GitHub.** Only a GitHub account can be in an organization. Somebody who signs in another way has a personal workspace.
-- **Signing in opens the personal workspace.** An organization is opened afterwards. The gateway then asks the project and, for a member, replaces the browser session by one with that organization, which lives no longer than the one before. The old cookie stops working.
+- **Signing in opens the personal workspace.** An organization is opened after that. The gateway then asks the project and, for a member, replaces the browser session by one with that organization, which lives no longer than the one before. The old cookie stops working.
 - **`/c/<slug>/` serves only the organization that the session has open.** Every other address goes to the login page, whether there is such an organization or not.
 - **The project alone decides who may do what.** `THREATLINT_ADMIN_SUBJECTS`, the roles claim, the companies file, the Auth0 Management settings and roles saved on the gateway have no effect in organizations. The routes `/auth/organizations`, `/auth/invitations` and `/api/access/` (but `GET /api/access`) answer 409 with code `organizations_moved`, and whoever may not use them by role still gets 403.
 - **The gateway does not start while it still has organizations of Auth0.** They cannot be moved yet, and their people would lose them without a word. [Count them](#count-the-organizations) first.
