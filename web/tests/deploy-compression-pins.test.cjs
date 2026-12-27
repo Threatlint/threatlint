@@ -150,6 +150,8 @@ const RESPONSE_CALLS = {
   'web-server.cjs': {
     "return res.redirect('/login');":
       'redirect: a fixed location, Express escapes it into a fixed body',
+    'if (tokenHash) void sets?.end(tokenHash);':
+      'not a response: closes the organization modules of a browser session that ended',
   },
   'lib/http.cjs': {
     'if (payload === undefined) res.status(204).end();': 'empty body: 204',

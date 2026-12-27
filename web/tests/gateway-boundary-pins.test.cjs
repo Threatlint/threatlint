@@ -21,6 +21,7 @@ const { createAuth0Fixture } = require('./helpers/auth0.cjs');
 const { createManagementFixture } = require('./helpers/auth0-management.cjs');
 const { loadPatched } = require('./helpers/patched-module.cjs');
 const { closedPort, boundPort } = require('./helpers/ports.cjs');
+const { startWebGateway } = require('./helpers/web-organizations.cjs');
 
 const COMPANIES = [{ slug: 'acme', name: 'Acme', auth0OrganizationId: 'org_Acme123' }];
 const WORKER_TOKEN = 'fixture-boundary-worker-token';
@@ -454,6 +455,30 @@ describe('Feature: the gateway registers its routes and middleware in the securi
       'USE * [4]',
     ]);
     assert.equal(gateway.web.server.listenerCount('upgrade'), 1);
+  });
+
+  it('Scenario: Given the organizations in Supabase, when a gateway is built, then their routes come before the account routes and the gate, with a 404 at their end, and the member routes are not there', async t => {
+    const rows = recordRegistrations(t);
+    const { web } = await startWebGateway(t);
+    const own = '/api/shared-library';
+    const theirs = rows.slice(
+      rows.indexOf('USE /internal [2]') + 1,
+      rows.indexOf('GET /auth/config [2]'),
+    );
+    assert.deepEqual(theirs.slice(0, 4), [
+      'USE /auth/organizations [2]',
+      'USE /auth/invitations [2]',
+      `USE ${own} [3,3]`,
+      `GET ${own} [2]`,
+    ]);
+    assert.equal(theirs.at(-1), `USE ${own} [2]`);
+    assert.ok(theirs.slice(3, -1).every(row => row.slice(row.indexOf(' ') + 1).startsWith(own)));
+    const gate = rows.indexOf('USE * [3]', 1);
+    assert.deepEqual(rows.slice(gate, gate + 4), [
+      ...['USE * [3]', 'GET /api/access [2]', 'USE /api/access [2]', 'management'],
+    ]);
+    assert.deepEqual(rows.slice(-3), ['USE /api/library [2]', 'USE * [3]', 'USE * [4]']);
+    assert.equal(web.server.listenerCount('upgrade'), 1);
   });
 });
 

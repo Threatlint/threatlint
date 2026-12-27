@@ -1,0 +1,503 @@
+'use strict';
+
+/**
+ * Feature: the web app with the organizations of the team library's Supabase project, through HTTP
+ * (lib/gateway/organization-routes.cjs and the switch in web-server.cjs). The gateway is the real one over
+ * the project of helpers/web-organizations.cjs. What the steps themselves do is tested with the shared
+ * modules; this is about the browser session: which organization it is in, when it gets another one, and
+ * when it ends.
+ */
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createWebApp } = require('../web-server.cjs');
+const { PERMISSIONS } = require('../lib/permissions.cjs');
+const { ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
+const { callName, BOB_GITHUB, CAROL_GITHUB } = require('./helpers/supabase-orgs-fake.cjs');
+const { until } = require('./helpers/organization-library.cjs');
+const { startWebGateway } = require('./helpers/web-organizations.cjs');
+
+const MINUTE = 60_000;
+const SHARED = '/api/shared-library';
+const STEP = `${SHARED}/organizations`;
+const [ACCESS, SYNC, OPEN, LEAVE, MEMBERS, TICKET] = [
+  ...['threatlint_access', 'threatlint_sync_me', 'threatlint_open_organization'],
+  ...['threatlint_leave_organization', 'threatlint_members', 'threatlint_github_ticket'],
+].map(callName);
+const DOWN = () => ({ status: 503, body: { message: 'down' } });
+const SSO = { subject: 'samlp|acme|somebody' };
+
+/** Alice administers Acme and Beta, and Bob is an analyst of Acme. */
+async function acmeAndBeta(t) {
+  const context = await startWebGateway(t);
+  const { project, signIn } = context;
+  const [acme, beta] = ['Acme', 'Beta'].map(name => project.organization({ name }));
+  project.member(acme, BOB_GITHUB, 'analyst');
+  /** person in a new browser, with organization open. */
+  async function enter(person, organization) {
+    const browser = await signIn(person);
+    const opened = await browser.post(`${STEP}/open`, { organization: organization.id });
+    assert.equal(opened.status, 200, JSON.stringify(opened.body));
+    return browser;
+  }
+  return { ...context, acme, beta, enter };
+}
+/** The organization of the browser's session, or null for the personal workspace. */
+async function openIn(browser) {
+  const { status, body } = await browser.get('/auth/session');
+  assert.equal(status, 200, JSON.stringify(body));
+  return body.user.company?.organizationId ?? null;
+}
+
+describe('Feature: another organization for a browser session', () => {
+  it('Scenario: Given a person who signs in, when they open an organization, another one and none, then each gives a new session of the same person that lives no longer, and the old one ends', async t => {
+    const { acme, beta, signIn, at, web, call } = await acmeAndBeta(t);
+    const alice = await signIn(ALICE_GITHUB);
+    const profile = alice.user;
+    const expiry = browser =>
+      web.auth.authenticate({ headers: { cookie: browser.cookie } }).expiresAt;
+    const first = expiry(alice);
+    assert.equal(await openIn(alice), null);
+    let before = alice.cookie;
+    for (const [step, json, organization] of [
+      ['open', { organization: acme.id }, acme],
+      ['open', { organization: beta.id }, beta],
+      ['not-now', {}, null],
+    ]) {
+      const { status, body, cookie, headers } = await alice.post(`${STEP}/${step}`, json);
+      assert.equal(status, 200, JSON.stringify(body));
+      assert.ok(cookie && cookie !== before);
+      assert.match(headers.get('set-cookie'), /HttpOnly.*SameSite=/i);
+      assert.equal(await openIn(alice), organization?.id ?? null);
+      assert.equal((await at(before).get('/auth/session')).status, 401);
+      assert.ok(expiry(alice) <= first);
+      const { user } = (await alice.get('/auth/session')).body;
+      assert.deepEqual([user.displayName, user.email], [profile.displayName, profile.email]);
+      if (organization) {
+        assert.deepEqual(user.company, {
+          ...{ slug: organization.slug, name: organization.name, organizationId: organization.id },
+        });
+        assert.notEqual(user.id, profile.id);
+        assert.equal((await alice.get(`/c/${organization.slug}/`)).body.worker, user.id);
+      } else assert.equal(user.id, profile.id);
+      before = alice.cookie;
+    }
+    assert.equal((await call(`${STEP}/open`, { json: { organization: acme.id } })).status, 401);
+  });
+
+  it('Scenario: Given steps that open nothing else, when they are done, then the session stays and no cookie is sent', async t => {
+    const { project, acme, beta, enter } = await acmeAndBeta(t);
+    const gamma = project.organization({ name: 'Gamma', by: CAROL_GITHUB });
+    project.member(gamma, ALICE_GITHUB, 'viewer', { accepted: false });
+    const delta = project.organization({ name: 'Delta', by: CAROL_GITHUB });
+    project.member(delta, ALICE_GITHUB, 'viewer');
+    const alice = await enter(ALICE_GITHUB, acme);
+    for (const [route, json] of [
+      ['organizations/open', { organization: acme.id }],
+      ['organizations/decline', { organization: gamma.id }],
+      ['organizations/leave', { organization: delta.id }],
+      ['organizations/refresh', { check: true }],
+      ['members/invite', { organization: acme.id, login: 'carol-beta', role: 'viewer' }],
+    ]) {
+      const { status, body, cookie } = await alice.post(`${SHARED}/${route}`, json);
+      assert.deepEqual([status, cookie], [200, undefined], `${route}: ${JSON.stringify(body)}`);
+    }
+    assert.equal(await openIn(alice), acme.id);
+    assert.ok(beta);
+  });
+
+  it('Scenario: Given a person without an organization, when they create one or accept an invitation, then they are in it', async t => {
+    const { project, acme, signIn } = await acmeAndBeta(t);
+    project.member(acme, CAROL_GITHUB, 'viewer', { accepted: false });
+    const carol = await signIn(CAROL_GITHUB);
+    const old = carol.cookie;
+    const accepted = await carol.post(`${STEP}/accept`, { organization: acme.id });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+    assert.notEqual(carol.cookie, old);
+    const session = (await carol.get('/auth/session')).body;
+    assert.deepEqual([session.role, session.user.company.name], ['viewer', 'Acme']);
+
+    const request = crypto.randomUUID();
+    const created = await carol.post(`${STEP}/create`, { name: 'Gamma', request });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const now = (await carol.get('/auth/session')).body;
+    assert.deepEqual([now.role, now.user.company.name], ['administrator', 'Gamma']);
+  });
+
+  it('Scenario: Given an open organization, when its administrator deletes it or a member leaves it, then they are personal again, and their socket and worker end', async t => {
+    const { acme, beta, enter, workers, at } = await acmeAndBeta(t);
+    for (const [person, organization, step, json] of [
+      [BOB_GITHUB, acme, 'leave', {}],
+      [ALICE_GITHUB, beta, 'delete', { name: 'Beta' }],
+    ]) {
+      const browser = await enter(person, organization);
+      const { id } = (await browser.get('/auth/session')).body.user;
+      const socket = await browser.socket();
+      assert.equal(socket.status, 101);
+      const old = browser.cookie;
+      const done = await browser.post(`${STEP}/${step}`, {
+        ...{ organization: organization.id, ...json },
+      });
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      assert.equal(await openIn(browser), null);
+      assert.equal((await at(old).get('/auth/session')).status, 401);
+      assert.ok(workers.stopped.includes(id));
+      await until(() => !socket.isOpen(), 'the end of the socket');
+    }
+  });
+
+  it('Scenario: Given two opens at once in one session, when they are done, then the first one counts, the second is 409, and the project was asked for one', async t => {
+    const { acme, beta, enter, at, callsOf, project, stub, web } = await acmeAndBeta(t);
+    const gamma = project.organization({ name: 'Gamma' });
+    const alice = await enter(ALICE_GITHUB, acme);
+    const opens = callsOf(OPEN).length;
+    let arrived = 0;
+    // Before Express, which changes the address as it goes.
+    web.server.prependListener('request', ({ url }) => (arrived += url === `${STEP}/open` ? 1 : 0));
+    const held = stub.hold(OPEN);
+    const both = [beta, gamma].map(({ id }) =>
+      at(alice.cookie).post(`${STEP}/open`, { organization: id }),
+    );
+    await until(() => arrived === 2 && callsOf(OPEN).length > opens, 'both steps');
+    // One more round trip: the second step has been read and waits for its turn.
+    assert.equal((await at(alice.cookie).get(SHARED)).status, 200);
+    held.release();
+    const [first, second] = await Promise.all(both);
+    const [won, refused] = first.status === 200 ? [first, second] : [second, first];
+    assert.equal(won.status, 200);
+    assert.deepEqual([refused.status, refused.body.code], [409, 'profile_changed']);
+    assert.equal(refused.cookie, undefined);
+    assert.equal(callsOf(OPEN).length, opens + 1);
+  });
+});
+
+describe('Feature: a step while other things go on', () => {
+  for (const [step, name, target] of [
+    ['open', OPEN, 'beta'],
+    ['leave', LEAVE, 'acme'],
+    ['leave', SYNC, 'acme'],
+  ])
+    it(`Scenario: Given ${step} whose ${name === SYNC ? 'sync' : 'call'} takes long, when the page asks for the status meanwhile, then that changes nothing, and the step brings the new session`, async t => {
+      const context = await acmeAndBeta(t);
+      const { acme, enter, at, stub, callsOf } = context;
+      const browser = await enter(step === 'open' ? ALICE_GITHUB : BOB_GITHUB, acme);
+      const old = browser.cookie;
+      const before = callsOf(name).length;
+      const held = stub.hold(name);
+      const running = browser.post(`${STEP}/${step}`, { organization: context[target].id });
+      await until(() => callsOf(name).length > before, 'the call');
+      const meanwhile = await at(old).get(SHARED);
+      assert.deepEqual([meanwhile.status, meanwhile.cookie], [200, undefined]);
+      held.release();
+      const done = await running;
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      assert.ok(done.cookie);
+      assert.equal(await openIn(browser), step === 'open' ? context.beta.id : null);
+      assert.equal((await at(old).get('/auth/session')).status, 401);
+    });
+
+  it('Scenario: Given somebody in two browsers, when they leave in one while the other reads, then the other one’s session has ended when the leave answers', async t => {
+    const { acme, enter, stub, callsOf } = await acmeAndBeta(t);
+    const [one, other] = [await enter(BOB_GITHUB, acme), await enter(BOB_GITHUB, acme)];
+    const held = stub.hold(MEMBERS);
+    const reading = other.get(`${SHARED}/members?organization=${acme.id}`);
+    await until(() => callsOf(MEMBERS).length > 0, 'the read');
+    assert.equal((await one.post(`${STEP}/leave`, { organization: acme.id })).status, 200);
+    assert.equal((await other.get('/auth/session')).status, 401);
+    held.release();
+    const late = await reading;
+    assert.notEqual(late.status, 200);
+    assert.equal(late.cookie, undefined);
+    assert.equal(await openIn(one), null);
+  });
+
+  it('Scenario: Given a step under way, when the person signs out, then nothing brings the session back', async t => {
+    const { acme, beta, enter, at, stub, callsOf } = await acmeAndBeta(t);
+    const alice = await enter(ALICE_GITHUB, acme);
+    const before = callsOf(OPEN).length;
+    const held = stub.hold(OPEN);
+    const opening = at(alice.cookie).post(`${STEP}/open`, { organization: beta.id });
+    await until(() => callsOf(OPEN).length > before, 'the call');
+    const old = alice.cookie;
+    assert.equal((await alice.post('/auth/logout')).status, 200);
+    held.release();
+    const late = await opening;
+    assert.deepEqual([late.status, late.cookie], [409, undefined]);
+    assert.equal((await at(old).get('/auth/session')).status, 401);
+  });
+});
+
+describe('Feature: a membership that ended or cannot be confirmed', () => {
+  it('Scenario: Given a removed member, when they go on, then their session, socket and worker end at once, and a sign-in opens their personal workspace', async t => {
+    const { acme, enter, signIn, workers } = await acmeAndBeta(t);
+    const [alice, bob] = [await enter(ALICE_GITHUB, acme), await enter(BOB_GITHUB, acme)];
+    const { id } = (await bob.get('/auth/session')).body.user;
+    const socket = await bob.socket();
+    const removed = await alice.post(`${SHARED}/members/remove`, {
+      ...{ organization: acme.id, member: { githubId: BOB_GITHUB.githubId } },
+    });
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.ok(workers.stopped.includes(id));
+    await until(() => !socket.isOpen(), 'the end of the socket');
+    const next = await bob.get('/api/scans');
+    assert.deepEqual([next.status, next.headers.get('x-threatlint-auth')], [401, 'required']);
+    assert.equal((await bob.socket()).status, 401);
+    assert.equal(await openIn(await signIn(BOB_GITHUB)), null);
+  });
+
+  it('Scenario: Given a loss that the page’s own sync finds, when it asks for the status, then 401 says which access ended, and one that the project denies changes nothing', async t => {
+    const { project, acme, enter, stub, at, advance } = await acmeAndBeta(t);
+    const bob = await enter(BOB_GITHUB, acme);
+    const denied = await enter(BOB_GITHUB, acme);
+    // The sync says that there is none; the direct question says that there still is.
+    stub.failures[SYNC] = () => ({
+      ...{ status: 200 },
+      body: {
+        person: { githubId: Number(BOB_GITHUB.githubId), login: BOB_GITHUB.login, name: null },
+        ...{ organizations: [], invitations: [], lastOrgId: null },
+      },
+    });
+    advance(6 * MINUTE);
+    const kept = await denied.post(`${STEP}/refresh`, { now: true });
+    assert.equal(kept.cookie, undefined);
+    assert.equal(await openIn(denied), acme.id);
+    delete stub.failures[SYNC];
+    assert.equal((await denied.get(SHARED)).status, 200);
+
+    project.end(acme, BOB_GITHUB);
+    const lost = await bob.post(`${STEP}/refresh`, { now: true });
+    assert.deepEqual([lost.status, lost.body.code], [401, 'access_ended']);
+    assert.equal(lost.body.error, 'Your access to Acme ended. Sign in again.');
+    assert.equal(lost.headers.get('x-threatlint-auth'), 'required');
+    assert.equal((await at(bob.cookie).get('/auth/session')).status, 401);
+  });
+
+  for (const [what, refuse, status, code] of [
+    ['does not answer', DOWN, 503, 'access_unknown'],
+    ['says paused', () => ({ status: 200, body: { access: 'paused' } }), 409, 'paused'],
+    ['says no', () => ({ status: 200, body: { access: 'lost' } }), 403, 'not_member'],
+  ])
+    it(`Scenario: Given a project that ${what} right after an open, when the session would change, then it stays, and the page’s status has its organization again`, async t => {
+      const { acme, beta, enter, stub } = await acmeAndBeta(t);
+      const alice = await enter(ALICE_GITHUB, acme);
+      stub.failures[ACCESS] = ({ body }) => (body.p_org === beta.id ? refuse() : null);
+      const refused = await alice.post(`${STEP}/open`, { organization: beta.id });
+      assert.deepEqual([refused.status, refused.body.code], [status, code]);
+      assert.equal(refused.cookie, undefined);
+      assert.equal(await openIn(alice), acme.id);
+      await alice.post(`${STEP}/refresh`, { now: true });
+      assert.equal((await alice.get(SHARED)).body.organization.active.id, acme.id);
+    });
+
+  it('Scenario: Given an outage, when somebody in an organization goes on, then 503 says so, they can sign out, and nobody’s session ends', async t => {
+    const { acme, enter, signIn, stub, advance, at } = await acmeAndBeta(t);
+    const [alice, bob] = [await enter(ALICE_GITHUB, acme), await enter(BOB_GITHUB, acme)];
+    const personal = await signIn(CAROL_GITHUB);
+    stub.failures[ACCESS] = DOWN;
+    advance(10_000);
+    const refused = await alice.get('/api/scans');
+    assert.deepEqual([refused.status, refused.body.code], [503, 'access_unknown']);
+    assert.equal(refused.headers.get('retry-after'), '5');
+    assert.equal((await alice.socket()).status, 503);
+    assert.equal((await personal.get('/api/scans')).status, 200);
+    const old = bob.cookie;
+    assert.equal((await bob.post('/auth/logout')).status, 200);
+    delete stub.failures[ACCESS];
+    assert.equal((await alice.get('/api/scans')).status, 200);
+    assert.equal((await at(old).get('/auth/session')).status, 401);
+  });
+
+  it('Scenario: Given a member through GitHub whose hour is over, when GitHub does not answer and then does, then they are refused with the reason, can open another one, and go on without a new sign-in', async t => {
+    const { project, access, enter, stub, advance, acme } = await acmeAndBeta(t);
+    access.link(acme, { by: ALICE_GITHUB, role: 'analyst', members: [CAROL_GITHUB] });
+    const own = project.organization({ name: 'Own', by: CAROL_GITHUB });
+    const carol = await enter(CAROL_GITHUB, acme);
+    const second = await enter(CAROL_GITHUB, acme);
+    stub.failures[TICKET] = DOWN;
+    advance(61 * MINUTE);
+    const paused = await carol.get('/api/scans');
+    assert.deepEqual([paused.status, paused.body.code], [409, 'paused']);
+    assert.match(paused.body.error, /member of Acme\./);
+    assert.equal((await carol.socket()).status, 409);
+    assert.equal((await carol.get(SHARED)).status, 200);
+    const other = await carol.post(`${STEP}/open`, { organization: own.id });
+    assert.equal(other.status, 200, JSON.stringify(other.body));
+    assert.equal(await openIn(carol), own.id);
+    delete stub.failures[TICKET];
+    advance(MINUTE);
+    assert.equal((await second.get('/api/scans')).status, 200);
+  });
+});
+
+describe('Feature: what a member may do is the project’s to say', () => {
+  it('Scenario: Given each role and a suspension, when the session and an API call are made, then they follow the project, and a configured administrator and a header have no say', async t => {
+    const { project, acme, enter, advance } = await acmeAndBeta(t);
+    // The gateway is configured with Bob as an administrator.
+    const bob = await enter(BOB_GITHUB, acme);
+    for (const [role, isSuspended] of [
+      ['analyst', false],
+      ['viewer', false],
+      ['administrator', false],
+      ['administrator', true],
+    ]) {
+      project.member(acme, BOB_GITHUB, role);
+      project.suspend(acme, isSuspended);
+      advance(4000);
+      const { body } = await bob.get('/auth/session');
+      const allowed = PERMISSIONS[isSuspended ? 'viewer' : role];
+      assert.deepEqual([body.role, body.permissions], [role, { ...allowed }]);
+      assert.equal(/suspended/.test(body.explanation ?? ''), isSuspended);
+      const writes = await bob.post('/api/scans', {});
+      assert.equal(writes.status, allowed.review ? 200 : 403, role);
+      assert.equal((await bob.socket()).status, allowed.review ? 101 : 403);
+      const own = await bob.get('/api/access');
+      assert.deepEqual([own.status, own.body.role, own.body.members], [200, role, []]);
+    }
+  });
+
+  it('Scenario: Given the old organization routes, when they are asked, then they answer where organizations are, and neither Auth0 nor a role file is used', async t => {
+    const { acme, enter, directory } = await acmeAndBeta(t);
+    const alice = await enter(ALICE_GITHUB, acme);
+    for (const [method, route] of [
+      ['GET', '/auth/organizations'],
+      ['POST', '/auth/organizations'],
+      ['POST', '/auth/invitations/accept'],
+      ['GET', '/api/access/invitations'],
+      ['POST', '/api/access/invitations'],
+      ['POST', '/api/access/members'],
+      ['DELETE', '/api/access/members/github%7C1'],
+    ]) {
+      const { status, body } = await alice.get(route, {
+        ...{ method, json: method === 'GET' ? undefined : { role: 'administrator' } },
+      });
+      assert.deepEqual([status, body.code], [409, 'organizations_moved'], `${method} ${route}`);
+    }
+    const files = fs.readdirSync(directory, { recursive: true }).map(String);
+    assert.deepEqual(
+      files.filter(file => path.basename(file) === 'access.json' && /organizations/.test(file)),
+      [],
+    );
+  });
+
+  it('Scenario: Given a sign-in that names an organization, when it is made, then it is refused, and one without GitHub gets a personal workspace alone', async t => {
+    const { acme, signIn } = await acmeAndBeta(t);
+    for (const options of [
+      { claims: { org_id: acme.id } },
+      { headers: { 'x-threatlint-company': acme.slug } },
+    ]) {
+      const { answer } = await signIn(ALICE_GITHUB, options);
+      assert.deepEqual([answer.status, answer.body.code], [403, 'organization_sign_in_off']);
+      assert.equal(answer.cookie, undefined);
+    }
+    const somebody = await signIn(SSO);
+    const { body } = await somebody.get(SHARED);
+    assert.deepEqual([body.state, body.person], ['signed_out', null]);
+    const opening = await somebody.post(`${STEP}/open`, { organization: acme.id });
+    assert.deepEqual([opening.status, opening.body.code], [409, 'github_needed']);
+    assert.equal(await openIn(somebody), null);
+  });
+});
+
+describe('Feature: the edges of the organization routes', () => {
+  it('Scenario: Given requests that are not the page’s own, when they come, then none reaches the modules or a worker', async t => {
+    const { acme, beta, enter, workers, callsOf } = await acmeAndBeta(t);
+    const alice = await enter(ALICE_GITHUB, acme);
+    workers.acquired.length = 0;
+    const [opens, tickets] = [OPEN, TICKET].map(name => callsOf(name).length);
+    const json = { organization: beta.id };
+    const foreign = { json, headers: { Origin: 'https://evil.example' } };
+    assert.equal((await alice.get(`${STEP}/open`, foreign)).status, 403);
+    for (const options of [
+      { json, headers: { 'x-threatlint-profile': crypto.randomUUID() } },
+      { json, route: `${STEP}/open?_profile=${crypto.randomUUID()}` },
+    ]) {
+      const { status, body } = await alice.get(options.route ?? `${STEP}/open`, options);
+      assert.deepEqual([status, body.code], [409, 'profile_changed']);
+    }
+    const large = await alice.post(`${STEP}/open`, { organization: 'x'.repeat(9000) });
+    assert.equal(large.status, 413);
+    for (const route of ['sync', 'sign-in', 'consent', 'nothing', 'organizations'])
+      assert.equal((await alice.post(`${SHARED}/${route}`)).status, 404, route);
+    assert.equal((await alice.post('/API/Shared-Library/consent')).status, 404);
+    const connecting = await alice.post(`${SHARED}/github-access/connect`, {
+      ...{ organization: acme.id, githubOrganization: 'acme-corp', role: 'viewer' },
+    });
+    assert.deepEqual([connecting.status, connecting.body.code], [409, 'not_on_web']);
+    assert.deepEqual(
+      [workers.acquired, callsOf(OPEN).length, callsOf(TICKET).length],
+      [[], opens, tickets],
+    );
+  });
+
+  it('Scenario: Given an address of an organization, when it is opened, then only the session’s own is served, and every other one goes to the sign-in page alike', async t => {
+    const { acme, beta, enter, call } = await acmeAndBeta(t);
+    const alice = await enter(ALICE_GITHUB, acme);
+    assert.equal((await alice.get(`/c/${acme.slug}/`)).status, 200);
+    const inside = await alice.get(`/c/${acme.slug}/login`);
+    assert.equal(inside.headers.get('location'), `/c/${acme.slug}/`);
+    for (const answer of [
+      await alice.get(`/c/${beta.slug}/`),
+      await alice.get('/c/nothing/'),
+      await call(`/c/${acme.slug}/`),
+    ])
+      assert.deepEqual([answer.status, answer.headers.get('location')], [302, '/login']);
+  });
+
+  it('Scenario: Given many steps of one person, when a hundred are used up, then 429 in every organization of theirs, and the page’s own refresh goes on', async t => {
+    const { acme, enter, signIn } = await acmeAndBeta(t);
+    const bob = await signIn(BOB_GITHUB);
+    // Refused by the form of the id, before the project is asked.
+    for (let n = 0; n < 99; n++)
+      assert.equal((await bob.post(`${STEP}/decline`, { organization: 'no' })).status, 400);
+    const opened = await bob.post(`${STEP}/open`, { organization: acme.id });
+    assert.equal(opened.status, 200, JSON.stringify(opened.body));
+    const full = await bob.post(`${STEP}/decline`, { organization: 'no' });
+    assert.deepEqual([full.status, full.headers.get('retry-after')], [429, '900']);
+    assert.equal((await bob.post(`${STEP}/refresh`)).status, 200);
+    assert.equal((await enter(ALICE_GITHUB, acme)).user.company, undefined);
+  });
+
+  it('Scenario: Given a saved connection and an open socket of a removed member, when the project does not answer about them, then their worker is handed none, and a stopped one is not started', async t => {
+    const { acme, enter, workers, stub, web, advance } = await acmeAndBeta(t);
+    const [alice, bob] = [await enter(ALICE_GITHUB, acme), await enter(BOB_GITHUB, acme)];
+    const { id } = (await bob.get('/auth/session')).body.user;
+    const save = name =>
+      alice.post('/api/management/connections', {
+        ...{ name, kind: 'scm', provider: 'github', organization: 'acme' },
+        token: crypto.randomBytes(20).toString('hex'),
+      });
+    assert.equal((await save('First')).status, 200);
+    assert.equal((await bob.socket()).status, 101);
+    await until(() => workers.handed.get(id)?.length === 1, 'the first hand-over');
+    stub.failures[ACCESS] = ({ body }) =>
+      String(body.p_actor) === BOB_GITHUB.githubId ? DOWN() : null;
+    advance(4000);
+    assert.equal((await save('Second')).status, 200);
+    await until(() => workers.handed.get(id)?.length === 0, 'the empty hand-over');
+    await web.workers.stopProfile(id);
+    workers.acquired.length = 0;
+    delete stub.failures[ACCESS];
+    assert.equal((await save('Third')).status, 200);
+    await alice.get('/api/scans');
+    assert.equal(workers.acquired.includes(id), false);
+  });
+
+  it('Scenario: Given a gateway that still has organizations of Auth0, when it starts with the switch, then it says why it does not', t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-switch-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const start = () =>
+      createWebApp({
+        ...{ directory, origin: 'http://127.0.0.1:4100', mode: 'process', workers: {} },
+        auth0: { domain: 'tenant.auth0.test', clientId: 'c', audience: 'https://a.example/api' },
+        companies: [{ slug: 'acme', name: 'Acme', auth0OrganizationId: 'org_Acme123' }],
+        webOrganizations: {
+          config: { url: 'https://p.example', key: 'k', host: 'p.example', database: {} },
+        },
+      });
+    for (let again = 0; again < 2; again++)
+      assert.throws(start, { message: /still has organizations of Auth0/ });
+  });
+});
