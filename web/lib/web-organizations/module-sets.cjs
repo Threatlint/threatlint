@@ -8,6 +8,8 @@
  *   createModuleSets({ link, names, lookup, project, onAccessChanged, now, timers, log, limits }) -> {
  *     setFor({ tokenHash, githubId, organization, isLive }) -> set
  *     end(tokenHash)     the browser session has ended: its set is closed, and what it knew is forgotten
+ *     replace(tokenHash, next)   another browser session goes on for this one: what the person chose goes with it
+ *     reset(tokenHash)   the set forgets which organization a step opened: the browser session did not change
  *     close() }
  *   link is createProjectLink()'s, names createGitHubNames()', lookup createGitHubLookup()'s.
  *   tokenHash, githubId, organization and isLive() come from the verified browser session.
@@ -238,6 +240,16 @@ function createModuleSets({
     kept.delete(tokenHash);
   }
 
+  function replace(tokenHash, next) {
+    // Not awaited: the step that calls this is one of the set's own.
+    void drop(tokenHash, { keep: true });
+    const record = kept.get(tokenHash);
+    kept.delete(tokenHash);
+    if (record) kept.set(next, record);
+  }
+
+  const reset = tokenHash => void drop(tokenHash, { keep: true });
+
   async function close() {
     if (closed) return;
     closed = true;
@@ -246,7 +258,7 @@ function createModuleSets({
     await Promise.all([...sets.keys()].map(tokenHash => drop(tokenHash, { keep: false })));
   }
 
-  return { setFor, end, close };
+  return { setFor, end, replace, reset, close };
 }
 
 module.exports = { createModuleSets };

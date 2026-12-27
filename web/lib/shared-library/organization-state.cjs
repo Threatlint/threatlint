@@ -284,7 +284,8 @@ function readOrganizations(value) {
  *   else reads lastOrgId.
  * - The open organization stays open while it is listed and accepted, or paused. Otherwise none is
  *   open and lost names it, unless the person asked to leave it (leaving).
- * - The entry of a paused one stays as it was, marked paused.
+ * - The entry of a paused one stays as it was, marked paused. The open one gets an entry when it has none,
+ *   as in a new session of the web app: with the least role, as the answer does not name it.
  * - An organization that was accepted and no longer is joins left. One that is accepted (again)
  *   leaves it, and is not lost.
  *
@@ -315,6 +316,13 @@ function personRecordAfterSync(record, answer, { now } = {}) {
   const kept = before.entries
     .filter(entry => entry.accepted && paused.has(entry.id) && !listed.has(entry.id))
     .map(entry => ({ ...entry, name: paused.get(entry.id), paused: true }));
+  if (paused.has(active) && !listed.has(active) && !kept.some(({ id }) => id === active))
+    kept.push(
+      entryFrom({
+        ...{ id: active, name: paused.get(active), role: 'viewer' },
+        ...{ accepted: true, paused: true },
+      }),
+    );
 
   return {
     ...before,

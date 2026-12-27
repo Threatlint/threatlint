@@ -3,61 +3,32 @@
 /**
  * Feature: the shared organization modules for the people of the web app (lib/web-organizations/
  * module-sets.cjs and person-session.cjs): one set for each browser session, which works for that person
- * and that session alone. The project is the one in memory of helpers/supabase-orgs-fake.cjs, asked by the
- * real link (project-link.cjs) through its gateway functions, with the real GitHub access service in front;
- * GitHub is a fake. What each step of the modules does is tested with them (shared-library-members.test.cjs
+ * and that session alone. The project, the link to it and GitHub are helpers/web-organizations.cjs's. What each step of the modules does is tested with them (shared-library-members.test.cjs
  * and its neighbours); this is about what the web app adds: whose set it is, and when it ends.
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { createGitHubLookup } = require('../lib/github-lookup.cjs');
 const { createGitHubNames } = require('../lib/web-organizations/github-number.cjs');
 const { createModuleSets } = require('../lib/web-organizations/module-sets.cjs');
-const { createProjectLink } = require('../lib/web-organizations/project-link.cjs');
-const { OCTOCAT, ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
-const {
-  startOrganizationsProject,
-  callName,
-  BOB_GITHUB,
-  CAROL_GITHUB,
-} = require('./helpers/supabase-orgs-fake.cjs');
-const { startGithubAccess } = require('./helpers/supabase-orgs-github-fake.cjs');
+const { ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
+const { callName, BOB_GITHUB, CAROL_GITHUB } = require('./helpers/supabase-orgs-fake.cjs');
 const { until } = require('./helpers/organization-library.cjs');
+const { startWebProject } = require('./helpers/web-organizations.cjs');
 
 const MINUTE = 60_000;
 const SYNC = callName('threatlint_sync_me');
 const MEMBERS = callName('threatlint_members');
-const PEOPLE = [OCTOCAT, ALICE_GITHUB, BOB_GITHUB, CAROL_GITHUB];
 const DOWN = { status: 503, body: { message: 'down' } };
 const ENDED = { status: 409, code: 'not_signed_in' };
 const NO_ANSWER = { status: 503, code: 'library_unavailable' };
 
 /** The web app's part: a project, its link, and browser sessions of people. */
 async function webApp(t, { limits } = {}) {
-  const project = await startOrganizationsProject(t);
-  const { stub } = project;
-  let time = Date.now();
-  const now = () => time;
-  stub.now = now;
-  const access = await startGithubAccess(project);
-  const logs = [];
-  const log = message => logs.push(message);
+  const context = await startWebProject(t);
+  const { link, lookup, now, log } = context;
   const told = [];
   const sweeps = [];
-  const github = { down: false };
-  const lookup = createGitHubLookup({
-    async fetchImpl(url) {
-      if (github.down) throw new TypeError('fetch failed');
-      const name = url.split('/').pop();
-      const { login, githubId } = PEOPLE.find(({ login: a, githubId: b }) => [a, b].includes(name));
-      return Response.json({ login, id: Number(githubId), name: login, type: 'User' });
-    },
-  });
-  const link = createProjectLink({
-    config: { url: stub.url, key: stub.key, database: {} },
-    ...{ fetchImpl: access.fetchImpl, createPool: project.gatewayPool, log },
-  });
   const sets = createModuleSets({
     ...{ link, lookup, names: createGitHubNames({ lookup, now }), project: 'project.example' },
     onAccessChanged: async (org, tokenHash) => void told.push([org, tokenHash]),
@@ -67,13 +38,7 @@ async function webApp(t, { limits } = {}) {
     },
     ...{ now, log, limits },
   });
-  t.after(async () => {
-    await sets.close();
-    await link.close();
-    const logged = logs.join('\n');
-    for (const { login, githubId } of PEOPLE)
-      for (const personal of [login, githubId]) assert.equal(logged.includes(personal), false);
-  });
+  t.after(() => sets.close());
   /** A browser session of person with this organization open. */
   function browser(person, organization = null) {
     const session = { tokenHash: crypto.randomBytes(32).toString('hex'), live: true };
@@ -97,10 +62,8 @@ async function webApp(t, { limits } = {}) {
     });
   }
   return {
-    ...{ project, stub, access, sets, logs, told, github, browser },
+    ...{ ...context, sets, told, browser },
     sweep: () => sweeps.forEach(sweep => sweep()),
-    advance: ms => (time += ms),
-    callsOf: name => stub.calls.filter(call => call.name === name),
   };
 }
 const loginsOf = ({ members }) => members.map(({ login }) => login).sort();
@@ -252,6 +215,35 @@ describe('Feature: what happens elsewhere', () => {
   });
 });
 
+describe('Feature: an organization that GitHub does not confirm just now', () => {
+  for (const { what, open, github, outcome } of [
+    { what: 'is open in a new browser session', open: true, github: 'silent', outcome: 'paused' },
+    { what: 'is not open', open: false, github: 'silent', outcome: 'paused' },
+    { what: 'is not open and GitHub confirms it', open: false, github: 'yes', outcome: 'opened' },
+  ])
+    it(`Scenario: Given one that ${what}, when the person opens it, then it is ${outcome}, and never lost`, async t => {
+      const { browser, project, stub, access, advance } = await webApp(t);
+      const acme = project.organization({ name: 'Acme' });
+      access.link(acme, { by: ALICE_GITHUB, role: 'analyst', members: [BOB_GITHUB] });
+      await browser(BOB_GITHUB).shared();
+      advance(61 * MINUTE);
+      const ticket = callName('threatlint_github_ticket');
+      stub.failures[ticket] = () => DOWN;
+      const bob = browser(BOB_GITHUB, open ? acme.id : null);
+      const shared = await bob.shared();
+      const { active, paused } = shared.status().organization;
+      assert.deepEqual(paused, [{ id: acme.id, name: 'Acme' }]);
+      assert.equal(active?.paused, open ? true : undefined);
+      advance(2 * MINUTE);
+      if (github === 'yes') delete stub.failures[ticket];
+      const opening = shared.organizations.open(acme.id);
+      if (outcome === 'paused') await assert.rejects(opening, { status: 409, code: 'paused' });
+      else assert.equal((await opening).organization.active.id, acme.id);
+      const change = outcome === 'opened' ? { organization: acme.id, isLost: false } : null;
+      assert.deepEqual(bob.set().openChange(), change);
+    });
+});
+
 describe('Feature: the end of a set', () => {
   it('Scenario: Given a call under way, when its browser session ends, then the late answer is given to nobody, and nothing more is asked', async t => {
     const { browser, project, stub } = await webApp(t);
@@ -303,6 +295,37 @@ describe('Feature: the end of a set', () => {
     await bob.end();
     bob.live = true;
     assert.equal((await bob.shared()).status().organization.screen, 'invitation');
+  });
+
+  it('Scenario: Given a step that opened another organization, when the browser session is replaced or keeps its own, then the next set knows what the person chose, and has that session’s organization open', async t => {
+    const { browser, project, sets } = await webApp(t);
+    const [acme, beta] = ['Acme', 'Beta'].map(name => project.organization({ name }));
+    project.member(
+      project.organization({ name: 'Gamma', by: CAROL_GITHUB }),
+      ALICE_GITHUB,
+      'viewer',
+      {
+        accepted: false,
+      },
+    );
+    const first = browser(ALICE_GITHUB, acme.id);
+    const shared = await first.shared();
+    await shared.organizations.notNow();
+    assert.deepEqual(first.set().openChange(), { organization: null, isLost: false });
+    sets.reset(first.tokenHash);
+    assert.equal(first.set().openChange(), null);
+    const again = await first.shared();
+    assert.equal(again.status().organization.active.id, acme.id);
+
+    await again.organizations.notNow();
+    const second = browser(ALICE_GITHUB);
+    sets.replace(first.tokenHash, second.tokenHash);
+    first.live = false;
+    const { organization } = (await second.shared()).status();
+    assert.deepEqual([organization.notNow, organization.screen], [true, null]);
+    const third = browser(ALICE_GITHUB, beta.id);
+    sets.replace('unknown', third.tokenHash);
+    assert.equal((await third.shared()).status().organization.active.id, beta.id);
   });
 
   it('Scenario: Given as many sets as there may be, when another person comes, then the one unused for longest makes room, and when all work it is 503', async t => {
