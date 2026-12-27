@@ -22,6 +22,7 @@
   const CREATION_DRAFT = 'threatlint.organization-create.v1';
   const EMAIL_INVITATIONS =
     'Invitations by email do not work here yet. Ask an administrator to add your GitHub username.';
+  const JOIN_HOLD_MS = 1000;
   let pending = true,
     currentUser = null,
     // The organizations are those of the team library, which the desktop app has too.
@@ -492,38 +493,57 @@
     if (entry.paused === true) return 'Paused';
     return `${roleOf(entry)}${entry.lasting === false ? ' · You are in it through GitHub' : ''}`;
   }
+  function strong(value) {
+    const element = document.createElement('strong');
+    element.textContent = value;
+    return element;
+  }
   /** For when the button that had the focus has gone. Never to one that joins. */
   function focusTitle() {
     $('login-title').tabIndex = -1;
     $('login-title').focus();
   }
-  /** Says what an invitation is to, before it is accepted: names are not unique. */
+  /**
+   * Says what an invitation is to, before it is accepted: names are not unique, and one may read like
+   * the rest of the sentence. The button that joins is held for JOIN_HOLD_MS, as it can appear under a
+   * pointer that is still clicking on the list.
+   */
   function showQuestion(entry, back) {
     const name = nameOf(entry);
     const from = inviterOf(entry);
     const slug = text(entry.slug);
     const created = dayOf(entry.createdAt);
     $('login-title').textContent = `Join ${name}?`;
-    workspaceOptions(
-      [
-        `${from ? `${from} added you` : 'You were added'} to ${name} as ${roleOf(entry)}.`,
-        created ? `${name} was created on ${created}${slug ? ` (${slug})` : ''}.` : '',
-        'Joining opens it.',
-      ]
-        .filter(Boolean)
-        .join(' '),
+    workspaceOptions('');
+    $('workspace-description').replaceChildren(
+      ...(from ? [strong(from), ' added you to '] : ['You were added to ']),
+      strong(name),
+      ` as ${roleOf(entry)}.`,
+      ...(created
+        ? [' ', strong(name), ` was created on ${created}${slug ? ` (${slug})` : ''}.`]
+        : []),
+      ' Joining opens it.',
     );
     $('login-error').textContent = '';
     $('login-status').textContent = '';
+    let isHeld = true;
+    const join = workspaceButton(`Join ${name}`, '', () =>
+      isHeld
+        ? null
+        : step(
+            `Joining ${name}…`,
+            'accept',
+            { organization: entry.id },
+            `You joined ${name}. Choose it to open it.`,
+          ),
+    );
+    join.disabled = true;
+    setTimeout(() => {
+      isHeld = false;
+      join.disabled = pending;
+    }, JOIN_HOLD_MS);
     $('organization-list').replaceChildren(
-      workspaceButton(`Join ${name}`, '', () =>
-        step(
-          `Joining ${name}…`,
-          'accept',
-          { organization: entry.id },
-          `You joined ${name}. Choose it to open it.`,
-        ),
-      ),
+      join,
       workspaceButton('Back to the list', '', () => {
         back();
         focusTitle();

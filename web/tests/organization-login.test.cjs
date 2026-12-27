@@ -91,7 +91,8 @@ function setup({
   const logins = [],
     addresses = [],
     tokens = [],
-    posted = [];
+    posted = [],
+    timers = [];
   if (storedInvitation) values.set(INVITATION_KEY, storedInvitation);
   if (storedDraft) values.set('threatlint.organization-create.v1', JSON.stringify(storedDraft));
   const user = {
@@ -147,6 +148,7 @@ function setup({
       close() {}
     },
     history: { replaceState: (_state, _title, url) => addresses.push(url) },
+    setTimeout: (callback, delay) => timers.push({ callback, delay }),
     URLSearchParams,
     crypto,
     fetch: async (url, options = {}) => {
@@ -181,6 +183,7 @@ function setup({
   return {
     ...{ document, nodes, navigations, openings, requests, values, logins, addresses, tokens },
     posted,
+    timers,
   };
 }
 const SHARED = '/api/shared-library/organizations/';
@@ -820,6 +823,11 @@ describe('Feature: the sign-in page lists the organizations of the team library'
       .map(({ options }) => options.headers['X-Threatlint-Profile']);
   const choose = (ui, index = 0) =>
     ui.nodes['organization-list'].children[index].trigger('click').then(() => settle(4));
+  /** Says yes to the invitation question, once its button takes a click. */
+  const join = ui => {
+    for (const { callback } of ui.timers.splice(0)) callback();
+    return choose(ui);
+  };
   const press = (ui, id, type = 'click') => ui.nodes[id].trigger(type).then(() => settle(4));
 
   /** The page on a plain visit. steps are the answers to other steps than the reading of the list. */
@@ -986,6 +994,14 @@ describe('Feature: the sign-in page lists the organizations of the team library'
       ...{ day: 'numeric', month: 'long', year: 'numeric' },
     });
     assert.equal(text(ui, 'login-title'), 'Join Acme?');
+    assert.deepEqual(
+      Array.from(
+        ui.nodes['workspace-description'].querySelectorAll('strong'),
+        node => node.textContent,
+      ),
+      ['@octo', 'Acme', 'Acme'],
+      'the names stand apart from the sentence',
+    );
     assert.equal(
       text(ui, 'workspace-description'),
       `@octo added you to Acme as Analyst. Acme was created on ${day} (acme). Joining opens it.`,
@@ -995,7 +1011,14 @@ describe('Feature: the sign-in page lists the organizations of the team library'
     assert.deepEqual(labels(ui), [['Acme', 'Invitation from @octo, as analyst']]);
     assert.equal(steps(ui).length, 1, 'nothing was accepted');
     await choose(ui);
+    assert.equal(ui.nodes['organization-list'].children[0].disabled, true);
     await choose(ui);
+    assert.equal(steps(ui).length, 1, 'the second click of a double click joins nothing');
+    assert.deepEqual(
+      ui.timers.map(({ delay }) => delay),
+      [1000, 1000],
+    );
+    await join(ui);
     assert.deepEqual(steps(ui).at(-1), ['accept', { organization: 'org_acme' }]);
     assert.deepEqual(ui.navigations, ['/c/acme/']);
   });
@@ -1017,7 +1040,7 @@ describe('Feature: the sign-in page lists the organizations of the team library'
         },
       });
       await choose(ui);
-      await choose(ui);
+      await join(ui);
       assert.deepEqual(ui.navigations, []);
       assert.equal(text(ui, 'login-status'), 'You joined Acme. Choose it to open it.');
       assert.deepEqual(profiles(ui), [ME, ME, 'other-profile']);

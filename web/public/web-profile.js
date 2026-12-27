@@ -74,6 +74,8 @@
     const headers = new Headers(options.headers || url?.headers);
     headers.set('X-Threatlint-Profile', profile.user.id);
     const response = await fetch(url, { ...options, headers });
+    if (leaving && response.status === 401 && target.pathname !== '/auth/logout')
+      return new Promise(() => {});
     if (response.status === 409) profile.check().catch(() => {});
     return response;
   };
@@ -100,6 +102,12 @@
     const slug = slugOf(user);
     return slug ? `/c/${slug}/` : '/';
   }
+  // How long signing out at the identity provider may take before the sign-in page says that it may not
+  // have ended there.
+  const PROVIDER_SIGN_OUT_MS = 15 * 1000;
+  // While the person signs out: the session ends before the provider's does, and nothing that notices it
+  // (the closed socket, a request) may load the sign-in page first. The provider would keep its session.
+  let leaving = false;
   // How often loadPageOf ran here: a 401 to a question from before is about the session before.
   let pageLoads = 0;
   /** Loads the page of the session's organization, or of the personal workspace. */
@@ -122,7 +130,7 @@
     /* older browsers still recheck on focus */
   }
   channel?.addEventListener('message', () => {
-    if (!profile.web) return;
+    if (!profile.web || leaving) return;
     // This address may be of an organization that the session does not have open any more.
     if (profile.sharedOrganizations) profile.check().catch(() => {});
     else location.reload();
@@ -131,6 +139,7 @@
     if (!profile.web) return true;
     const loadsBefore = pageLoads;
     const response = await askSession();
+    if (leaving) return false;
     if (response.status === 401) {
       if (pageLoads === loadsBefore) redirect();
       return false;
@@ -179,6 +188,7 @@
     if (!profile.sharedOrganizations) return false;
     try {
       const response = await askSession();
+      if (leaving) return true;
       if (!response.ok) {
         redirect();
         return true;
@@ -248,6 +258,7 @@
     }
     signout.addEventListener('click', async () => {
       signout.disabled = true;
+      leaving = true;
       let sessionRevoked = false;
       try {
         const response = await profile.fetch('/auth/logout', {
@@ -260,14 +271,19 @@
           throw new Error('Sign out could not complete. Please try again.');
         sessionRevoked = true;
         channel?.postMessage({ type: 'session-changed' });
-        await window.ThreatlintAuth.logout();
+        await Promise.race([
+          window.ThreatlintAuth.logout(),
+          new Promise((_resolve, reject) => setTimeout(reject, PROVIDER_SIGN_OUT_MS)),
+        ]);
       } catch (error) {
         if (sessionRevoked) {
           location.replace(`${loginPath()}?notice=provider-logout`);
           return;
         }
+        leaving = false;
         signout.disabled = false;
         document.getElementById('web-profile-error').textContent = error.message;
+        profile.check().catch(() => {});
       }
     });
   }

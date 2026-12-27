@@ -38,6 +38,7 @@ function start(
   const events = {};
   const navigations = [];
   const posted = [];
+  const timers = [];
   let reloads = 0;
   const context = vm.createContext({
     window: {
@@ -68,6 +69,7 @@ function start(
     },
     fetch: fetchImpl,
     setInterval: () => 1,
+    setTimeout: (callback, delay) => timers.push({ callback, delay }),
     URL,
     Headers,
     BroadcastChannel: class {
@@ -88,6 +90,7 @@ function start(
     events,
     navigations,
     posted,
+    timers,
     get reloads() {
       return reloads;
     },
@@ -216,6 +219,68 @@ test('sign out revokes the application session before redirecting through Auth0 
   await nodes['web-signout'].handlers.click();
   assert.deepEqual(order, ['revoke-cookie', 'auth0-logout']);
   assert.deepEqual(client.navigations, []);
+});
+
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
+describe('Feature: signing out waits for the identity provider before another page loads', () => {
+  /** A page whose person has chosen Sign out; provider ends the provider's sign-out. */
+  async function signingOut(logout) {
+    const nodes = Object.fromEntries(
+      ['web-profile', 'web-profile-name', 'web-signout', 'web-profile-error'].map(id => [
+        id,
+        { textContent: '', handlers: {}, addEventListener: (type, run) => (nodes[id][type] = run) },
+      ]),
+    );
+    const provider = {};
+    const asked = { hasSession: true };
+    const client = start(
+      async url => {
+        if (url === '/auth/logout') {
+          asked.hasSession = logout.status !== 204;
+          return logout;
+        }
+        return asked.hasSession ? userResponse('alice') : response(401, {});
+      },
+      { nodes, authLogout: () => new Promise(resolve => (provider.end = resolve)) },
+    );
+    await client.profile.ready;
+    client.events['document:DOMContentLoaded']();
+    const done = nodes['web-signout'].click();
+    await settled();
+    return { client, nodes, provider, asked, done };
+  }
+
+  for (const [what, notice] of [
+    ['answers', []],
+    ['does not answer in time', ['/login?notice=provider-logout']],
+  ])
+    it(`Scenario: Given a sign-out whose provider ${what}, when the page notices that the session has ended, then ${notice.length ? 'only the notice loads, after 15 seconds' : 'it loads nothing itself'}`, async () => {
+      const { client, provider, done } = await signingOut(response(204, null));
+      assert.equal(await client.profile.check(), false, 'the closed socket asks this');
+      client.events.message({ data: { type: 'session-changed' } });
+      let isAnswered = false;
+      void client.profile.fetch('/api/reports').then(() => (isAnswered = true));
+      await settled();
+      assert.equal(isAnswered, false, 'no script hears of a 401 and leaves the page');
+      assert.deepEqual([client.navigations, client.reloads], [[], 0]);
+      if (notice.length) {
+        assert.equal(client.timers[0].delay, 15_000);
+        client.timers[0].callback();
+      } else provider.end();
+      await done;
+      assert.deepEqual(client.navigations, notice);
+    });
+
+  it('Scenario: Given a sign-out that was refused, when the session ends later, then the page goes to the sign-in page again', async () => {
+    const { client, nodes, asked, done } = await signingOut(response(503, {}));
+    await done;
+    assert.match(nodes['web-profile-error'].textContent, /could not complete/);
+    assert.equal(nodes['web-signout'].disabled, false);
+    asked.hasSession = false;
+    await client.profile.check();
+    assert.deepEqual(client.navigations, ['/login']);
+  });
 });
 
 test('a provider logout failure still leaves the revoked Threatlint session and returns to explicit sign in', async () => {
@@ -725,7 +790,6 @@ describe('Feature: a page of the web app follows its session to the shared organ
     await client.profile.ready;
     return { client, answer };
   }
-  const settled = () => new Promise(resolve => setImmediate(resolve));
 
   for (const [what, answer, shared, organization] of [
     [
