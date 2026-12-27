@@ -15,8 +15,8 @@ describe('Feature: a closed port stays closed for the whole test', () => {
       socket.once('connect', () => resolve(socket.destroy()));
     });
     assert.equal(refused?.code, 'ECONNREFUSED');
-    // Windows gives the port to a server that names it, but never to one that asks for any free port.
-    if (process.platform === 'win32') return;
+    // Windows and macOS give the port to a server that names it; the gateway tests ask for any free port.
+    if (process.platform !== 'linux') return;
     const taken = await new Promise(resolve => {
       const server = net.createServer();
       server.once('error', resolve);
