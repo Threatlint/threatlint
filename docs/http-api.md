@@ -4990,6 +4990,8 @@ Hides the banner that suggests signing in.
 
 ## Organizations
 
+The web app has these only with `THREATLINT_WEB_ORGANIZATIONS=supabase`. A step there can also answer: 401 when nobody is signed in, or with `access_ended` when your access to the open organization ended; 409 `profile_changed` when another step has changed the session, or `github_needed` without a GitHub sign-in; 429 after 100 steps in 15 minutes; and 503 `access_unknown` when your access cannot be checked now. A step that opens another organization, or none, answers with a new session cookie.
+
 ### `POST /api/shared-library/organizations/refresh`
 
 Reads the list of your organizations again when the last answer is over 5 minutes old.
@@ -5205,6 +5207,8 @@ Ends the access of every member. `name` is the confirmation.
 | 503 | `library_unavailable`: the team library could not be reached. |
 
 ## Organization members
+
+The web app has these only with `THREATLINT_WEB_ORGANIZATIONS=supabase`. A step there can also answer: 401 when nobody is signed in, or with `access_ended` when your access to the open organization ended; 409 `profile_changed` when another step has changed the session, or `github_needed` without a GitHub sign-in; 429 after 100 steps in 15 minutes; and 503 `access_unknown` when your access cannot be checked now. A step that opens another organization, or none, answers with a new session cookie.
 
 ### `GET /api/shared-library/members`
 
@@ -5478,7 +5482,7 @@ Asks GitHub and writes to the team library.
 | 200 | The connection as GET /api/shared-library/github-access answers it after the change. |
 | 400 | `invalid_github_organization`, `invalid_role` or `invalid_organization`. |
 | 403 | `not_an_owner`: GitHub does not confirm that you are an owner, or the app is not installed there, is suspended or may not read the members. `forbidden`: the team library says that you are not an administrator. `not_lasting`: you are an administrator only through GitHub and cannot change this. `not_member`: you have no access to this organization. |
-| 409 | `already_connected`: this organization is connected already; `connected_elsewhere`: the GitHub organization is connected to another one; `limit`: a limit of the library is reached; `suspended`: the open organization is suspended; `github_access_off`: the library has no access through GitHub; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
+| 409 | `already_connected`: this organization is connected already; `connected_elsewhere`: the GitHub organization is connected to another one; `limit`: a limit of the library is reached; `suspended`: the open organization is suspended; `github_access_off`: the library has no access through GitHub; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. `not_on_web`: only the desktop app can connect a GitHub organization now. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
 | 503 | `github_unavailable`: GitHub could not be asked. `list_not_read`: the change was made and only the answer could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. |
 
@@ -5624,7 +5628,8 @@ On the desktop `members` is always empty and `manageMembers` always false: use G
 | --- | --- |
 | 200 | `role`, `permissions` (`read`, `review`, `manageFindings`, `manageSettings`, `manageMembers`), `roles` and `members`. The desktop adds `explanation` (why you may only view, or null) and `local`: true. |
 | 401 | Hosted web app only: nobody is signed in, or you are no longer a member of the company. |
-| 503 | Hosted web app only: `organization_management_unavailable`: the sign-in provider cannot be asked now. |
+| 409 | Hosted web app only: with organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. |
+| 503 | Hosted web app only: `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. |
 
 ## Hosted web app
 
@@ -5653,7 +5658,8 @@ Tells who is signed in with the session cookie, and what they may do.
 | --- | --- |
 | 200 | `user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role` and `permissions`; also `explanation` for a viewer. |
 | 401 | Nobody is signed in. |
-| 503 | `organization_management_unavailable`: the sign-in provider cannot be asked now. |
+| 409 | With organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. |
+| 503 | `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. |
 
 ### `POST /auth/session`
 
@@ -5671,7 +5677,7 @@ Needs the header `Authorization`: `Bearer` and an access token of the sign-in pr
 | --- | --- |
 | 200 | `user`, `role` and `permissions`, and the session cookie `threatlint_session`. |
 | 401 | The access token is missing or not valid, or the identity cannot be verified. |
-| 403 | The sign-in type is not allowed, the token is a machine token or lacks the `openid` scope, or you do not belong to the organization. |
+| 403 | The sign-in type is not allowed, the token is a machine token or lacks the `openid` scope, or you do not belong to the organization. `organization_sign_in_off`: this web app has its organizations in Supabase; sign in without one, then open it. |
 | 429 | Too many sign-ins: after 100 sign-in attempts from one address in 15 minutes, or while 4 sign-ins are already running. |
 | 503 | `organization_management_unavailable`: the sign-in provider cannot be asked now. `database_unavailable`: the session could not be recorded. |
 
@@ -5705,7 +5711,7 @@ Contacts the sign-in provider.
 | --- | --- |
 | 200 | `organizations` (each with `slug`, `name`, `organizationId`), `managementAvailable` and `canCreate`. |
 | 401 | Nobody is signed in. |
-| 409 | `profile_changed`: another person is signed in than `X-Threatlint-Profile` names. |
+| 409 | `profile_changed`: another person is signed in than `X-Threatlint-Profile` names. `organizations_moved`: this web app has its organizations in Supabase; use the endpoints under /api/shared-library. |
 | 503 | Organizations are not set up on this deployment, or `organization_management_unavailable`: the sign-in provider cannot be asked now. |
 
 ### `POST /auth/organizations`
@@ -5735,7 +5741,7 @@ Creates an organization at the sign-in provider. No other body field is accepted
 | 400 | The name or key is not valid, or the body has another field. |
 | 401 | Nobody is signed in. |
 | 403 | The key belongs to an organization that you have left since. |
-| 409 | `profile_changed`; or you already belong to an organization, an earlier creation is unfinished, or the key was used with another name. |
+| 409 | `profile_changed`; or you already belong to an organization, an earlier creation is unfinished, or the key was used with another name. `organizations_moved`: this web app has its organizations in Supabase; use the endpoints under /api/shared-library. |
 | 429 | More than 100 such requests in 15 minutes. |
 | 503 | `organization_management_unavailable` or `organization_operation_unavailable`: creation is not set up or not finished yet, or `database_unavailable`. Try again with the same key. |
 
@@ -5762,7 +5768,7 @@ Needs the header `Authorization`: `Bearer` and an access token of the sign-in pr
 | 400 | The body is missing or has another field. |
 | 401 | Nobody is signed in, or the identity cannot be verified. |
 | 403 | The sign-in type is not allowed, or `invitation_sign_in_again`: the session is not the personal one of this account. |
-| 409 | `profile_changed`: another person is signed in than `X-Threatlint-Profile` names. |
+| 409 | `profile_changed`: another person is signed in than `X-Threatlint-Profile` names. `organizations_moved`: this web app has its organizations in Supabase; use the endpoints under /api/shared-library. |
 | 410 | The invitation is no longer valid, or the token is missing or malformed. |
 | 429 | More than 100 such requests in 15 minutes, or too many sign-ins: after 100 sign-in attempts from one address in 15 minutes, or while 4 sign-ins are already running. |
 | 503 | `organization_management_unavailable`, `invitation_store_unavailable` or `database_unavailable`: try again later. |

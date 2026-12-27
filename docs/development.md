@@ -227,7 +227,8 @@ Ratcheted rules, each with an allowlist in the test:
   there is one: `servicenow.cjs` and the six family modules that load on
   first use and read its constants back (the allowlisted exception to the
   split rule below).
-- Only entry files and `lib/management-gateway.cjs` require route modules.
+- Only entry files, `lib/management-gateway.cjs` and
+  `lib/gateway/organization-routes.cjs` require route modules.
   `ALLOWED_ROUTE_EDGES` lists the two lazy requires in
   `lib/mcp-workflows.cjs` that reuse the design-input and scan-import parsers.
 
