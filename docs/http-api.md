@@ -5446,7 +5446,7 @@ Reads from the team library. When nothing is connected and you may connect, GitH
 
 | Status | Answer |
 | --- | --- |
-| 200 | `organization`, `available`, `link` (null when nothing is connected), `mayChange` and `app`. |
+| 200 | `organization`, `available`, `link` (null when nothing is connected), `mayChange` and `app`; on the hosted web app also `places`, how many people the server has room for at a time. |
 | 400 | `invalid_organization`: this is not the id of an organization. |
 | 403 | `not_member`: you have no access to this organization. |
 | 409 | `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
@@ -5460,6 +5460,8 @@ Connects the open organization to a GitHub organization.
 **Permission:** `manageMembers`.
 
 You must be an owner of the GitHub organization, and the Threatlint app must be installed there. Every member of it then gets into the open organization without an invitation, with the role you choose.
+
+On the hosted web app it also needs the header `Authorization`: `Bearer` and an access token of the sign-in provider with the `openid` scope, from a sign-in with the same GitHub account in the last four minutes. The desktop app needs none.
 
 Asks GitHub and writes to the team library.
 
@@ -5481,10 +5483,10 @@ Asks GitHub and writes to the team library.
 | --- | --- |
 | 200 | The connection as GET /api/shared-library/github-access answers it after the change. |
 | 400 | `invalid_github_organization`, `invalid_role` or `invalid_organization`. |
-| 403 | `not_an_owner`: GitHub does not confirm that you are an owner, or the app is not installed there, is suspended or may not read the members. `forbidden`: the team library says that you are not an administrator. `not_lasting`: you are an administrator only through GitHub and cannot change this. `not_member`: you have no access to this organization. |
-| 409 | `already_connected`: this organization is connected already; `connected_elsewhere`: the GitHub organization is connected to another one; `limit`: a limit of the library is reached; `suspended`: the open organization is suspended; `github_access_off`: the library has no access through GitHub; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. `not_on_web`: only the desktop app can connect a GitHub organization now. |
+| 403 | `not_an_owner`: GitHub does not confirm that you are an owner, or the app is not installed there, is suspended or may not read the members. `forbidden`: the team library says that you are not an administrator. `not_lasting`: you are an administrator only through GitHub and cannot change this. `not_member`: you have no access to this organization. `sign_in_again`: hosted web app only: the access token is missing, not valid, too old, or of another account. Your session goes on. |
+| 409 | `already_connected`: this organization is connected already; `connected_elsewhere`: the GitHub organization is connected to another one; `limit`: a limit of the library is reached; `suspended`: the open organization is suspended; `github_access_off`: the library has no access through GitHub; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
-| 503 | `github_unavailable`: GitHub could not be asked. `list_not_read`: the change was made and only the answer could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. |
+| 503 | `github_unavailable`: GitHub could not be asked, or on the hosted web app the sign-in service. `list_not_read`: the change was made and only the answer could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `not_configured`: hosted web app only: the library is not set up to connect GitHub organizations on the web. `sign_in_unavailable`: hosted web app only: the access token could not be checked, as the sign-in service did not answer. |
 
 ### `POST /api/shared-library/github-access/role`
 

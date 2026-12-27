@@ -24,9 +24,10 @@ const { startWebGateway } = require('./helpers/web-organizations.cjs');
 const MINUTE = 60_000;
 const SHARED = '/api/shared-library';
 const STEP = `${SHARED}/organizations`;
-const [ACCESS, SYNC, OPEN, LEAVE, MEMBERS, TICKET] = [
+const [ACCESS, SYNC, OPEN, LEAVE, MEMBERS, TICKET, LINK] = [
   ...['threatlint_access', 'threatlint_sync_me', 'threatlint_open_organization'],
   ...['threatlint_leave_organization', 'threatlint_members', 'threatlint_github_ticket'],
+  'threatlint_github_link',
 ].map(callName);
 const DOWN = () => ({ status: 503, body: { message: 'down' } });
 const PAUSED = () => ({ status: 200, body: { access: 'paused' } });
@@ -566,6 +567,164 @@ describe('Feature: what a member may do is the project’s to say', () => {
   });
 });
 
+describe('Feature: an owner connects a GitHub organization', () => {
+  const GITHUB = `${SHARED}/github-access`;
+  const AGAIN = 'Sign in with GitHub again to connect.';
+  const ANOTHER =
+    'You signed in with another GitHub account. Switch to the one you use here on github.com, then choose Connect again.';
+  const ago = seconds => ({ iat: Math.floor(Date.now() / 1000) - seconds });
+
+  /** Alice, in Acme, owns acme-corp on GitHub, where the app is installed, and Carol is a member of it. */
+  async function owner(t) {
+    const context = await acmeAndBeta(t);
+    const { access, acme, enter } = context;
+    const corp = access.github.organization({ login: 'acme-corp' });
+    access.github.member(corp, ALICE_GITHUB, { role: 'admin' });
+    access.github.member(corp, CAROL_GITHUB);
+    const form = { organization: acme.id, githubOrganization: 'acme-corp', role: 'viewer' };
+    const connect = (browser, token, { json = {}, headers } = {}) =>
+      browser.post(
+        `${GITHUB}/connect`,
+        { ...form, ...json },
+        { headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers } },
+      );
+    return { ...context, alice: await enter(ALICE_GITHUB, acme), connect };
+  }
+
+  it('Scenario: Given a fresh sign-in of the same account, when an owner connects, then the organization is connected, every answer has the places, only the GitHub access service gets the token, and a member of it finds the organization', async t => {
+    const { THREATLINT_MAX_PROFILES: before } = process.env;
+    process.env.THREATLINT_MAX_PROFILES = '5';
+    t.after(() => {
+      if (before === undefined) delete process.env.THREATLINT_MAX_PROFILES;
+      else process.env.THREATLINT_MAX_PROFILES = before;
+    });
+    const { access, acme, alice, connect, logs, signIn, stub, tokenOf } = await owner(t);
+    const token = tokenOf(ALICE_GITHUB, { claims: ago(200) });
+    const connected = await connect(alice, token);
+    assert.equal(connected.status, 200, JSON.stringify(connected.body));
+    assert.equal(connected.body.link.githubOrganization.login, 'acme-corp');
+    assert.equal(connected.cookie, undefined);
+    const sent = access.served.filter(body => JSON.stringify(body).includes(token));
+    assert.deepEqual(
+      sent.map(({ action, personToken }) => [action, personToken]),
+      [['connect', token]],
+    );
+    const elsewhere = JSON.stringify([connected.body, logs, stub.calls]);
+    assert.equal(elsewhere.includes(token), false, 'the token went elsewhere');
+
+    const carol = await signIn(CAROL_GITHUB);
+    const { list } = (await carol.post(`${STEP}/refresh`)).body.organization;
+    assert.deepEqual(
+      list.map(({ name, role, lasting }) => [name, role, lasting]),
+      [['Acme', 'viewer', false]],
+    );
+
+    const organization = acme.id;
+    const answers = [
+      connected,
+      await alice.get(`${GITHUB}?organization=${organization}`),
+      await alice.post(`${GITHUB}/role`, { organization, role: 'analyst' }),
+      await alice.post(`${GITHUB}/disconnect`, { organization }),
+    ];
+    assert.deepEqual(
+      answers.map(({ status, body }) => [status, body.places]),
+      Array(4).fill([200, 5]),
+    );
+  });
+
+  it('Scenario: Given a token that does not prove a fresh sign-in of the same account, when an owner connects, then 403 says to sign in again before any ticket is asked for, and the session goes on', async t => {
+    const { acme, alice, callsOf, connect, logs, tokenOf } = await owner(t);
+    const of = (claims, person = ALICE_GITHUB) => tokenOf(person, { claims });
+    const fresh = of({});
+    const [head, body] = fresh.split('.');
+    const before = [callsOf(TICKET).length, logs.length];
+    for (const [what, token, { error = AGAIN, ...options } = {}] of [
+      ['none', null],
+      ['one in the body', null, { json: { personToken: fresh } }],
+      ['another scheme', null, { headers: { Authorization: `DPoP ${fresh}` } }],
+      ['no token', crypto.randomBytes(20).toString('hex')],
+      ['a wrong signature', [head, body, of({ jti: 'other' }).split('.')[2]].join('.')],
+      ['a wrong issuer', of({ iss: 'https://other.auth0.test/' })],
+      ['a wrong audience', of({ aud: 'https://other.example/api' })],
+      ['no openid', of({ scope: 'profile email' })],
+      ['no scope', of({ scope: undefined })],
+      ['a scope of another form', of({ scope: 5 })],
+      ['too old', of(ago(245))],
+      ['of the future', of(ago(-120))],
+      ['an iat of another form', of({ iat: ago(0).iat + 0.5 })],
+      ['expired', of({ exp: ago(1).iat })],
+      ['longer than the service takes', of({ more: 'x'.repeat(8 * 1024) })],
+      ['another client', of({ azp: 'other-client' })],
+      ['a machine', of({ gty: 'client-credentials' })],
+      ['another account', of({}, BOB_GITHUB), { error: ANOTHER }],
+    ]) {
+      const answer = await connect(alice, token, options);
+      const refused = { error, code: 'sign_in_again' };
+      assert.deepEqual([answer.status, answer.body], [403, refused], what);
+      assert.equal(answer.headers.get('x-threatlint-auth'), null, what);
+    }
+    assert.deepEqual([callsOf(TICKET).length, logs.length], before);
+    assert.equal(await openIn(alice), acme.id);
+  });
+
+  it('Scenario: Given a sign-in service that does not answer, when an owner connects with a fresh sign-in, then 503 says to try later and the log says why, and it works once the service answers', async t => {
+    const { alice, callsOf, connect, logs, signInService, tokenOf } = await owner(t);
+    // Past the ten minutes for which the SDK keeps what it knows of the service.
+    const start = Date.now();
+    t.mock.method(Date, 'now', () => start + 11 * 60_000);
+    const token = tokenOf(ALICE_GITHUB, { claims: { ...ago(0), exp: ago(-600).iat } });
+    const [tickets, lines] = [callsOf(TICKET).length, logs.length];
+    const failures = [
+      () => {
+        throw new TypeError('fetch failed');
+      },
+      () => new Response(null, { status: 503 }),
+      address => (address.includes('jwks') ? new Response(null, { status: 429 }) : null),
+    ];
+    for (const fail of failures) {
+      signInService.fail = fail;
+      const { status, body } = await connect(alice, token);
+      assert.deepEqual([status, body.code], [503, 'sign_in_unavailable'], String(fail));
+      assert.equal(body.error, 'Your sign-in could not be checked just now. Try again shortly.');
+    }
+    assert.equal(callsOf(TICKET).length, tickets);
+    const line =
+      'Organizations: a sign-in could not be checked, as the sign-in service did not answer.';
+    assert.deepEqual(logs.slice(lines), Array(failures.length).fill(line));
+    signInService.fail = null;
+    assert.equal((await connect(alice, token)).status, 200);
+  });
+
+  it('Scenario: Given a fresh sign-in, when the request comes without a session or from the page of another profile, then it is refused before the token is looked at', async t => {
+    const { alice, at, connect, tokenOf } = await owner(t);
+    const bad = tokenOf(BOB_GITHUB);
+    assert.equal((await connect(at(null), bad)).status, 401);
+    const headers = { 'X-Threatlint-Profile': crypto.randomUUID() };
+    const { status, body } = await connect(alice, bad, { headers });
+    assert.deepEqual([status, body.code], [409, 'profile_changed']);
+  });
+
+  it('Scenario: Given somebody who signed in without GitHub, when they connect with a fresh sign-in, then they are told to use GitHub', async t => {
+    const { connect, signIn, tokenOf } = await owner(t);
+    const { status, body } = await connect(await signIn(SSO), tokenOf(SSO));
+    assert.deepEqual([status, body.code], [409, 'github_needed']);
+  });
+
+  it('Scenario: Given four connects that wait for GitHub, when somebody signs in, then they get in', async t => {
+    const { acme, alice, callsOf, connect, enter, signIn, stub, tokenOf } = await owner(t);
+    const browsers = [alice];
+    while (browsers.length < 4) browsers.push(await enter(ALICE_GITHUB, acme));
+    const before = callsOf(LINK).length;
+    const held = stub.hold(LINK);
+    const waiting = browsers.map(browser => connect(browser, tokenOf(ALICE_GITHUB)));
+    await until(() => callsOf(LINK).length === before + 4, 'the four connects');
+    assert.equal((await signIn(CAROL_GITHUB)).answer.status, 200);
+    held.release();
+    const statuses = (await Promise.all(waiting)).map(({ status }) => status);
+    assert.deepEqual(statuses.sort(), [200, 409, 409, 409]);
+  });
+});
+
 describe('Feature: the edges of the organization routes', () => {
   it('Scenario: Given requests that are not the page’s own, when they come, then none reaches the modules or a worker', async t => {
     const { acme, beta, enter, workers, callsOf } = await acmeAndBeta(t);
@@ -587,10 +746,6 @@ describe('Feature: the edges of the organization routes', () => {
     for (const route of ['sync', 'sign-in', 'consent', 'nothing', 'organizations'])
       assert.equal((await alice.post(`${SHARED}/${route}`)).status, 404, route);
     assert.equal((await alice.post('/API/Shared-Library/consent')).status, 404);
-    const connecting = await alice.post(`${SHARED}/github-access/connect`, {
-      ...{ organization: acme.id, githubOrganization: 'acme-corp', role: 'viewer' },
-    });
-    assert.deepEqual([connecting.status, connecting.body.code], [409, 'not_on_web']);
     assert.deepEqual(
       [workers.acquired, callsOf(OPEN).length, callsOf(TICKET).length],
       [[], opens, tickets],

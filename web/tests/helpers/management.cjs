@@ -119,9 +119,9 @@ function organizationPage({
     ready: new Promise(resolve => {
       ready = resolve;
     }),
-    fetch: async (url, { method, body } = {}) => {
+    fetch: async (url, { method, body, headers } = {}) => {
       const sent = body ? JSON.parse(body) : undefined;
-      requests.push({ url, method: method || 'GET', body: sent });
+      requests.push({ url, method: method || 'GET', body: sent, headers });
       const answer = await api(url, sent, method || 'GET');
       return response(answer.body, { status: answer.status });
     },

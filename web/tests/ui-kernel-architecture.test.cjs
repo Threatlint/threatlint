@@ -629,6 +629,11 @@ const URL_SINKS = [
   ['app.js', "link.href = '#'", 'a fixed in-page fragment'],
   ['auth0-client.js', "script.src = '/vendor/auth0-spa-js.js'", 'a fixed same-origin script'],
   [
+    'auth0-client.js',
+    "window.open('', 'threatlint-sign-in', 'width=400,height=600')",
+    'an empty window, which the Auth0 SDK sends to the sign-in page',
+  ],
+  [
     'codex-login.js',
     "$('codex-verification-url').href = url",
     "the kernel's checkedHttpsUrl, after the server's auth.openai.com allowlist",

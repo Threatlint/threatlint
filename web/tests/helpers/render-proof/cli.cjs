@@ -420,7 +420,7 @@ function cssTexts(revision) {
     .map(([, body]) => body.toString('utf8'));
 }
 
-const RERENDERS = 4;
+const RERENDERS = 8;
 
 /**
  * progress: withBrowser's, whose doing names the render or comparison under way, so a run the
@@ -483,13 +483,7 @@ function createRenderer(browser, budget, progress = {}) {
         difference.detail.pixels = await differingPixels(browser, a.png, b.png);
         shots.set(difference.key, { base: a, head: b });
         if (!compare.loneScreenshot(result, difference)) continue;
-        const seen = { base: new Set([a.screenshot]), head: new Set([b.screenshot]) };
-        for (let attempt = 0; attempt < RERENDERS; attempt++) {
-          if ([...seen.base].some(hash => seen.head.has(hash))) break;
-          seen.base.add((await a.again()).screenshot);
-          seen.head.add((await b.again()).screenshot);
-        }
-        hashes.set(difference.key, seen);
+        hashes.set(difference.key, await compare.renderUntilMet(a, b, RERENDERS));
       }
       const judged = compare.setAsideRasterNoise(result, hashes);
       judged.pairs = judged.differences
