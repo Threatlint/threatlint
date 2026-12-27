@@ -231,6 +231,7 @@ const SERVICE_NAMES = {
 const FUNCTION_NAMES = {
   'threatlint-credentials': 'credential service',
   'threatlint-github': 'GitHub access service',
+  'threatlint-github-web': 'GitHub access service',
 };
 
 /** The SupabaseError of an answer that is not a success; called is what the message calls the service. */
@@ -246,13 +247,25 @@ function failureOf(service, called, response, bytes, secrets) {
         ? storageFailure(status, body)
         : // The project's Edge Function answers its refusals in the database's form.
           restFailure(status, body);
-  const detail = redacted(bytes.toString('utf8'), secrets);
-  const said = failure.text ? redacted(failure.text, secrets).trim() : '';
-  const message =
-    said ||
-    `The shared library ${called} answered ${status}${failure.code ? ` (${failure.code})` : ''}`;
-  return new SupabaseError(failure.kind, failure.code, message, { status, detail });
+  return errorOf(failure, called, status, bytes.toString('utf8'), secrets);
 }
+
+function errorOf({ kind, code, text }, called, status, detail = '', secrets = []) {
+  const said = text ? redacted(text, secrets).trim() : '';
+  const message =
+    said || `The shared library ${called} answered ${status}${code ? ` (${code})` : ''}`;
+  return new SupabaseError(kind, code, message, {
+    status,
+    detail: detail && redacted(detail, secrets),
+  });
+}
+
+/**
+ * What rpc() throws when PostgREST answers status with { code, message }, for a caller that asks
+ * PostgreSQL itself and has its SQLSTATE and message (../web-organizations/project-link.cjs).
+ */
+const databaseError = (status, { code, message }) =>
+  errorOf(restFailure(status, { code, message }), SERVICE_NAMES.rest, status);
 
 /**
  * The client of one Supabase project: url is its origin and key its publishable key (config.cjs).
@@ -524,6 +537,7 @@ function createSupabaseClient({
 
 module.exports = {
   createSupabaseClient,
+  databaseError,
   SupabaseError,
   BUCKET,
   MAX_ANSWER_BYTES,

@@ -473,7 +473,8 @@ test('native desktop never initializes Auth0 or fetches configuration', async ()
 test('company slug routing accepts only bounded slug syntax', () => {
   const { auth } = setup();
   assert.equal(auth.normalizeCompanySlug('  ACME-TEAM  '), 'acme-team');
-  for (const value of ['ab', '../acme', 'acme/other', '-acme', 'acme-', 'a'.repeat(64), '<script>'])
+  assert.equal(auth.normalizeCompanySlug('HP'), 'hp');
+  for (const value of ['a', '../acme', 'acme/other', '-acme', 'acme-', 'a'.repeat(64), '<script>'])
     assert.throws(() => auth.normalizeCompanySlug(value), /company slug/);
 });
 

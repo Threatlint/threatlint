@@ -78,8 +78,8 @@
   function loginPath() {
     const slug = profile.user?.company?.slug;
     const company =
-      (typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(slug) ? slug : '') ||
-      /^\/c\/([a-z0-9][a-z0-9-]{1,61}[a-z0-9])(?:\/|$)/.exec(location.pathname || '/')?.[1];
+      (typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(slug) ? slug : '') ||
+      /^\/c\/([a-z0-9][a-z0-9-]{0,61}[a-z0-9])(?:\/|$)/.exec(location.pathname || '/')?.[1];
     return company ? `/c/${company}/login` : '/login';
   }
   profile.loginPath = loginPath;
@@ -115,7 +115,7 @@
       profile.user = current.user;
       const slug = current.user.company?.slug;
       const canonical =
-        typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(slug)
+        typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(slug)
           ? `/c/${slug}/`
           : '/';
       location.replace(`${canonical}${location.hash || ''}`);

@@ -152,6 +152,7 @@ const { writeFileAtomic } = require('../atomic-file.cjs');
 const { HttpError } = require('../http.cjs');
 const { line } = require('../data/library-model.cjs');
 const { SupabaseError } = require('./client.cjs');
+const { createSignInQueue } = require('./sign-in-queue.cjs');
 const secrets = require('../secret-box.cjs');
 const { FILE, forgetStoredSession } = require('./session-file.cjs');
 const {
@@ -440,8 +441,6 @@ function createSharedSession({
   let githubOffered = false;
   /** How many organizations the last 0004 sync listed, or null. */
   let organizations = null;
-  /** The queue of the current sign-in (exclusive): { epoch, tail }, tail settling with its last work. */
-  let queue = { epoch: 0, tail: Promise.resolve() };
   /** The sync by which this membership check asked again which library the project runs, or null. */
   let schemaAsked = null;
   /** Told of each sync's outcome (onSynced), and of a sign-in stored or cleared (onPerson). */
@@ -1422,20 +1421,7 @@ function createSharedSession({
    * turn.sync({ githubAccess }) is a sync inside this turn; work must not await any other sync, nor
    * exclusive().
    */
-  function exclusive(who, work) {
-    if (!isCurrent(who)) return Promise.reject(signedOutError());
-    if (queue.epoch !== who.epoch) queue = { epoch: who.epoch, tail: Promise.resolve() };
-    const running = queue.tail.then(() => {
-      requireCurrent(who);
-      return work({ sync: options => syncNow(who, options) });
-    });
-    // The tail never rejects: a failed piece of work must not stop the ones after it.
-    queue.tail = running.then(
-      () => undefined,
-      () => undefined,
-    );
-    return running;
-  }
+  const exclusive = createSignInQueue({ isCurrent, signedOut: signedOutError, syncNow });
 
   /** The person's organization record as saved, a frozen copy, or null (none, or not current). */
   function organizationRecord(who) {

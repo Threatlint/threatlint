@@ -8,9 +8,9 @@
   const PENDING_COMPANY = 'threatlint.auth.pending-company.v1';
   function normalizeCompanySlug(value) {
     const slug = typeof value === 'string' ? value.trim().toLowerCase() : '';
-    if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(slug))
+    if (!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(slug))
       throw new Error(
-        'Use a company slug with 3–63 letters, numbers, and hyphens. Start and end with a letter or number.',
+        'Use a company slug with 2–63 letters, numbers, and hyphens. Start and end with a letter or number.',
       );
     return slug;
   }
