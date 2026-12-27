@@ -11,7 +11,7 @@ const { createWebApp } = require('../web-server.cjs');
 const { PERMISSIONS, ROLES } = require('../lib/rbac.cjs');
 const { createAuth0Fixture } = require('./helpers/auth0.cjs');
 const { createManagementFixture } = require('./helpers/auth0-management.cjs');
-const { closedPort: freePort } = require('./helpers/ports.cjs');
+const { boundPort } = require('./helpers/ports.cjs');
 
 const COMPANIES = [{ slug: 'acme', name: 'Acme', auth0OrganizationId: 'org_Acme123' }];
 const HIDDEN_ERROR =
@@ -62,10 +62,12 @@ async function gateway(t, { managed = false } = {}) {
     },
     close: async () => {},
   };
-  const port = await freePort();
+  const bound = await boundPort();
+  t.after(() => bound.close());
+  const { port } = bound;
   const origin = `http://127.0.0.1:${port}`;
   let web;
-  async function start() {
+  async function start(serve) {
     web = createWebApp({
       directory,
       origin,
@@ -84,9 +86,9 @@ async function gateway(t, { managed = false } = {}) {
         return management.fetch(input, init);
       },
     });
-    await new Promise(resolve => web.server.listen(port, '127.0.0.1', resolve));
+    await serve(web.server);
   }
-  await start();
+  await start(bound.serveOn);
   t.after(async () => {
     for (const stall of stalls.values()) stall.resolve();
     await web.close();
@@ -177,7 +179,8 @@ async function gateway(t, { managed = false } = {}) {
     socket,
     restart: async () => {
       await web.close();
-      await start();
+      // The first gateway closed the bound port, so the next one listens on it by number.
+      await start(server => new Promise(resolve => server.listen(port, '127.0.0.1', resolve)));
     },
   };
 }
