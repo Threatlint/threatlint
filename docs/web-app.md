@@ -116,11 +116,14 @@ See Auth0's [user organization lookup](https://auth0.com/docs/api/management/v2/
 
 ### Create Supabase users on sign-in
 
-The gateway can give everyone who signs in with GitHub a user in the team library's Supabase project ([deploy/supabase/README.md](../deploy/supabase/README.md)), so the library owner no longer creates each account by hand. It creates the user the way that guide's **Add a member** step does: confirmed, with no password. It never makes them a library member: the owner still adds their `threatlint_members` row, so a new user sees no shared report until then.
+This is off unless you turn it on. The gateway can give everyone who signs in with GitHub a user in the team library's Supabase project ([deploy/supabase/README.md](../deploy/supabase/README.md)), so the library owner no longer creates each account by hand. It creates the user the way that guide's **Add a member** step does: confirmed, with no password. It never makes them a library member: the owner still adds their `threatlint_members` row, so a new user sees no shared report until then.
+
+**Leave it off when the desktop app signs in to the same project with GitHub.** A user made from an email address can also sign in by email, and Supabase links the person's later GitHub sign-in to that user. Organizations accept only accounts that sign in with GitHub alone, so that person is refused in the desktop app. To find and repair such accounts, see [Sign-in with GitHub only](../deploy/supabase/README.md#sign-in-with-github-only). Turn it on only for a library whose members sign in with an emailed code.
 
 1. In the Supabase project, open **Project Settings → API Keys** and create a secret key (`sb_secret_…`) for the gateway. A legacy `service_role` key also works.
 2. Set `THREATLINT_SUPABASE_URL` to the project URL and `THREATLINT_SUPABASE_SECRET_KEY` to that key in the gateway's restricted service configuration. The key bypasses row-level security: never put it in `org.json`, an installer, the browser or a worker. Profile workers do not receive it.
-3. Restart the gateway. A key that is not a secret or `service_role` key, a missing URL, or a URL that is not a Supabase project host (see `THREATLINT_SUPABASE_ALLOWED_HOSTS`) stops startup with a message that names the setting.
+3. Set `THREATLINT_SUPABASE_CREATE_USERS=1`. The project and key alone create no users: [invitations](#invitations-and-organizations-in-supabase) use them too. Before this setting existed, they did.
+4. Restart the gateway. A key that is not a secret or `service_role` key, a missing URL, or a URL that is not a Supabase project host (see `THREATLINT_SUPABASE_ALLOWED_HOSTS`), or another value than `1` or `0` for the setting, stops startup with a message that names the setting.
 
 Only a GitHub sign-in creates a user, and only when GitHub marked the email verified. Enterprise SSO sign-ins do not. An email that already has a user is left as it is. If Supabase cannot be reached or refuses, sign-in still completes, the gateway logs the reason without the email address, and the person's next GitHub sign-in tries again.
 
@@ -129,7 +132,7 @@ Only a GitHub sign-in creates a user, and only when GitHub marked the email veri
 In production the gateway keeps its organizations and member invitations in the same Supabase project, so every gateway replica and restart sees the same invitations. They are in the tables of [`0002_threatlint_gateway_directory.sql`](../deploy/supabase/migrations/0002_threatlint_gateway_directory.sql): organizations, invitations, each link sent, the accounts waiting for approval, and the history of each invitation.
 
 1. Apply both migrations to the project ([deploy/supabase/README.md](../deploy/supabase/README.md), step 1).
-2. Set `THREATLINT_SUPABASE_URL` and `THREATLINT_SUPABASE_SECRET_KEY` as in [Create Supabase users on sign-in](#create-supabase-users-on-sign-in).
+2. Set `THREATLINT_SUPABASE_URL` and `THREATLINT_SUPABASE_SECRET_KEY` as in steps 1 and 2 of [Create Supabase users on sign-in](#create-supabase-users-on-sign-in). Leave out its step 3: invitations need no Supabase users.
 3. Set `THREATLINT_SUPABASE_ENCRYPTION_KEY` to 32 random bytes in base64 (`openssl rand -base64 32`) in the same restricted service configuration. Never put it in the SPA, browser, profile workers, image or repository; profile workers do not receive it. Back it up with the gateway's other secrets: without it, the encrypted columns cannot be read again.
 4. Restart the gateway. A key that is not 32 bytes in base64 stops startup with a message that names the setting.
 
@@ -301,6 +304,20 @@ Changes to the gateway's records (sign-ins, members and roles, integration setti
 `GET /healthz` adds `database` (`ok`, or `unavailable` when the database does not answer or the gateway has lost its database lock or been superseded by another gateway) and `documents` (`ok`, or `retrying` while a gateway record waits to be saved again) and answers 503 with `"status": "degraded"` when either is not `ok`. Without a database it answers `{"status":"ok"}` as before.
 
 Back up the database (`pg_dump --format=custom`) together with the state directory: integration settings in the database are encrypted with key files that stay in the state directory. The [PostgreSQL runbook](https://github.com/Threatlint/threatlint/blob/main/deploy/postgres/README.md) has the provisioning, backup, restore and password-rotation steps.
+
+## Count the organizations
+
+`web/organizations-count.cjs` prints how many organizations the gateway has and how much each is used: members with a saved role and how they sign in, administrators, people removed, shared reports with the date of the latest, and whether connections or settings are saved. It reads the gateway's own records, from PostgreSQL when `THREATLINT_DATABASE_URL` is set and from the state directory otherwise. It takes no lock, applies no migration and writes nothing, so it can run while the gateway serves.
+
+Run it on the server with the gateway's environment, as the service user and with the file system read-only:
+
+```sh
+sudo systemd-run --quiet --pipe --wait --uid=threatlint-web --gid=threatlint-web \
+  --property=EnvironmentFile=/etc/threatlint-web/web.env --property=ProtectSystem=strict \
+  /usr/bin/env node /opt/threatlint/current/web/organizations-count.cjs
+```
+
+The output holds numbers and dates only: no person, email address or organization name. Add `--names` to show each organization's web address (`/c/<slug>/`). A line that starts with `CHECK:` names something to look at, such as an organization without an administrator who signs in with GitHub. People who are members in Auth0 only and never opened the organization are not counted, and neither are open invitations.
 
 ## Shared findings and reports
 

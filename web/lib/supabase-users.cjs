@@ -6,15 +6,22 @@
  * It is never made a library member: the library owner still adds its threatlint_members row, so a
  * new user sees no shared report until the owner approves them.
  *
- * Off unless THREATLINT_SUPABASE_SECRET_KEY is set. That key bypasses row-level security, so only the
- * gateway holds it: profile workers get an allow-listed environment (profile-workers.cjs), and the
- * page, org.json and the desktop Workbench never see it. THREATLINT_SUPABASE_URL names the project and
- * is checked as the shared library checks it (shared-library/config.cjs).
+ * Off unless THREATLINT_SUPABASE_CREATE_USERS is 1. The user is created from an email address, so it has
+ * an email sign-in, and Supabase links a later GitHub sign-in to it. Organizations refuse an account that
+ * can sign in another way than GitHub (deploy/supabase/README.md, "Sign-in with GitHub only"), so in a
+ * project that a desktop app with GitHub sign-in uses, these users would be locked out of it.
+ *
+ * It also needs THREATLINT_SUPABASE_SECRET_KEY, which invitations use too (organization-records). That
+ * key bypasses row-level security, so only the gateway holds it: profile workers get an allow-listed
+ * environment (profile-workers.cjs), and the page, org.json and the desktop Workbench never see it.
+ * THREATLINT_SUPABASE_URL names the project and is checked as the shared library checks it
+ * (shared-library/config.cjs).
  */
 const { projectUrl, jwtRole } = require('./shared-library/config.cjs');
 
 const SECRET_KEY_ENV = 'THREATLINT_SUPABASE_SECRET_KEY';
 const URL_ENV = 'THREATLINT_SUPABASE_URL';
+const CREATE_USERS_ENV = 'THREATLINT_SUPABASE_CREATE_USERS';
 const SECRET_KEY = /^sb_secret_[A-Za-z0-9_-]{1,200}$/;
 const EMAIL = /^[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+\.[^\s@\x00-\x1f\x7f]+$/;
 
@@ -42,6 +49,20 @@ function supabaseUsersConfig(env = process.env) {
   const project = projectUrl(value, env);
   if (project.error) throw new Error(project.error);
   return { url: project.url, key };
+}
+
+/**
+ * The project in which each GitHub sign-in gets a user, or null unless THREATLINT_SUPABASE_CREATE_USERS
+ * is 1. Throws for another value, and when it is 1 without a secret key.
+ */
+function createUsersConfig(env = process.env) {
+  const value = String(env[CREATE_USERS_ENV] || '').trim();
+  if (!['', '0', '1'].includes(value))
+    throw new Error(`${CREATE_USERS_ENV} must be 1 (on) or 0 (off)`);
+  if (value !== '1') return null;
+  const project = supabaseUsersConfig(env);
+  if (!project) throw new Error(`Set ${SECRET_KEY_ENV} as well as ${CREATE_USERS_ENV}`);
+  return project;
 }
 
 /** 'github' when a verified Auth0 subject signed in through GitHub, else null. */
@@ -98,6 +119,7 @@ function createSupabaseUsers({ url, key, fetchImpl = globalThis.fetch, timeoutMs
 
 module.exports = {
   supabaseUsersConfig,
+  createUsersConfig,
   createSupabaseUsers,
   signInProvider,
   isSecretKey,
