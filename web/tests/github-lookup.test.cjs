@@ -78,6 +78,41 @@ describe('Feature: the one request', () => {
   });
 });
 
+describe('Feature: the username of an account number', () => {
+  it('Scenario: Given an account number, when it is looked up, then GitHub is asked once by number, and only an answer about that number counts', async () => {
+    const { fetchImpl, calls } = recorder(() => json({ ...OCTOCAT, login: 'Octocat' }));
+    assert.deepEqual(await createGitHubLookup({ fetchImpl }).findById('583231'), FOUND);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.github.com/user/583231');
+    assert.equal(new Headers(calls[0].options.headers).has('authorization'), false);
+    for (const [answer, result] of [
+      [{ ...OCTOCAT, id: 583232 }, 'unreachable'],
+      [{ ...OCTOCAT, login: '../octocat' }, 'unreachable'],
+      [{ ...OCTOCAT, type: 'Organization' }, 'not_a_person'],
+    ]) {
+      const lookup = createGitHubLookup({ fetchImpl: async () => json(answer) });
+      assert.equal((await lookup.findById('583231')).result, result);
+    }
+  });
+
+  it('Scenario: Given something that is no account number, when it is looked up, then it is refused and nothing is asked', async () => {
+    const lookup = createGitHubLookup({ fetchImpl: () => assert.fail('GitHub was asked') });
+    for (const value of [
+      583231,
+      '',
+      '0',
+      '01',
+      '-1',
+      '1.5',
+      '583231/repos',
+      ' 1',
+      '9'.repeat(17),
+      null,
+    ])
+      await assert.rejects(lookup.findById(value), TypeError);
+  });
+});
+
 describe('Feature: what GitHub’s answer means', () => {
   it('Scenario: Given each status, when GitHub answers it, then the result says what the administrator can do', async () => {
     for (const [status, result] of [

@@ -93,6 +93,7 @@ const {
 } = require('./lib/routes/library.cjs');
 const { sharedLibraryConfig } = require('./lib/shared-library/config.cjs');
 const { pauseStoredGitHubSession } = require('./lib/shared-library/session-file.cjs');
+const { registerSharedStatusRoutes } = require('./lib/routes/shared-status.cjs');
 const { registerSharedLibraryRoutes } = require('./lib/routes/shared-library.cjs');
 const { registerSharedOrganizationRoutes } = require('./lib/routes/shared-organizations.cjs');
 const { registerSharedMemberRoutes } = require('./lib/routes/shared-members.cjs');
@@ -573,7 +574,8 @@ function createWorkbench(options = {}) {
     organizationFor: () => shared?.organizationData() ?? null,
   });
   registerLibraryRoutes(app, { library: shared?.library || library });
-  registerSharedLibraryRoutes(app, { shared, configError: sharedConfig?.error });
+  registerSharedStatusRoutes(app, { shared, configError: sharedConfig?.error });
+  registerSharedLibraryRoutes(app, { shared });
   registerSharedOrganizationRoutes(app, { shared });
   registerSharedMemberRoutes(app, { shared });
   registerSharedGithubAccessRoutes(app, { shared });

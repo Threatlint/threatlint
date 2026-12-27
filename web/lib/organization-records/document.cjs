@@ -49,7 +49,7 @@ const KEY_UNAVAILABLE = 'The invitation encryption key is unavailable; existing 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const ORGANIZATION = /^org_[A-Za-z0-9]{1,128}$/;
-const SLUG = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+const SLUG = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/;
 const INVITATION_STATUSES = new Set([
   'pending',
   'awaiting_approval',

@@ -90,6 +90,7 @@ const { NOT_A_MEMBER } = require('../organization-data/refusals.cjs');
 const { SupabaseError } = require('./client.cjs');
 const { TEXTS, UNAVAILABLE } = require('./session.cjs');
 const state = require('./organization-state.cjs');
+const { createAccessChanges } = require('./access-changes.cjs');
 const { viewerText } = require('../permissions.cjs');
 
 const TIMINGS = Object.freeze({
@@ -248,12 +249,14 @@ function organizationFailure(error, { step = '', name = null, login = null } = {
 /**
  * The organizations of session (createSharedSession), asked for through client. timers is
  * { setTimeout, clearTimeout }, timings some of TIMINGS; tests pass both. access says how the look at
- * GitHub went (github-access.cjs createGithubAccessCheck).
+ * GitHub went (github-access.cjs createGithubAccessCheck). onAccessChanged is told of a leave and a
+ * deletion (access-changes.cjs).
  */
 function createOrganizations({
   session,
   client,
   access = null,
+  onAccessChanged = null,
   now = Date.now,
   timers = { setTimeout, clearTimeout },
   log = message => console.error(message),
@@ -264,6 +267,7 @@ function createOrganizations({
   if (typeof client?.rpc !== 'function')
     throw new TypeError('The organizations need a Supabase client');
   const settings = { ...TIMINGS, ...timings };
+  const changes = createAccessChanges({ onAccessChanged, log });
   /** The project's host, as a report's stamp names it. */
   const { project } = session.status();
   const listeners = new Set();
@@ -790,13 +794,15 @@ function createOrganizations({
    * own turn, before anything is saved or asked.
    */
   function end(who, org, { step, method, confirm = () => {} }) {
-    return run(who, { step, org }, async turn => {
+    const notice = changes.step(org);
+    const ended = run(who, { step, org }, async turn => {
       confirm();
       const kept = session.organizationRecord(who);
       const tried = Boolean(kept?.leaving.some(item => item.id === org));
       update(who, record => state.leaving(record, org, { now: now() }));
       try {
-        await answered(turn, () => turn.call(method, { p_org: org }), goneFrom(org));
+        const send = () => notice.make(() => turn.call(method, { p_org: org }));
+        await answered(turn, send, goneFrom(org));
       } catch (error) {
         if (unclear(error) || !session.isCurrent(who)) throw error;
         if (!tried || STILL_THERE.has(error.code)) stays(who, org);
@@ -809,6 +815,7 @@ function createOrganizations({
       }
       update(who, record => state.endedHere(record, org, { now: now() }));
     });
+    return track(notice.told(ended));
   }
 
   /** The project refused to let who leave org, so a later loss of it is one. */

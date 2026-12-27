@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createCompanies } = require('../lib/companies.cjs');
+const { createCompanies, companyMetadata, mayGiveSlug } = require('../lib/companies.cjs');
 
 const COMPANIES = [
   { slug: 'acme', name: 'Acme', auth0OrganizationId: 'org_Acme123' },
@@ -72,6 +72,16 @@ it('loads only an explicitly configured absolute JSON file and allows explicit e
   fs.writeFileSync(file, '{ malformed registry');
   assert.throws(() => createCompanies({ file }), /could not be read/);
   assert.equal(fs.readFileSync(file, 'utf8'), '{ malformed registry');
+});
+
+it('reads an address that only Supabase gives, and lets no configuration name one', () => {
+  for (const slug of ['hp', 'vendor', 'personal']) {
+    assert.equal(companyMetadata({ slug, name: 'HP', organizationId: 'org_Hp' }).slug, slug);
+    assert.equal(mayGiveSlug(slug), false);
+  }
+  for (const slug of ['h', 'a'.repeat(64), '-p', 'auth', 'www'])
+    assert.throws(() => companyMetadata({ slug, name: 'HP', organizationId: 'org_Hp' }), /Invalid/);
+  assert.equal(mayGiveSlug('acme'), true);
 });
 
 it('rejects malformed, reserved or duplicate slugs and organizations before serving any company', () => {

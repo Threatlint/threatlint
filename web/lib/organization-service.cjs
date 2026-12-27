@@ -3,7 +3,7 @@
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { documentsOption } = require('./data/documents.cjs');
-const { companyMetadata, validSlug } = require('./companies.cjs');
+const { companyMetadata, validSlug, mayGiveSlug } = require('./companies.cjs');
 const { unavailable } = require('./auth0-management.cjs');
 const { permittedSubject, recordedSubject } = require('./auth0-config.cjs');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -107,7 +107,7 @@ function createOrganizationService({
     if (known) return known;
     const name = typeof value.display_name === 'string' ? value.display_name : value.name;
     let slug = value.name;
-    if (!validSlug(slug)) slug = `organization-${digest(value.id).slice(0, 16)}`;
+    if (!mayGiveSlug(slug)) slug = `organization-${digest(value.id).slice(0, 16)}`;
     if (companies.get(slug))
       slug = `${slug.slice(0, 40).replace(/-+$/, '')}-${digest(value.id).slice(0, 12)}`;
     try {

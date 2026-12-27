@@ -34,22 +34,29 @@ const { routeSteps } = require('../shared-library/route-step.cjs');
 
 const GITHUB_ACCESS = '/api/shared-library/github-access';
 
-/** shared: the shared library (createSharedLibrary), or null when none is configured. */
+/**
+ * shared: the shared library (createSharedLibrary), or null when none is configured. sharedFor(req)
+ * answers it instead where each request has a person of its own.
+ */
 function registerSharedGithubAccessRoutes(
   app,
-  { shared = null, log = message => console.error(message) } = {},
+  { shared = null, sharedFor = () => shared, log = message => console.error(message) } = {},
 ) {
-  const step = routeSteps(shared, log);
+  const step = routeSteps(sharedFor, log);
   const route = (name, work) => app.post(`${GITHUB_ACCESS}/${name}`, step(work));
   app.get(
     GITHUB_ACCESS,
-    step((body, req) => shared.githubAccess.read(req.query.organization)),
+    step((body, req, shared) => shared.githubAccess.read(req.query.organization)),
   );
-  route('connect', ({ organization, githubOrganization, role }) =>
+  route('connect', ({ organization, githubOrganization, role }, req, shared) =>
     shared.githubAccess.connect({ organization, githubOrganization, role }),
   );
-  route('role', ({ organization, role }) => shared.githubAccess.setRole({ organization, role }));
-  route('disconnect', ({ organization }) => shared.githubAccess.disconnect(organization));
+  route('role', ({ organization, role }, req, shared) =>
+    shared.githubAccess.setRole({ organization, role }),
+  );
+  route('disconnect', ({ organization }, req, shared) =>
+    shared.githubAccess.disconnect(organization),
+  );
 }
 
 module.exports = { registerSharedGithubAccessRoutes };

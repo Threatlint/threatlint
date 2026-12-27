@@ -4,8 +4,9 @@
  * One call of the page for the open organization of a 0004 project, in the session's queue: what the
  * members (organization-members.cjs) and the configuration (organization-configuration.cjs) share.
  *
- *   createOrganizationTurns({ session, client, organizations, what, log })
- *     what names the callers in log lines ('members')
+ *   createOrganizationTurns({ session, client, organizations, what, onAccessChanged, log })
+ *     what names the callers in log lines ('members'). onAccessChanged is for callers whose changes
+ *     say who may do what (access-changes.cjs): it is told of each one
  *   -> { requirePerson(), run(who, org, { step, login }, work), sayFailed(what, error), settle(), close() }
  *
  *   requirePerson()   the sign-in a call is for, or the refusal every organization step has in common
@@ -33,11 +34,10 @@ const { HttpError } = require('../http.cjs');
 const { SupabaseError } = require('./client.cjs');
 const { TEXTS, UNAVAILABLE } = require('./session.cjs');
 const { confirmedAgain, organizationFailure } = require('./organizations.cjs');
+const { createAccessChanges, ROLLED_BACK } = require('./access-changes.cjs');
 
 /** Refusals that end the membership or the sign-in, as far as one call can tell. */
 const ACCESS_OVER = new Set(['not_member', 'not_accepted']);
-/** PostgreSQL gave the call up (a lock wait, the statement timeout) and undid all of it. */
-const ROLLED_BACK = new Set(['55P03', '57014']);
 
 function refusal(message, status, code) {
   return Object.assign(new HttpError(message, status), { code });
@@ -72,8 +72,10 @@ function createOrganizationTurns({
   client,
   organizations,
   what,
+  onAccessChanged = null,
   log = message => console.error(message),
 }) {
+  const changes = createAccessChanges({ onAccessChanged, log });
   const running = new Set();
   let closed = false;
 
@@ -99,9 +101,9 @@ function createOrganizationTurns({
     return who;
   }
 
-  async function change({ sync }, { send, read, shown, own = false }) {
+  async function change({ sync, changed }, { send, read, shown, own = false }) {
     try {
-      await send();
+      await changed.make(send);
     } catch (error) {
       if (!unclear(error)) throw error;
       const answer = await read().catch(() => null);
@@ -123,6 +125,7 @@ function createOrganizationTurns({
 
   function run(who, org, { step, login = null }, work) {
     let name = null;
+    const changed = changes.step(org);
     const queued = session.exclusive(who, async ({ sync }) => {
       const open = organizations.active();
       if (open?.id !== org)
@@ -142,6 +145,7 @@ function createOrganizationTurns({
           ),
         sync: () =>
           sync({ githubAccess: 'none' }).catch(error => sayFailed(`the sync after ${step}`, error)),
+        changed,
         change: options => change(turn, options),
       };
       try {
@@ -157,17 +161,16 @@ function createOrganizationTurns({
         throw error;
       }
     });
-    return track(
-      queued.catch(async error => {
-        const failure = organizationFailure(await confirmed(who, org, error), {
-          step,
-          name,
-          login,
-        });
-        if (failure.code === 'library_unavailable') sayFailed(step, error);
-        throw failure;
-      }),
-    );
+    const answered = queued.catch(async error => {
+      const failure = organizationFailure(await confirmed(who, org, error), {
+        step,
+        name,
+        login,
+      });
+      if (failure.code === 'library_unavailable') sayFailed(step, error);
+      throw failure;
+    });
+    return track(changed.told(answered));
   }
 
   /** error, or what it is when it speaks of a lost access that the project does not confirm. */

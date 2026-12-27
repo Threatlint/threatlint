@@ -40,6 +40,10 @@
  *                             lock, or the organization's row, until end() is called. outlasts tells
  *                             the project in memory to refuse at once what PostgreSQL refuses after 3 s
  *   counts()                  { <table>: rows } of the organizations' tables, for the transcript
+ *   gatewayQuery(statement)   a statement of the web gateway's login: its rows, or it throws as pg does
+ *
+ * Cases that say { web: true } run a second time with the web gateway in the middle: what an actor asks
+ * is sent as project-link.cjs writes it, wherever the gateway has a function for it.
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -59,7 +63,15 @@ const {
 const { BOB_GITHUB, CAROL_GITHUB } = require('./supabase-orgs-fake.cjs');
 const { SECRET_KEY, githubFunction } = require('./supabase-orgs-github-fake.cjs');
 const { startOrganizationsLibrary } = require('./supabase-orgs-library-fake.cjs');
-const { supabaseProject, addIdentity, SKIP, BUCKET } = require('./supabase-pg.cjs');
+const {
+  supabaseProject,
+  addIdentity,
+  asGateway,
+  postgrestStatus,
+  SKIP,
+  BUCKET,
+} = require('./supabase-pg.cjs');
+const { statementOf, WEB_FUNCTIONS } = require('../../lib/web-organizations/project-link.cjs');
 const { publishedReport, finding } = require('./library-conformance.cjs');
 
 /** In nobody's organization, unless a case says so. */
@@ -213,7 +225,7 @@ function withActors(side) {
       rpc,
       /** The answer's body; a refusal fails the case. */
       async ask(name, args) {
-        const answer = await rpc(name, args);
+        const answer = await actor.rpc(name, args);
         assert.ok([200, 204].includes(answer.status), `${name}: ${JSON.stringify(answer.body)}`);
         return answer.body;
       },
@@ -307,6 +319,8 @@ async function memorySide(t) {
       project.busy(org);
       return { end: async () => project.busy(org, false) };
     },
+    gatewayQuery: async statement =>
+      (await (await project.gatewayPool().connect()).query(statement)).rows,
     linkOf: async org =>
       rowsOf(project.github.links).find(row => row.org_id === org.id && row.ended_at === null).id,
     time: async ago => project.time(ago),
@@ -369,6 +383,7 @@ const GITHUB_TIMES = Object.freeze({
   github_scans: [
     ...['started_at', 'scanned_at', 'handed_at', 'moved_at', 'connect_at', 'connect_hour_at'],
   ],
+  web_tickets: ['issued_at'],
 });
 
 async function postgresSide(t) {
@@ -454,6 +469,7 @@ async function postgresSide(t) {
       ]),
     busy: org =>
       held('SELECT 1 FROM threatlint_private.organizations WHERE id = $1 FOR UPDATE', [org.id]),
+    gatewayQuery: async ({ text, values }) => (await asGateway(db, text, values)).rows,
     linkOf: async org =>
       (
         await db.query(
@@ -520,6 +536,40 @@ async function postgresSide(t) {
 
 const MEMORY = Object.freeze({ name: 'in memory', skip: false, start: memorySide });
 const POSTGRES = Object.freeze({ name: 'on PostgreSQL', skip: SKIP, start: postgresSide });
+
+/** The side, with people who come through the web app: GitHub is asked for their name as they sign in. */
+const throughWeb = ({ name: where, skip, start }) => ({
+  ...{ name: `${where}, through the web gateway`, skip },
+  async start(t) {
+    const side = await start(t);
+    const { as } = side;
+    side.as = async person => {
+      const actor = await as(person);
+      const { rpc } = actor;
+      const known = { p_login: person.login, p_name: person.name, p_fresh_at: await side.time() };
+      actor.rpc = async (name, args = {}, options = {}) => {
+        const [twin, given] = name === 'sync_me' ? ['sync_person', known] : [name, args];
+        if (!Object.hasOwn(WEB_FUNCTIONS, twin)) return rpc(name, args, options);
+        let answer;
+        try {
+          const [{ result }] = await side.gatewayQuery(statementOf(twin, person.githubId, given));
+          // Nothing, of a function that answers nothing.
+          answer =
+            result === null || result === ''
+              ? { status: 204, body: undefined }
+              : { status: 200, body: result };
+        } catch (error) {
+          if (!error.code) throw error;
+          const { code, message, detail: details = null, hint = null } = error;
+          answer = { status: postgrestStatus(code), body: { code, message, details, hint } };
+        }
+        return side.note(`${person.login}: gw_${twin}`, answer);
+      };
+      return actor;
+    };
+    return side;
+  },
+});
 
 // ── What the cases share ─────────────────────────────────────────────────────
 
@@ -674,8 +724,8 @@ const ADMINISTRATORS_ONLY = [
 // ── The cases: people, organizations, members and invitations ────────────────
 
 const CASES = [];
-/** One case: Given/when/then, and what it does on a side. */
-const given = (scenario, run) => CASES.push({ scenario, run });
+/** One case: Given/when/then, and what it does on a side; web: also through the web gateway. */
+const given = (scenario, run, { web = false } = {}) => CASES.push({ scenario, run, web });
 
 given(
   'a person’s first sign-in, when they sync, create, open and sync again, then the answers have exactly the contract’s keys and types',
@@ -915,6 +965,7 @@ given(
     const after = await octocat.ask('sync_me');
     assert.deepEqual([after.organizations, after.lastOrgId], [[], null]);
   },
+  { web: true },
 );
 
 given(
@@ -980,6 +1031,7 @@ given(
     refused(await alice.rpc('revoke_invitation', revoke), 'not_found');
     assert.deepEqual((await bob.ask('sync_me')).organizations, []);
   },
+  { web: true },
 );
 
 given(
@@ -1014,6 +1066,7 @@ given(
     assert.deepEqual([added.githubId, added.login, added.name], [1000003, 'carol-beta', 'Carol']);
     assert.deepEqual([added.accepted, added.invitation], [false, null]);
   },
+  { web: true },
 );
 
 given(
@@ -1066,6 +1119,7 @@ given(
     bob = await side.as(BOB_GITHUB);
     assert.equal((await bob.ask('sync_me')).organizations.length, 1);
   },
+  { web: true },
 );
 
 given(
@@ -1082,6 +1136,7 @@ given(
     const renamed = await side.as({ ...BOB_GITHUB, login: 'bob-next' });
     assert.equal((await renamed.ask('sync_me')).person.login, 'bob-next');
   },
+  { web: true },
 );
 
 given(
@@ -1125,6 +1180,7 @@ given(
     refused(await alice.rpc('members', { p_org: acme.id }), 'not_member');
     assert.equal((await octocat.ask('members', { p_org: acme.id })).members.length, 1);
   },
+  { web: true },
 );
 
 given(
@@ -2869,6 +2925,7 @@ given(
       });
     assert.deepEqual(await alice.ask('unlink_github', place), { link: null, mayChange: true });
   },
+  { web: true },
 );
 
 given(
@@ -2892,6 +2949,84 @@ given(
     await side.suspend(acme, false);
     await connect(side, ALICE_GITHUB, acme);
     refused(await tries(), 'conflict');
+  },
+);
+
+given(
+  'the web app, when it asks what a person may do in an organization, then it hears of every change at once, and one who is not in hears nothing of it',
+  async side => {
+    const { alice, acme, link, actors } = await linkedWith(side, { joined: [BOB_GITHUB] });
+    const access = async (person, org = acme.id) => {
+      const [{ result }] = await side.gatewayQuery(
+        statementOf('access', person.githubId, { p_org: org }),
+      );
+      return side.note('access', result);
+    };
+    const named = { slug: 'acme', name: 'Acme' };
+    const as = (role, suspended = false) => ({ access: 'member', role, suspended, ...named });
+    assert.deepEqual(await access(ALICE_GITHUB), as('administrator'));
+    assert.deepEqual(await access(BOB_GITHUB), as('administrator'));
+    assert.ok(link && actors.length);
+    for (const [person, org] of [[CAROL_GITHUB], [ALICE_GITHUB, NO_ORG], [ALICE_GITHUB, null]])
+      assert.deepEqual(await access(person, org), { access: 'lost' });
+
+    await join(side, alice, acme, CAROL_GITHUB, 'viewer', { accept: false });
+    assert.deepEqual(await access(CAROL_GITHUB), { access: 'not_accepted', ...named });
+    await side.suspend(acme);
+    assert.deepEqual(await access(ALICE_GITHUB), as('administrator', true));
+    await side.suspend(acme, false);
+    await side.later(2 * HOUR);
+    assert.deepEqual(await access(BOB_GITHUB), { access: 'paused', ...named });
+    assert.deepEqual(await access(ALICE_GITHUB), as('administrator'));
+    await alice.ask('delete_organization', { p_org: acme.id });
+    assert.deepEqual(await access(ALICE_GITHUB), { access: 'lost' });
+  },
+);
+
+given(
+  'the web app’s tickets, when they are given and used, then each is for one person, one action and one use, and a new one ends the one before',
+  async side => {
+    const { alice, acme, octocat } = await acmeWith(side);
+    assert.ok(alice && octocat);
+    const ask = async (person, args) => {
+      try {
+        const [{ result }] = await side.gatewayQuery(
+          statementOf('github_ticket', person.githubId, args),
+        );
+        return result.ticket;
+      } catch (error) {
+        return side.note('refused', `${error.code} ${error.message}`);
+      }
+    };
+    const use = ticket => side.service('svc_github_ticket', { p_ticket: ticket });
+    const NOT_VALID = 'forbidden: this ticket is not valid; ask for a new one';
+    const isRefused = async ticket => assert.equal((await use(ticket)).body.message, NOT_VALID);
+
+    const first = await ask(OCTOCAT, { p_action: 'check' });
+    assert.match(first, /^[0-9a-f]{64}$/);
+    const second = await ask(OCTOCAT, { p_action: 'check' });
+    const status = await ask(OCTOCAT, { p_action: 'status' });
+    await isRefused(first);
+    const { body } = await use(second);
+    assert.deepEqual(body, { githubId: 583231, action: 'check', organization: null });
+    await isRefused(second);
+    await side.later(61_000);
+    await isRefused(status);
+    for (const nonsense of ['', 'x', 'A'.repeat(64), null]) await isRefused(nonsense);
+
+    for (const args of [
+      { p_action: 'connect' },
+      { p_action: 'check', p_org: acme.id },
+      { p_action: 'remove' },
+      { p_action: null },
+    ])
+      assert.match(await ask(ALICE_GITHUB, args), /^P0001 invalid: /);
+    const connect = { p_action: 'connect', p_org: acme.id };
+    assert.match(await ask(OCTOCAT, connect), /^42501 forbidden: /);
+    assert.match(await ask(BOB_GITHUB, connect), /^42501 not_member: /);
+    const forAcme = (await use(await ask(ALICE_GITHUB, connect))).body;
+    assert.deepEqual(forAcme, { githubId: 1000001, action: 'connect', organization: acme.id });
+    assert.match(await ask(ALICE_GITHUB, connect), /^P0001 limit: /);
   },
 );
 
@@ -3204,6 +3339,7 @@ given(
     assert.deepEqual(await standing(octocat), over);
     assert.deepEqual(await record(side, link, [], suspended), { ...NOTHING, ended: [583231] });
   },
+  { web: true },
 );
 
 given(
@@ -3541,10 +3677,16 @@ given(
 
 function runOrganizationsConformance({ describe, it, sides = [MEMORY, POSTGRES] }) {
   const skip = sides.map(side => side.skip).find(Boolean) || false;
-  for (const { scenario, run } of CASES)
+  const runs = CASES.flatMap(({ scenario, run, web }) => [
+    { scenario, run, sides },
+    ...(web
+      ? [{ scenario: `the web app, and ${scenario}`, run, sides: sides.map(throughWeb) }]
+      : []),
+  ]);
+  for (const { scenario, run, sides: entrances } of runs)
     describe(`Scenario: Given ${scenario}`, () => {
       const transcripts = [];
-      for (const { name, skip: skipSide, start } of sides)
+      for (const { name, skip: skipSide, start } of entrances)
         it(name, { skip: skipSide }, async t => {
           const side = await start(t);
           await run(side);

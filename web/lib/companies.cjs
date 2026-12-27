@@ -4,12 +4,23 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { documentsOption } = require('./data/documents.cjs');
 
-const RESERVED = new Set(['auth', 'api', 'login', 'admin', 'vendor', 'www', 'app', 'personal']);
-const SLUG = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+/**
+ * The web addresses of organizations. The ones that the web app gives itself have 3 to 63 characters; the
+ * team library's Supabase project gives 2 to 48, and 'vendor' and 'personal' too
+ * (deploy/supabase/migrations/0004_threatlint_organizations.sql). Whatever reads an address takes both. The
+ * other reserved words are nobody's in either.
+ */
+const RESERVED = new Set(['auth', 'api', 'login', 'admin', 'www', 'app']);
+const SLUG = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/;
+const NOT_GIVEN = new Set(['vendor', 'personal']);
 const ORGANIZATION_ID = /^org_[A-Za-z0-9]{1,128}$/;
 
 function validSlug(value) {
   return typeof value === 'string' && SLUG.test(value) && !RESERVED.has(value);
+}
+/** Whether the web app itself may give an organization this address. */
+function mayGiveSlug(value) {
+  return validSlug(value) && value.length > 2 && !NOT_GIVEN.has(value);
 }
 function record(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -78,6 +89,8 @@ function createCompanies({
       Object.keys(value).some(key => !['slug', 'name', 'auth0OrganizationId'].includes(key))
     )
       throw new Error('Invalid company configuration');
+    // Supabase's table of the invitations by email (0002) takes no other address yet.
+    if (!mayGiveSlug(value.slug)) throw new Error('Invalid company configuration');
     const company = companyMetadata({
       slug: value.slug,
       name: value.name,
@@ -143,4 +156,4 @@ function createCompanies({
   });
 }
 
-module.exports = { createCompanies, companyMetadata, publicCompany, validSlug };
+module.exports = { createCompanies, companyMetadata, publicCompany, validSlug, mayGiveSlug };

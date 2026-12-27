@@ -37318,7 +37318,7 @@
             "description": "Short name (slug) of a company workspace, to get its details too.",
             "schema": {
               "type": "string",
-              "pattern": "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$",
               "description": "Short name (slug) of a company workspace, to get its details too."
             }
           }
@@ -37503,7 +37503,7 @@
             "description": "Short name of the company workspace being opened. The token must be for its organization.",
             "schema": {
               "type": "string",
-              "pattern": "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$",
               "description": "Short name of the company workspace being opened. The token must be for its organization."
             }
           }
