@@ -107,10 +107,12 @@
       "name": "Team library"
     },
     {
-      "name": "Organizations"
+      "name": "Organizations",
+      "description": "The web app has these only with `THREATLINT_WEB_ORGANIZATIONS=supabase`. A step there can also answer: 401 when nobody is signed in, or with `access_ended` when your access to the open organization ended; 409 `profile_changed` when another step has changed the session, or `github_needed` without a GitHub sign-in; 429 after 100 steps in 15 minutes; and 503 `access_unknown` when your access cannot be checked now. A step that opens another organization, or none, answers with a new session cookie."
     },
     {
-      "name": "Organization members"
+      "name": "Organization members",
+      "description": "The web app has these only with `THREATLINT_WEB_ORGANIZATIONS=supabase`. A step there can also answer: 401 when nobody is signed in, or with `access_ended` when your access to the open organization ended; 409 `profile_changed` when another step has changed the session, or `github_needed` without a GitHub sign-in; 429 after 100 steps in 15 minutes; and 503 `access_unknown` when your access cannot be checked now. A step that opens another organization, or none, answers with a new session cookie."
     },
     {
       "name": "Organization decisions"
@@ -36343,7 +36345,7 @@
             "description": "`not_an_owner`: GitHub does not confirm that you are an owner, or the app is not installed there, is suspended or may not read the members. `forbidden`: the team library says that you are not an administrator. `not_lasting`: you are an administrator only through GitHub and cannot change this. `not_member`: you have no access to this organization."
           },
           "409": {
-            "description": "`already_connected`: this organization is connected already; `connected_elsewhere`: the GitHub organization is connected to another one; `limit`: a limit of the library is reached; `suspended`: the open organization is suspended; `github_access_off`: the library has no access through GitHub; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none."
+            "description": "`already_connected`: this organization is connected already; `connected_elsewhere`: the GitHub organization is connected to another one; `limit`: a limit of the library is reached; `suspended`: the open organization is suspended; `github_access_off`: the library has no access through GitHub; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. `not_on_web`: only the desktop app can connect a GitHub organization now."
           },
           "429": {
             "description": "`rate_limited`: too many requests. Wait before you try again."
@@ -37297,8 +37299,11 @@
           "401": {
             "description": "Hosted web app only: nobody is signed in, or you are no longer a member of the company."
           },
+          "409": {
+            "description": "Hosted web app only: with organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one."
+          },
           "503": {
-            "description": "Hosted web app only: `organization_management_unavailable`: the sign-in provider cannot be asked now."
+            "description": "Hosted web app only: `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now."
           }
         }
       }
@@ -37479,8 +37484,11 @@
           "401": {
             "description": "Nobody is signed in."
           },
+          "409": {
+            "description": "With organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one."
+          },
           "503": {
-            "description": "`organization_management_unavailable`: the sign-in provider cannot be asked now."
+            "description": "`organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now."
           }
         }
       },
@@ -37582,7 +37590,7 @@
             "description": "The access token is missing or not valid, or the identity cannot be verified."
           },
           "403": {
-            "description": "The sign-in type is not allowed, the token is a machine token or lacks the `openid` scope, or you do not belong to the organization."
+            "description": "The sign-in type is not allowed, the token is a machine token or lacks the `openid` scope, or you do not belong to the organization. `organization_sign_in_off`: this web app has its organizations in Supabase; sign in without one, then open it."
           },
           "429": {
             "description": "Too many sign-ins: after 100 sign-in attempts from one address in 15 minutes, or while 4 sign-ins are already running."
@@ -37708,7 +37716,7 @@
             "description": "Nobody is signed in."
           },
           "409": {
-            "description": "`profile_changed`: another person is signed in than `X-Threatlint-Profile` names."
+            "description": "`profile_changed`: another person is signed in than `X-Threatlint-Profile` names. `organizations_moved`: this web app has its organizations in Supabase; use the endpoints under /api/shared-library."
           },
           "503": {
             "description": "Organizations are not set up on this deployment, or `organization_management_unavailable`: the sign-in provider cannot be asked now."
@@ -37803,7 +37811,7 @@
             "description": "The key belongs to an organization that you have left since."
           },
           "409": {
-            "description": "`profile_changed`; or you already belong to an organization, an earlier creation is unfinished, or the key was used with another name."
+            "description": "`profile_changed`; or you already belong to an organization, an earlier creation is unfinished, or the key was used with another name. `organizations_moved`: this web app has its organizations in Supabase; use the endpoints under /api/shared-library."
           },
           "429": {
             "description": "More than 100 such requests in 15 minutes."
@@ -37908,7 +37916,7 @@
             "description": "The sign-in type is not allowed, or `invitation_sign_in_again`: the session is not the personal one of this account."
           },
           "409": {
-            "description": "`profile_changed`: another person is signed in than `X-Threatlint-Profile` names."
+            "description": "`profile_changed`: another person is signed in than `X-Threatlint-Profile` names. `organizations_moved`: this web app has its organizations in Supabase; use the endpoints under /api/shared-library."
           },
           "410": {
             "description": "The invitation is no longer valid, or the token is missing or malformed."

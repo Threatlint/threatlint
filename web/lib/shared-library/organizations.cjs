@@ -35,7 +35,8 @@
  *
  * Access through a GitHub organization (github-access.cjs). An entry's lasting is false for a membership
  * that exists only through it, whose administrators may not do everything. It is paused while GitHub
- * does not confirm it: the project refuses the person as a stranger until then, but nothing is lost. A
+ * does not confirm it: the project refuses the person as a stranger until then, but nothing is lost, also
+ * when the last answer named it and it has no entry here. A
  * paused organization stays open: nothing new starts there and nothing is published to it, work that
  * runs goes on, and its reports wait. lostAccess() answers 'unknown' for it, without a sync while
  * the last answer is under 5 minutes old, unless that sync did not look at GitHub and one may look
@@ -358,10 +359,17 @@ function createOrganizations({
   const isPaused = (org, who = person()) =>
     Boolean(who) && acceptedIn(session.organizationRecord(who), org)?.paused === true;
 
+  /** The name of a paused organization, also of one that only the last answer named, or null. */
+  function pausedName(org, who = person()) {
+    if (!who) return null;
+    const entry = acceptedIn(session.organizationRecord(who), org);
+    if (entry) return entry.paused ? entry.name : null;
+    return viewOf(who).paused?.find(({ id }) => id === org)?.name ?? null;
+  }
+
   function pausedRefusal(org) {
-    return isPaused(org)
-      ? refusal(pausedText(acceptedIn(record(), org).name), 409, 'paused')
-      : null;
+    const name = pausedName(org);
+    return name === null ? null : refusal(pausedText(name), 409, 'paused');
   }
 
   function mayDeliver(org, who = person()) {
@@ -808,7 +816,7 @@ function createOrganizations({
         if (!tried || STILL_THERE.has(error.code)) stays(who, org);
         if (!tried || error.code !== 'not_member') throw error;
         await turn.sync().catch(reason => sayFailed('a sync before an end', reason));
-        if (isPaused(org, who)) {
+        if (pausedName(org, who) !== null) {
           stays(who, org);
           throw error;
         }
@@ -955,9 +963,10 @@ function createOrganizations({
     const known = viewOf(who);
     const asked = known.losing.get(org);
     if (asked) return asked;
+    const isHeld = () => pausedName(org, who) !== null;
     const isGone = () => {
       const kept = session.organizationRecord(who);
-      return Boolean(kept) && kept.active !== org && !acceptedIn(kept, org);
+      return Boolean(kept) && kept.active !== org && !acceptedIn(kept, org) && !isHeld();
     };
     const work = track(
       session
@@ -965,9 +974,9 @@ function createOrganizations({
           if (isGone()) return 'lost';
           if (isUnkept(known)) return 'unknown';
           const { syncedAt } = session.organizationRecord(who) || {};
-          if (isPaused(org, who) && !isOld(syncedAt) && !access?.isDue(who)) return 'unknown';
+          if (isHeld() && !isOld(syncedAt) && !access?.isDue(who)) return 'unknown';
           await turn.sync({ githubAccess: 'mine' });
-          if (!session.isCurrent(who) || known.offline || isPaused(org, who)) return 'unknown';
+          if (!session.isCurrent(who) || known.offline || isHeld()) return 'unknown';
           return isGone() ? 'lost' : 'kept';
         })
         .catch(error => {
@@ -1047,6 +1056,7 @@ module.exports = {
   createOrganizations,
   organizationFailure,
   confirmedAgain,
+  suspendedText,
   isNamed,
   ORGANIZATION_TIMINGS: TIMINGS,
 };

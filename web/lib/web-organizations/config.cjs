@@ -100,7 +100,9 @@ function webOrganizationsConfig(env = process.env) {
   if (where !== 'supabase') throw new Error(`${ORGANIZATIONS_ENV} must be auth0 or supabase`);
   const project = sharedLibraryConfig(env);
   if (!project)
-    throw new Error(`${ORGANIZATIONS_ENV}=supabase needs the Supabase project's URL and key`);
+    throw new Error(
+      `${ORGANIZATIONS_ENV}=supabase needs THREATLINT_SUPABASE_URL and THREATLINT_SUPABASE_PUBLISHABLE_KEY`,
+    );
   if (project.error) throw new Error(project.error);
   const text = String(env[DATABASE_URL_ENV] || '').trim();
   if (!text) throw new Error(`${ORGANIZATIONS_ENV}=supabase needs ${DATABASE_URL_ENV}`);

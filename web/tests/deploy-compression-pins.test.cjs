@@ -150,6 +150,8 @@ const RESPONSE_CALLS = {
   'web-server.cjs': {
     "return res.redirect('/login');":
       'redirect: a fixed location, Express escapes it into a fixed body',
+    'if (tokenHash) void sets?.end(tokenHash);':
+      'not a response: closes the organization modules of a browser session that ended',
   },
   'lib/http.cjs': {
     'if (payload === undefined) res.status(204).end();': 'empty body: 204',
@@ -189,6 +191,8 @@ const RESPONSE_CALLS = {
       times: 2,
       why: 'static file: login.html (the Auth0 callback on / and a company sign-in page)',
     },
+    "if (organizationsInSupabase && own?.slug !== req.params.slug) return res.redirect('/login');":
+      'redirect: a fixed location, Express escapes it into a fixed body',
     "if (!company) return res.status(404).send('Company workspace not found');": 'fixed text',
     "if (req.path.endsWith('/login')) return res.redirect(`/c/${company.slug}/`);":
       'redirect: the slug comes from the company registry, Express escapes it',

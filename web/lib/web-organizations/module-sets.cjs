@@ -8,6 +8,8 @@
  *   createModuleSets({ link, names, lookup, project, onAccessChanged, now, timers, log, limits }) -> {
  *     setFor({ tokenHash, githubId, organization, isLive }) -> set
  *     end(tokenHash)     the browser session has ended: its set is closed, and what it knew is forgotten
+ *     replace(tokenHash, next)   another browser session goes on for this one: what the person chose goes with it
+ *     reset(tokenHash)   the set forgets which organization a step opened: the browser session did not change
  *     close() }
  *   link is createProjectLink()'s, names createGitHubNames()', lookup createGitHubLookup()'s.
  *   tokenHash, githubId, organization and isLive() come from the verified browser session.
@@ -31,6 +33,7 @@ const {
   createGithubAccess,
   createGithubAccessCheck,
 } = require('../shared-library/github-access.cjs');
+const { createGitHubFinds } = require('./github-finds.cjs');
 const { createPersonSession } = require('./person-session.cjs');
 
 const LIMITS = Object.freeze({
@@ -55,6 +58,7 @@ function createModuleSets({
   limits = {},
 }) {
   const settings = { ...LIMITS, ...limits };
+  const finds = createGitHubFinds({ lookup, now });
   /** By token hash, the last used ones last. */
   const sets = new Map();
   /** The records of browser sessions whose set was closed because nobody used it. */
@@ -73,7 +77,9 @@ function createModuleSets({
     // The check first: it hears of a sync before the organizations do (../shared-library/index.cjs).
     const check = createGithubAccessCheck(common);
     const organizations = createOrganizations({ ...told, access: check, timers });
-    const members = createOrganizationMembers({ ...told, organizations, lookup });
+    const members = createOrganizationMembers({
+      ...{ ...told, organizations, lookup: finds.forPerson(githubId) },
+    });
     const githubAccess = createGithubAccess({ ...told, organizations, check });
     const parts = [organizations, members, githubAccess];
     let running = 0;
@@ -238,6 +244,16 @@ function createModuleSets({
     kept.delete(tokenHash);
   }
 
+  function replace(tokenHash, next) {
+    // Not awaited: the step that calls this is one of the set's own.
+    void drop(tokenHash, { keep: true });
+    const record = kept.get(tokenHash);
+    kept.delete(tokenHash);
+    if (record) kept.set(next, record);
+  }
+
+  const reset = tokenHash => void drop(tokenHash, { keep: true });
+
   async function close() {
     if (closed) return;
     closed = true;
@@ -246,7 +262,7 @@ function createModuleSets({
     await Promise.all([...sets.keys()].map(tokenHash => drop(tokenHash, { keep: false })));
   }
 
-  return { setFor, end, close };
+  return { setFor, end, replace, reset, close };
 }
 
 module.exports = { createModuleSets };

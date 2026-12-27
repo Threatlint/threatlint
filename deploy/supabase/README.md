@@ -649,6 +649,8 @@ The migration creates the Postgres role `threatlint_gateway` without a login. A 
 
    Download the certificate in the Dashboard's database settings (**SSL Configuration**) and put it on the gateway's server. Do not leave `sslmode=verify-full` out: without it, somebody between the two could pose as the database. The string is a secret. Keep it only in the gateway server's environment.
 
+4. Set the string as `THREATLINT_ORGANIZATIONS_DATABASE_URL`, with `THREATLINT_WEB_ORGANIZATIONS=supabase`, as in [Organizations in Supabase](../../docs/web-app.md#organizations-in-supabase-trial). This is a trial: do not do it with a project that people use.
+
 Whoever has this string can act in every organization as any of its members, so treat a leak as an emergency. **To cut the gateway off**, also when its server is no longer yours, do all of this:
 
 1. If the gateway also had the project's secret key (`THREATLINT_SUPABASE_SECRET_KEY`), replace that first: it can do more than this role, and the other steps do not touch it. Create a new secret key in Project Settings → API Keys, then delete the old one. If it was the older `service_role` key, turn the legacy keys off there. Afterwards check that the project's Edge Functions still answer, and deploy them again if not.

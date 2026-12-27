@@ -7,6 +7,8 @@ const { companyMetadata } = require('./companies.cjs');
 const { documentsOption } = require('./data/documents.cjs');
 const COOKIE_NAME = 'threatlint_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long a sign-out with a replaced cookie ends the session that took its place. */
+const SUCCESSOR_MS = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const HEX_32 = /^[0-9a-f]{64}$/;
@@ -173,6 +175,15 @@ function validateState(value) {
  * The gateway validates company membership from a verified JWT before passing registry metadata here.
  * A company slug or org_id received directly from a client grants no access. Legacy accounts.json is ignored.
  * identities.json is read and written through `documents` (the file adapter unless one is given).
+ *
+ * For organizations in Supabase (gateway/organization-routes.cjs):
+ *   isLive(tokenHash)                 whether that session would still be accepted
+ *   replace(tokenHash, { company })   ends a live session and starts one of the same person with another
+ *                                     organization, or none, in one write. null when it is not live. The new
+ *                                     one never lives longer, and the caller has checked the membership.
+ *                                     For a minute, logout() with the replaced cookie ends the new one: the
+ *                                     browser may not have it yet. The old cookie gives no access
+ *   revoke({ …, except })             leaves the sessions whose token hashes are in the set except
  */
 function createAuth({
   directory,
@@ -203,11 +214,16 @@ function createAuth({
     documents.write(file, `${JSON.stringify(next, null, 2)}\n`);
     state = next;
   }
-  function issue(user, identityExpiry, nextUsers) {
+  /** By token hash, the sessions replaced in the last minute: { next, userId, until }. */
+  const successors = new Map();
+  /** A new session for user. The one with replacedHash, if any, ends in the same write. */
+  function issue(user, identityExpiry, nextUsers, replacedHash = null) {
     const current = now();
     const token = crypto.randomBytes(32).toString('base64url');
     const expiresAt = Math.min(identityExpiry, current + sessionTtlMs);
-    const sessions = state.sessions.filter(item => item.expiresAt > current);
+    const sessions = state.sessions.filter(
+      item => item.expiresAt > current && item.tokenHash !== replacedHash,
+    );
     // Bound active sessions per profile. Establishing a session retires the oldest excess sessions.
     const own = sessions.filter(item => item.userId === user.id);
     const retired = new Set(own.slice(0, Math.max(0, own.length - 19)).map(item => item.tokenHash));
@@ -221,6 +237,18 @@ function createAuth({
     });
     return { user: publicUser(user), token, expiresAt };
   }
+  const userOf = ({ issuer, subject }, organizationId) =>
+    state.users.find(
+      item =>
+        item.issuer === issuer &&
+        item.subject === subject &&
+        (item.company?.organizationId || null) === (organizationId || null),
+    );
+  /** The saved users with user in them, as a new one or in the place of the one with its ID. */
+  const usersWith = user =>
+    state.users.some(item => item.id === user.id)
+      ? state.users.map(item => (item.id === user.id ? user : item))
+      : [...state.users, user];
   function establish(input) {
     if (
       !input ||
@@ -239,12 +267,7 @@ function createAuth({
     } catch {
       throw failure();
     }
-    const existing = state.users.find(
-      user =>
-        user.issuer === input.issuer &&
-        user.subject === input.subject &&
-        (user.company?.organizationId || null) === (company?.organizationId || null),
-    );
+    const existing = userOf(input, company?.organizationId);
     const email = input.email === undefined ? existing?.email || '' : emailValue(input.email);
     const displayName =
       displayValue(input.displayName) || existing?.displayName || email || 'Threatlint user';
@@ -256,45 +279,77 @@ function createAuth({
       email,
       ...(company ? { company } : {}),
     };
-    const users = existing
-      ? state.users.map(item => (item.id === existing.id ? user : item))
-      : [...state.users, user];
-    return issue(user, input.expiresAt, users);
+    return issue(user, input.expiresAt, usersWith(user));
+  }
+  /** The live session with that token hash and its saved user, or null. */
+  function sessionOf(hash) {
+    const session = state.sessions.find(item => item.tokenHash === hash);
+    if (!session || session.expiresAt <= now()) return null;
+    const user = state.users.find(item => item.id === session.userId);
+    // A session saved before its sign-in provider, or anonymous access, was removed ends here.
+    return user && validSubject(user.subject) ? { session, user } : null;
   }
   function authenticate(req) {
     const token = requestToken(req);
     if (!token) return null;
     const hash = tokenHash(token);
-    const session = state.sessions.find(item => item.tokenHash === hash);
-    if (!session || session.expiresAt <= now()) return null;
-    const user = state.users.find(item => item.id === session.userId);
-    // A session saved before its sign-in provider, or anonymous access, was removed ends here.
-    if (!user || !validSubject(user.subject)) return null;
-    return { user: publicUser(user), tokenHash: hash, expiresAt: session.expiresAt };
+    const live = sessionOf(hash);
+    if (!live) return null;
+    return { user: publicUser(live.user), tokenHash: hash, expiresAt: live.session.expiresAt };
   }
+  const isLive = hash => sessionOf(hash) !== null;
+  function replace(hash, { company = null } = {}) {
+    const live = sessionOf(hash);
+    if (!live) return null;
+    const { issuer, subject } = live.user;
+    const metadata = company ? companyMetadata(company) : null;
+    // Each sign-in renews the personal user, and with these organizations no other.
+    const { displayName, email } = userOf(live.user, null) || live.user;
+    const user = {
+      id: userOf(live.user, metadata?.organizationId)?.id || crypto.randomUUID(),
+      ...{ issuer, subject, displayName, email },
+      ...(metadata ? { company: metadata } : {}),
+    };
+    const issued = issue(user, live.session.expiresAt, usersWith(user), hash);
+    const next = tokenHash(issued.token);
+    for (const [old, { until }] of successors) if (until <= now()) successors.delete(old);
+    successors.set(hash, { next, userId: live.user.id, until: now() + SUCCESSOR_MS });
+    return { ...issued, tokenHash: next };
+  }
+  function successorOf(hash) {
+    const successor = successors.get(hash);
+    return successor && successor.until > now() ? successor : null;
+  }
+  /** The session that goes on for the one with that token hash: usually itself. */
+  function latestOf(hash) {
+    const successor = successorOf(hash);
+    return successor ? latestOf(successor.next) : hash;
+  }
+  /** The user ID that the request's session had when it was replaced, or null: only for a sign-out. */
+  function replacedProfile(req) {
+    const token = requestToken(req);
+    return (token && successorOf(tokenHash(token))?.userId) || null;
+  }
+  /** Ends the request's session and answers its token hash, or null without a well-formed cookie. */
   function logout(req) {
     const token = requestToken(req);
-    if (!token) return;
-    const hash = tokenHash(token);
+    if (!token) return null;
+    const hash = latestOf(tokenHash(token));
     const sessions = state.sessions.filter(
       item => item.tokenHash !== hash && item.expiresAt > now(),
     );
     if (sessions.length !== state.sessions.length) persist({ ...state, sessions });
+    return hash;
   }
   function identity(userId) {
     const user = state.users.find(item => item.id === userId);
     return user ? { issuer: user.issuer, subject: user.subject } : null;
   }
   function profile({ issuer, subject, organizationId }) {
-    const user = state.users.find(
-      item =>
-        item.issuer === issuer &&
-        item.subject === subject &&
-        (item.company?.organizationId || null) === (organizationId || null),
-    );
+    const user = userOf({ issuer, subject }, organizationId);
     return user ? publicUser(user) : null;
   }
-  function revoke({ issuer, subject, organizationId }) {
+  function revoke({ issuer, subject, organizationId, except = new Set() }) {
     if (
       !validIssuer(issuer) ||
       !validSubject(subject, { recorded: true }) ||
@@ -311,10 +366,15 @@ function createAuth({
         )
         .map(user => user.id),
     );
-    const sessions = state.sessions.filter(session => !ids.has(session.userId));
+    const sessions = state.sessions.filter(
+      session => !ids.has(session.userId) || except.has(session.tokenHash),
+    );
     if (sessions.length !== state.sessions.length) persist({ ...state, sessions });
   }
-  return { establish, authenticate, logout, identity, profile, revoke };
+  return {
+    ...{ establish, authenticate, isLive, replace, replacedProfile },
+    ...{ logout, identity, profile, revoke },
+  };
 }
 
 module.exports = { createAuth, sessionCookie, clearCookie, COOKIE_NAME };

@@ -8,6 +8,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const { pausedAccess, unknownAccess } = require('../lib/gateway/membership.cjs');
 const { createWorkerProxy, relayedHeaders } = require('../lib/gateway/worker-proxy.cjs');
 
 const ORIGIN = new URL('http://127.0.0.1:4100');
@@ -87,7 +88,7 @@ describe('Feature: the worker proxy refuses upgrades before any lease', () => {
     assert.equal(calls.tracked, 0);
   });
 
-  it('Scenario: Given an allowed upgrade without a session, or whose session lookup throws, when it arrives then it gets 401 or 503 and nothing is leased', async () => {
+  it('Scenario: Given an allowed upgrade without a session, or whose session lookup throws, when it arrives then it gets 401, 409 for a paused membership, or 503, and nothing is leased', async () => {
     for (const [verifiedSession, status] of [
       [async () => null, '401 Unauthorized'],
       [
@@ -96,6 +97,8 @@ describe('Feature: the worker proxy refuses upgrades before any lease', () => {
         },
         '503 Service Unavailable',
       ],
+      [async () => Promise.reject(pausedAccess('Acme')), '409 Conflict'],
+      [async () => Promise.reject(unknownAccess()), '503 Service Unavailable'],
     ]) {
       const { calls, deps: options } = deps({ verifiedSession });
       const target = socket();

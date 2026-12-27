@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createAuth, sessionCookie, clearCookie } = require('../lib/web-auth.cjs');
 const { createCompanies } = require('../lib/companies.cjs');
+const { createFileDocuments } = require('../lib/data/documents.cjs');
 
 const ISSUER = 'https://tenant.example.auth0.com/';
 // The issuer of the anonymous workspaces an earlier gateway saved in identities.json.
@@ -56,6 +57,97 @@ it('revokes all sessions of one exact organization identity while preserving per
   );
 });
 
+it('replaces a live session with one of another organization in one write, for the same person and never for longer', t => {
+  const root = directory(t);
+  let time = Date.now();
+  let writes = 0;
+  const files = createFileDocuments();
+  const documents = {
+    ...files,
+    write(...args) {
+      writes++;
+      return files.write(...args);
+    },
+  };
+  const auth = createAuth({ directory: root, now: () => time, documents });
+  const company = { slug: 'hp', name: 'HP', organizationId: 'org_Hp' };
+  const first = auth.establish(identity({ expiresAt: time + 5000 }));
+  const { tokenHash } = auth.authenticate(request(first.token));
+  assert.equal(auth.isLive(tokenHash), true);
+  writes = 0;
+  const second = auth.replace(tokenHash, { company });
+  assert.equal(writes, 1);
+  assert.equal(second.expiresAt, first.expiresAt);
+  assert.deepEqual(second.user, { ...first.user, id: second.user.id, company });
+  assert.notEqual(second.user.id, first.user.id);
+  assert.deepEqual([auth.isLive(tokenHash), auth.isLive(second.tokenHash)], [false, true]);
+  assert.equal(auth.authenticate(request(first.token)), null);
+  assert.equal(auth.authenticate(request(second.token)).tokenHash, second.tokenHash);
+  assert.equal(auth.replace(tokenHash, { company }), null, 'a session is replaced once');
+
+  const back = auth.replace(second.tokenHash);
+  assert.deepEqual(back.user, first.user, 'the personal profile is the one from before');
+  const renamed = { ...company, name: 'HP Inc.' };
+  const again = auth.replace(back.tokenHash, { company: renamed });
+  assert.deepEqual([again.user.id, again.user.company], [second.user.id, renamed]);
+  assert.match(sessionCookie(again), /^threatlint_session=/);
+
+  time += 5000;
+  assert.deepEqual([auth.isLive(again.tokenHash), auth.replace(again.tokenHash)], [false, null]);
+  assert.equal(auth.isLive('0'.repeat(64)), false);
+});
+
+it('signs out the session that took the place of the cookie’s, for a minute, and gives that cookie no access', t => {
+  let time = Date.now();
+  const auth = createAuth({ directory: directory(t), now: () => time });
+  const company = { slug: 'acme', name: 'Acme', organizationId: 'org_Acme' };
+  /** A session that was replaced twice: its first cookie, and the token hash of the last one. */
+  function replacedTwice() {
+    const { token } = auth.establish(identity({ expiresAt: time + 3600_000 }));
+    const second = auth.replace(auth.authenticate(request(token)).tokenHash, { company });
+    return { first: request(token), last: auth.replace(second.tokenHash).tokenHash };
+  }
+  const { first, last } = replacedTwice();
+  assert.equal(auth.authenticate(first), null);
+  assert.equal(auth.identity(auth.replacedProfile(first)).subject, identity().subject);
+  assert.equal(auth.logout(first), last);
+  assert.equal(auth.isLive(last), false);
+
+  const late = replacedTwice();
+  time += 60_000;
+  assert.equal(auth.replacedProfile(late.first), null);
+  assert.notEqual(auth.logout(late.first), late.last);
+  assert.equal(auth.isLive(late.last), true);
+});
+
+it('gives a session that goes on the name and email of the last sign-in, in both directions', t => {
+  const auth = createAuth({ directory: directory(t) });
+  const company = { slug: 'acme', name: 'Acme', organizationId: 'org_Acme' };
+  const older = auth.establish(identity({ company, displayName: 'Old name' }));
+  const newer = auth.establish(identity({ displayName: 'New name', email: 'new@example.test' }));
+  const { tokenHash } = auth.authenticate(request(older.token));
+  const back = auth.replace(tokenHash);
+  assert.deepEqual(back.user, newer.user);
+  const { user } = auth.replace(back.tokenHash, { company });
+  assert.deepEqual(
+    [user.id, user.displayName, user.email],
+    [older.user.id, 'New name', newer.user.email],
+  );
+  assert.equal(auth.authenticate(request(newer.token)).user.displayName, 'New name');
+});
+
+it('leaves the sessions it is told to when it revokes, and says which one a sign-out ended', t => {
+  const auth = createAuth({ directory: directory(t) });
+  const company = { slug: 'acme', name: 'Acme', organizationId: 'org_Acme' };
+  const [kept, ended] = [1, 2].map(() => auth.establish(identity({ company })));
+  const { tokenHash } = auth.authenticate(request(kept.token));
+  const exact = { issuer: ISSUER, subject: identity().subject, organizationId: 'org_Acme' };
+  auth.revoke({ ...exact, except: new Set([tokenHash]) });
+  assert.equal(auth.authenticate(request(ended.token)), null);
+  assert.equal(auth.logout(request(kept.token)), tokenHash);
+  assert.deepEqual([auth.isLive(tokenHash), auth.logout({ headers: {} })], [false, null]);
+});
+
 it('restores a stable issuer/subject profile without persisting provider or session tokens', t => {
   const root = directory(t),
     auth = createAuth({ directory: root });
@@ -63,8 +155,11 @@ it('restores a stable issuer/subject profile without persisting provider or sess
     'authenticate',
     'establish',
     'identity',
+    'isLive',
     'logout',
     'profile',
+    'replace',
+    'replacedProfile',
     'revoke',
   ]);
   const first = auth.establish(

@@ -489,4 +489,9 @@ function createGithubAccess({
   };
 }
 
-module.exports = { createGithubAccessCheck, createGithubAccess, GITHUB_ACCESS_TIMINGS: TIMINGS };
+module.exports = {
+  createGithubAccessCheck,
+  createGithubAccess,
+  isAbsent,
+  GITHUB_ACCESS_TIMINGS: TIMINGS,
+};

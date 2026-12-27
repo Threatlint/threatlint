@@ -34,6 +34,8 @@ const {
   databaseError,
 } = require('../shared-library/client.cjs');
 
+const { createTurns } = require('../turns.cjs');
+
 const TIMINGS = Object.freeze({
   /** How long a call may wait for a connection, a new one included. */
   connectMs: 5000,
@@ -215,22 +217,8 @@ function createProjectLink({
 
   // ── The GitHub access service ─────────────────────────────────────────────────────────────────
 
-  /** By person and action: the last call that waits or runs. */
-  const lines = new Map();
-
-  /** Runs work after every call before it with the same key. */
-  function inLine(key, work) {
-    const running = (lines.get(key) ?? Promise.resolve()).then(work);
-    const settled = running.then(
-      () => undefined,
-      () => undefined,
-    );
-    lines.set(key, settled);
-    void settled.then(() => {
-      if (lines.get(key) === settled) lines.delete(key);
-    });
-    return running;
-  }
+  /** The calls of one person for one action take turns. */
+  const inLine = createTurns();
 
   async function askService(actor, json, { secrets = [], timeout = settings.serviceMs } = {}) {
     const { action, organization } = json;

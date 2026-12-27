@@ -44,12 +44,15 @@ function claimedRole(roles) {
 /**
  * One gateway owns these files. Company scopes come only from verified organization membership.
  * Each scope's access.json is read and written through `documents` (the file adapter unless one is given).
+ * With membership (gateway/membership.cjs) the roles in organizations are the Supabase project's: no
+ * access.json, claim or THREATLINT_ADMIN_SUBJECTS has a say in them, and nothing here can change them.
  */
 function createAccessControl({
   directory,
   adminSubjects = process.env.THREATLINT_ADMIN_SUBJECTS,
   issuer: configuredIssuer,
   documents: documentsAdapter,
+  membership = null,
 } = {}) {
   if (!path.isAbsolute(directory || ''))
     throw new Error('Access-control storage requires an absolute gateway directory');
@@ -90,13 +93,12 @@ function createAccessControl({
       .replace(/[\x00-\x1f\x7f]/g, ' ')
       .trim()
       .slice(0, max);
+  const organizationsDirectory = path.join(directory, 'management', 'organizations');
   function companyDirectory(company) {
     if (!/^org_[A-Za-z0-9]{1,128}$/.test(company?.organizationId || ''))
       throw fail('A verified company is required', 401);
     return path.join(
-      directory,
-      'management',
-      'organizations',
+      organizationsDirectory,
       crypto.createHash('sha256').update(company.organizationId).digest('hex'),
     );
   }
@@ -107,6 +109,8 @@ function createAccessControl({
       : path.join(directory, 'management', 'personal', user.id);
   }
   function loadScope(scope) {
+    if (membership && path.dirname(scope) === organizationsDirectory)
+      throw new Error('The roles of organizations are in the Supabase project');
     if (scopes.has(scope)) return scopes.get(scope);
     const file = path.join(scope, 'access.json');
     let members = [],
@@ -242,6 +246,7 @@ function createAccessControl({
   }
   /** A permission check: role() raises the same 401, 403 and store errors as access(), without the member list. */
   function permissionsFor(user) {
+    if (membership && user.company) return membership.permissionsFor(user);
     const current = role(user);
     return { role: current, permissions: PERMISSIONS[current] };
   }
@@ -251,7 +256,7 @@ function createAccessControl({
       ...current,
       roles: ROLES,
       members:
-        current.role === 'administrator' && user.company
+        current.role === 'administrator' && user.company && !membership
           ? currentMembers(load(user)).map(publicMember)
           : [],
     };

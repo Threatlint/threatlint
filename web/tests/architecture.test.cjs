@@ -53,7 +53,10 @@ const KERNEL_LEAVES = Object.freeze([
 const TRANSPORT_PACKAGES = Object.freeze(['express', 'ws', 'zod']);
 const TRANSPORT_SCOPES = Object.freeze(['@modelcontextprotocol/', '@auth0/']);
 /** The composition root, besides the entry files, that mounts route modules. */
-const ROUTE_MOUNTERS = Object.freeze(['lib/management-gateway.cjs']);
+const ROUTE_MOUNTERS = Object.freeze([
+  'lib/gateway/organization-routes.cjs',
+  'lib/management-gateway.cjs',
+]);
 const BUILTINS = new Set(builtinModules);
 const REASON_PLACEHOLDER = 'TODO: say why this cycle is acceptable and which change removes it';
 

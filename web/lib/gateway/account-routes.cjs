@@ -25,6 +25,9 @@ const SEND_FILE = { dotfiles: 'allow' };
  * (web-server.cjs): once the database has it the answer is { ok: true }; otherwise it is still a success, { ok: true, saved: false, warning }, because
  * the session is ended and the cookie goes either way and the browser must go on to end the identity
  * provider's session. A sign-out the database refuses outright changes nothing and is answered 503.
+ * With organizationsInSupabase everybody signs in for themselves and opens an organization afterwards
+ * (organization-routes.cjs), and /c/:slug is only the session's own organization: every other one goes to
+ * /login, whether there is such an organization or not. sessionEnded(tokenHash) is told which session ended.
  */
 function registerAccountRoutes(
   app,
@@ -49,6 +52,8 @@ function registerAccountRoutes(
     tenantOrigin,
     secure,
     supabaseUsers = null,
+    organizationsInSupabase = false,
+    sessionEnded = () => {},
     log = line => console.error(line),
   },
 ) {
@@ -75,7 +80,7 @@ function registerAccountRoutes(
         permissions: current.permissions,
         ...(current.permissions.review
           ? {}
-          : { explanation: viewerText(session.user.company.name) }),
+          : { explanation: current.explanation ?? viewerText(session.user.company.name) }),
       });
     } catch (error) {
       next(error);
@@ -100,6 +105,14 @@ function registerAccountRoutes(
             error: 'Sign in with GitHub to use Threatlint.',
           });
         }
+        if (
+          organizationsInSupabase &&
+          (claims.org_id !== undefined || req.headers['x-threatlint-company'] !== undefined)
+        )
+          return res.status(403).json({
+            error: 'Sign in without an organization, then open it here.',
+            code: 'organization_sign_in_off',
+          });
         const identity = await auth0Client.getUserInfo({
           accessToken: req.auth0.token,
           expectedSubject: claims.sub,
@@ -157,7 +170,7 @@ function registerAccountRoutes(
             })
             .catch(error => log(`${error.message}; it is tried again at the next sign-in.`));
         // Only the verified issuer + subject determines ownership; email never links profiles.
-        auth.logout(req);
+        sessionEnded(auth.logout(req));
         expireTunnels();
         res
           .set('Set-Cookie', sessionCookie(result, { secure }))
@@ -174,12 +187,14 @@ function registerAccountRoutes(
   app.post('/auth/logout', async (req, res, next) => {
     try {
       const profile = req.headers['x-threatlint-profile'];
-      if (profile !== undefined && activeSession(req)?.user.id !== profile)
+      // Another tab may just have opened an organization: this page then still means the profile before.
+      const current = activeSession(req)?.user.id ?? auth.replacedProfile(req);
+      if (profile !== undefined && current !== profile)
         return res.status(409).json({
           error: 'Your active profile changed. Reload this page.',
           code: 'profile_changed',
         });
-      auth.logout(req);
+      sessionEnded(auth.logout(req));
       expireTunnels();
       res.set('Set-Cookie', clearCookie({ secure }));
       const warning = await saved('You are signed out on this gateway.', { signOut: true });
@@ -353,10 +368,12 @@ function registerAccountRoutes(
     next();
   });
   app.get(['/c/:slug', '/c/:slug/', '/c/:slug/login'], (req, res, next) => {
-    const company = companies.get(req.params.slug);
-    if (!company) return res.status(404).send('Company workspace not found');
     const session = activeSession(req);
-    if (session?.user.company?.organizationId !== company.organizationId)
+    const own = session?.user.company;
+    if (organizationsInSupabase && own?.slug !== req.params.slug) return res.redirect('/login');
+    const company = organizationsInSupabase ? own : companies.get(req.params.slug);
+    if (!company) return res.status(404).send('Company workspace not found');
+    if (own?.organizationId !== company.organizationId)
       return res.sendFile(path.join(PUBLIC, 'login.html'), SEND_FILE);
     // False positive: a path of this site, with the saved slug that validSlug (companies.cjs) checked.
     // nosemgrep: javascript.express.web.tainted-redirect-express.tainted-redirect-express

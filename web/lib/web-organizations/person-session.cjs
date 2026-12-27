@@ -20,7 +20,8 @@
  *   never with the project's lastOrgId, which another device may have set.
  * - A step of the modules (open, create, accept, leave, "Not now") or a sync may change what is open here.
  *   openChange() says so afterwards: null, or { organization: id | null, isLost } with isLost for a loss
- *   that the person did not ask for. Whoever runs the web app then replaces or ends the browser session.
+ *   that the person did not ask for. The gateway then replaces or ends the browser session
+ *   (../gateway/organization-routes.cjs).
  *   Wait until the step has ended: it fails when its session goes before.
  * - load() runs the first sync, once. Without a record the person has just signed in, so that one looks at
  *   GitHub in full, as after a sign-in on a computer. hasAnswer() says whether the project ever answered one: before that
