@@ -119,7 +119,7 @@ Threatlint signs members in with the **code** from the email, never with a link.
 
    Do not use **Invite**. An invited user stays unconfirmed until they open the invitation link. Until then, requesting a code fails with "Your account is not confirmed yet".
 
-   If the member signs in to a Threatlint web gateway with GitHub, and that gateway holds this project's secret key, the gateway has already created this user for their verified email. Skip to the next step. See [Create Supabase users on sign-in](../../docs/web-app.md#create-supabase-users-on-sign-in).
+   If the member signs in to a Threatlint web gateway with GitHub, and that gateway has this project with `THREATLINT_SUPABASE_CREATE_USERS=1`, the gateway has already created this user for their verified email. Skip to the next step. See [Create Supabase users on sign-in](../../docs/web-app.md#create-supabase-users-on-sign-in).
 
 2. In the SQL editor, give the member the name every member will see:
 
@@ -528,7 +528,19 @@ order by m.id desc;
 
 ### Sign-in with GitHub only
 
-A person is their GitHub account, and an account that can also sign in another way is refused (`not_signed_in`). Supabase links a GitHub sign-in to an existing user with the same verified email address, so a member of this library who signs in with GitHub keeps their email sign-in too. Remove the other sign-in methods of every user who has GitHub; the users and everything else stay:
+A person is their GitHub account, and an account that can also sign in another way is refused (`not_signed_in`). Supabase links a GitHub sign-in to an existing user with the same verified email address, so a member of this library who signs in with GitHub keeps their email sign-in too. A web gateway with `THREATLINT_SUPABASE_CREATE_USERS=1` also makes users with an email sign-in; leave that setting off for this project.
+
+Count the accounts first. This reads only, and shows numbers, never a person. `refused_now` can sign in with GitHub and in another way; `refused_later` has no GitHub sign-in yet and is refused once Supabase links one:
+
+```sql
+select
+  (select count(*) from (select user_id from auth.identities group by user_id
+    having bool_or(provider = 'github') and bool_or(provider <> 'github')) a) as refused_now,
+  (select count(*) from (select user_id from auth.identities group by user_id
+    having not bool_or(provider = 'github')) b) as refused_later;
+```
+
+If `refused_now` is not 0, remove the other sign-in methods of every user who has GitHub; the users and everything else stay:
 
 ```sql
 delete from auth.identities i

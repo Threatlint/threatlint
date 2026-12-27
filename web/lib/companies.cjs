@@ -137,6 +137,8 @@ function createCompanies({
     forOrganization: id => (typeof id === 'string' ? byOrganization.get(id) || null : null),
     publicCompany,
     remember,
+    /** Every organization with its Auth0 organization id: for the gateway, never for a page. */
+    all: () => Object.freeze([...byOrganization.values()]),
     list: () => Object.freeze([...bySlug.values()].map(publicCompany)),
   });
 }

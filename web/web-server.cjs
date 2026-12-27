@@ -24,7 +24,7 @@ const { createRateLimiter } = require('./lib/gateway/rate-limits.cjs');
 const { createLiveSessions } = require('./lib/gateway/live-sessions.cjs');
 const { registerMemberRoutes } = require('./lib/gateway/member-routes.cjs');
 const { registerAccountRoutes } = require('./lib/gateway/account-routes.cjs');
-const { supabaseUsersConfig, createSupabaseUsers } = require('./lib/supabase-users.cjs');
+const { createUsersConfig, createSupabaseUsers } = require('./lib/supabase-users.cjs');
 const { createWorkerProxy } = require('./lib/gateway/worker-proxy.cjs');
 const { webOrigin, originAllowed } = require('./lib/gateway/origin-policy.cjs');
 const { requestPath, withoutParameter } = require('./lib/gateway/request-path.cjs');
@@ -50,10 +50,13 @@ function createWebApp(options = {}) {
   );
   const logLine = typeof options.log === 'function' ? options.log : line => console.error(line);
   const configuration = auth0Configuration(origin, options.auth0, process.env, logLine);
-  // GitHub sign-ins get a Supabase Auth user (lib/supabase-users.cjs) when the gateway holds
-  // the team library's secret key. options.supabaseUsers replaces the environment's settings; false is off.
+  // GitHub sign-ins get a Supabase Auth user (lib/supabase-users.cjs) only when
+  // THREATLINT_SUPABASE_CREATE_USERS is 1. options.supabaseUsers replaces the environment's settings;
+  // false is off.
   const supabaseProject =
-    options.supabaseUsers === undefined ? supabaseUsersConfig() : options.supabaseUsers || null;
+    options.supabaseUsers === undefined
+      ? createUsersConfig(process.env, logLine)
+      : options.supabaseUsers || null;
   const authShutdown = new AbortController();
   const tenantOrigin = `https://${configuration.domain}`;
   const csp = `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss: ${tenantOrigin}; frame-src ${tenantOrigin}; worker-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
