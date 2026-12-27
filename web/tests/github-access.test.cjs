@@ -65,7 +65,7 @@ const PAUSED =
  * GitHub, 'status' and 'connect' for the function's other actions, 'sync' for a sync. service answers for the
  * function when it is set, and network for the project and the function; checkMs is the longest look at GitHub.
  */
-async function setup(t, { checkMs = 5000, ...options } = {}) {
+async function setup(t, { checkMs = 5000, onAccessChanged, ...options } = {}) {
   const project = await startOrganizationsProject(t, options);
   const { stub } = project;
   let time = Date.now();
@@ -108,7 +108,9 @@ async function setup(t, { checkMs = 5000, ...options } = {}) {
     });
     const parts = { session, organizations };
     parts.members = createOrganizationMembers({ ...common, session, organizations, lookup });
-    parts.githubAccess = createGithubAccess({ ...common, session, organizations, check });
+    parts.githubAccess = createGithubAccess({
+      ...{ ...common, session, organizations, check, onAccessChanged },
+    });
     made.push(parts);
     return Object.assign(context, parts, { client });
   };
@@ -896,8 +898,10 @@ describe('Feature: the link to a GitHub organization', () => {
     refused(await context.post(`${BASE}/role`, context.acme, { role: 'viewer' }), 403, 'forbidden');
   });
 
-  it('Scenario: Given answers that were lost, when the link is made, changed or ended, then the project is read, and the change counts', async t => {
-    const context = await unlinked(t);
+  it('Scenario: Given answers that were lost, when the link is made, changed or ended, then the project is read, the change counts, and a server is told of each', async t => {
+    const told = [];
+    const onAccessChanged = org => told.push(org);
+    const context = await unlinked(t, 'administrator', { onAccessChanged });
     const { acme } = context;
     owning(context);
     context.service = async (url, init) => {
@@ -914,6 +918,9 @@ describe('Feature: the link to a GitHub organization', () => {
     loseAnswer(context, 'threatlint_unlink_github');
     const ended = await context.post(`${BASE}/disconnect`, acme);
     assert.deepEqual([ended.status, ended.body.link], [200, null]);
+    assert.deepEqual(told, Array(3).fill(acme.id));
+    await context.read(acme);
+    assert.equal(told.length, 3, 'a read is not told');
   });
 
   const conflict = text => refusing(400, 'P0001', `conflict: ${text}`);

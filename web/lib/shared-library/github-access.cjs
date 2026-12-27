@@ -344,6 +344,7 @@ function createGithubAccess({
   client,
   organizations,
   check,
+  onAccessChanged = null,
   log = message => console.error(message),
   timings = {},
 } = {}) {
@@ -353,6 +354,7 @@ function createGithubAccess({
     client,
     organizations,
     what: 'access through GitHub',
+    onAccessChanged,
     log,
   });
 

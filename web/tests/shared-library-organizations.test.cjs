@@ -91,7 +91,7 @@ function within(work, what, ms = 5000) {
  * A project and a Workbench's session with its organizations. offline cuts the network; late(name)
  * keeps the next answer of a function, already given by the project, on its way until release().
  */
-async function setup(t, options) {
+async function setup(t, { onAccessChanged, ...options } = {}) {
   const project = await startOrganizationsProject(t, options);
   const { stub } = project;
   let time = Date.now();
@@ -150,7 +150,9 @@ async function setup(t, options) {
       timers,
       membershipRetryMs: 5,
     });
-    const organizations = createOrganizations({ session, client, now: clock, timers, log });
+    const organizations = createOrganizations({
+      ...{ session, client, now: clock, timers, log, onAccessChanged },
+    });
     made.push({ session, organizations });
     Object.assign(context, { session, organizations, client });
     return context;
@@ -227,8 +229,8 @@ function fullDisk(t, { file }, writes = 0) {
 }
 
 /** octocat in Acme (analyst) and Beta (viewer), Acme open here. */
-async function inAcme(t, { open = true } = {}) {
-  const context = await setup(t);
+async function inAcme(t, { open = true, ...options } = {}) {
+  const context = await setup(t, options);
   const acme = context.project.organization({ name: 'Acme' });
   const beta = context.project.organization({ name: 'Beta' });
   context.project.member(acme, OCTOCAT, 'analyst');
@@ -634,6 +636,29 @@ describe('Feature: an administrator deletes the open organization', () => {
       delete context.stub.failures.sync_me;
       await next(context);
       assertDeleted(context, how);
+    }
+  });
+
+  it('Scenario: Given a server that listens, when an organization is left or deleted, with or without an answer, then it is told once the outcome is known, and not of a refusal', async t => {
+    for (const isLost of [false, true]) {
+      const told = [];
+      const onAccessChanged = org => told.push([org, context.organizations.active()]);
+      const context = await inAcme(t, { onAccessChanged });
+      const { acme, beta, project, organizations } = context;
+      await refused(
+        organizations.deleteOrganization({ organization: acme.id, name: 'Acme' }),
+        403,
+        'forbidden',
+      );
+      assert.deepEqual(told, []);
+      if (isLost) project.loseAnswer(LEAVE);
+      await organizations.leave(acme.id);
+      assert.deepEqual(told.splice(0), [[acme.id, null]]);
+      project.member(beta, OCTOCAT, 'administrator');
+      await organizations.open(beta.id);
+      if (isLost) project.loseAnswer(DELETE);
+      await organizations.deleteOrganization({ organization: beta.id, name: 'Beta' });
+      assert.deepEqual(told, [[beta.id, null]]);
     }
   });
 

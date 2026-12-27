@@ -278,13 +278,15 @@ function endedNotice(row, before, after) {
 
 /**
  * session is createSharedSession's, client its Supabase client, organizations createOrganizations'
- * (active(), lostAccess() and pausedRefusal()), and lookup createGitHubLookup's.
+ * (active(), lostAccess() and pausedRefusal()), and lookup createGitHubLookup's. onAccessChanged is told
+ * of every change (access-changes.cjs).
  */
 function createOrganizationMembers({
   session,
   client,
   organizations,
   lookup,
+  onAccessChanged = null,
   now = Date.now,
   log = message => console.error(message),
 } = {}) {
@@ -294,7 +296,14 @@ function createOrganizationMembers({
   if (typeof organizations?.lostAccess !== 'function')
     throw new TypeError('The members need the organizations');
   if (typeof lookup?.find !== 'function') throw new TypeError('The members need the GitHub lookup');
-  const turns = createOrganizationTurns({ session, client, organizations, what: 'members', log });
+  const turns = createOrganizationTurns({
+    session,
+    client,
+    organizations,
+    what: 'members',
+    onAccessChanged,
+    log,
+  });
   const { requirePerson } = turns;
   /** What this sign-in found and added: { epoch, org, found, added }, or null. */
   let memory = null;
