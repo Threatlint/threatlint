@@ -10,7 +10,7 @@ function registerOrganizationModelRoutes(
   app,
   { organizationModel, log = message => console.error(message) },
 ) {
-  const step = routeSteps(organizationModel, log);
+  const step = routeSteps(() => organizationModel, log);
   app.get(
     '/api/organization-model',
     step(() => organizationModel.status()),

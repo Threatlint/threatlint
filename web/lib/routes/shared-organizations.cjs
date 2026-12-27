@@ -43,23 +43,30 @@
  */
 const { routeSteps } = require('../shared-library/route-step.cjs');
 
-/** shared: the shared library (createSharedLibrary), or null when none is configured. */
+/**
+ * shared: the shared library (createSharedLibrary), or null when none is configured. sharedFor(req)
+ * answers it instead where each request has a person of its own.
+ */
 function registerSharedOrganizationRoutes(
   app,
-  { shared = null, log = message => console.error(message) } = {},
+  { shared = null, sharedFor = () => shared, log = message => console.error(message) } = {},
 ) {
-  const step = routeSteps(shared, log);
+  const step = routeSteps(sharedFor, log);
   const route = (name, work) => app.post(`/api/shared-library/organizations/${name}`, step(work));
-  route('refresh', ({ check, now }) =>
+  route('refresh', ({ check, now }, req, shared) =>
     shared.organizations.refresh({ check: check === true, now: now === true }),
   );
-  route('create', ({ name, request }) => shared.organizations.create({ name, request }));
-  route('accept', ({ organization }) => shared.organizations.accept(organization));
-  route('decline', ({ organization }) => shared.organizations.decline(organization));
-  route('open', ({ organization }) => shared.organizations.open(organization));
-  route('leave', ({ organization }) => shared.organizations.leave(organization));
-  route('delete', ({ organization, name }) => shared.organizations.delete({ organization, name }));
-  route('not-now', () => shared.organizations.notNow());
+  route('create', ({ name, request }, req, shared) =>
+    shared.organizations.create({ name, request }),
+  );
+  route('accept', ({ organization }, req, shared) => shared.organizations.accept(organization));
+  route('decline', ({ organization }, req, shared) => shared.organizations.decline(organization));
+  route('open', ({ organization }, req, shared) => shared.organizations.open(organization));
+  route('leave', ({ organization }, req, shared) => shared.organizations.leave(organization));
+  route('delete', ({ organization, name }, req, shared) =>
+    shared.organizations.delete({ organization, name }),
+  );
+  route('not-now', (body, req, shared) => shared.organizations.notNow());
 }
 
 module.exports = { registerSharedOrganizationRoutes };

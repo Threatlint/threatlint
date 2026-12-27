@@ -70,7 +70,7 @@ function registerOrganizationIntegrationRoutes(
     log = message => console.error(message),
   },
 ) {
-  const step = routeSteps(configuration, log);
+  const step = routeSteps(() => configuration, log);
   const routes = express.Router();
 
   const refuse = error => step(() => Promise.reject(error));

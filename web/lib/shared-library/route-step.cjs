@@ -37,13 +37,18 @@ function answerable(error, log) {
 const bodyOf = req =>
   req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
 
-/** step(work) is a route handler that answers what work(body, req) does, as the header says. */
-function routeSteps(shared, log) {
+/**
+ * step(work) is a route handler that answers what work(body, req, shared) does, as the header says.
+ * sharedFor(req) answers what the steps of this request work with, or null when there is none: on a
+ * person's computer the same for every request, on a server that of the person who sent it.
+ */
+function routeSteps(sharedFor, log) {
   return work =>
     handle(async req => {
-      if (!shared) throw refusal(OFF, 409, 'shared_library_off');
       try {
-        return await work(bodyOf(req), req);
+        const shared = await sharedFor(req);
+        if (!shared) throw refusal(OFF, 409, 'shared_library_off');
+        return await work(bodyOf(req), req, shared);
       } catch (error) {
         throw answerable(error, log);
       }
