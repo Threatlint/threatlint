@@ -659,6 +659,54 @@ def test_given_a_push_to_dev_when_the_pull_request_is_opened_then_there_is_never
     assert created is (not opened and files > 0)
 
 
+@POSIX_SHELL
+@pytest.mark.parametrize("stack", ["", "62"], ids=["alone", "stacked"])
+def test_given_a_dependabot_pull_request_into_main_when_moved_then_it_leaves_its_stack_first(
+    tmp_path, stack
+):
+    fakes = fake_bin(
+        tmp_path,
+        "gh",
+        'printf "%s\\n" "$*" >> "$FAKE_GH_LOG"\ncase "$*" in\n'
+        '  *" --jq "*) printf "%s" "$FAKE_STACK" ;;\nesac\n',
+    )
+    env = shell_env(
+        tmp_path,
+        fakes,
+        FAKE_GH_LOG=(tmp_path / "gh.log").as_posix(),
+        FAKE_STACK=stack,
+        GITHUB_REPOSITORY="fixture/repo",
+        GITHUB_STEP_SUMMARY=(tmp_path / "summary.md").as_posix(),
+        NUMBER="59",
+    )
+    step = step_named(read(DEV_TO_MAIN), "dependabot-to-dev", "Change the base branch to dev")
+
+    result = run_shell(value(step, "run", 8), tmp_path, env, shell_bash=True)
+
+    assert result.returncode == 0, result.stderr
+    changes = [
+        line
+        for line in (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()
+        if "--method" in line
+    ]
+    unstack = "api --method POST repos/fixture/repo/stacks/62/unstack --silent"
+    move = "api --method PATCH repos/fixture/repo/pulls/59 -f base=dev --silent"
+    assert changes == ([unstack, move] if stack else [move])
+
+
+def test_given_dev_to_main_when_read_then_only_dependabots_own_pull_requests_are_moved():
+    text = read(DEV_TO_MAIN)
+    job = jobs(text)["dependabot-to-dev"]
+
+    # "edited" is the event of a base branch that GitHub or a person changed.
+    assert "types: [opened, reopened, synchronize, edited]" in value(
+        value(text, "on", 0), "pull_request", 0
+    )
+    assert "github.event.pull_request.user.login == 'dependabot[bot]'" in job
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in job
+    assert mapping(value(job, "permissions", 4)) == {"pull-requests": "write"}
+
+
 def test_given_the_required_checks_when_a_push_reaches_dev_then_each_runs_on_its_commit():
     # A workflow opens the pull request into main, so the checks of its own events wait for a person.
     for name in (DEV_TO_MAIN, "security-gate.yml", "semgrep.yml", "tests.yml"):

@@ -8,7 +8,7 @@
  * (switch.cjs). Not signed in, everything stays local with npm start, as before, and the desktop app
  * starts nothing (lib/desktop-access.cjs, which asks signedIn()).
  *
- *   createSharedLibrary({ storageDir, localLibrary, scanImports, integrations, log }) -> null | {
+ *   createSharedLibrary({ storageDir, localLibrary, scanImports, integrations, network, log }) -> null | {
  *     method,     'email' or 'github': the project's sign-in method
  *     active(),   signed in as a member, consent answered; or an organization is open (0004)
  *     signedIn(), a sign-in is stored here that can be read and is not known to be no member's. The
@@ -41,7 +41,7 @@
  *     organizationData(): the open organization's data (organization-reads.cjs), which Metrics counts;
  *                 null with none open
  *     configuration: { open(), read, save, remove, setDefault, chooseModel, allowWebModel, history,
- *                 modelConnection }: the connections of the open organization, the choice of its
+ *                 listModels }: the connections of the open organization, the choice of its
  *                 model, and whether the web app may use it (organization-configuration.cjs), what
  *                 lib/routes/organization-integrations.cjs answers; organizationModel(org), which
  *                 lib/organization-model.cjs reads; and list(org) and use(org, id, purpose), which
@@ -119,6 +119,7 @@ function createSharedLibrary({
   localLibrary,
   scanImports = null,
   integrations = {},
+  network = {},
   log = message => console.error(message),
   env = process.env,
   config = sharedLibraryConfig(env),
@@ -223,6 +224,7 @@ function createSharedLibrary({
       session,
       client,
       organizations,
+      network,
       log,
     });
     parts = {
@@ -443,7 +445,7 @@ function createSharedLibrary({
       chooseModel: async (org, choice) => build().configuration.chooseModel(org, choice),
       allowWebModel: async (org, choice) => build().configuration.allowWebModel(org, choice),
       organizationModel: async org => build().configuration.organizationModel(org),
-      modelConnection: async (org, form) => build().configuration.modelConnection(org, form),
+      listModels: async (org, form) => build().configuration.listModels(org, form),
       list: async org => build().configuration.list(org),
       use: async (org, id, purpose) => build().configuration.use(org, id, purpose),
     },

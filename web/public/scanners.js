@@ -98,7 +98,7 @@
 
   // ── Settings ─────────────────────────────────────────────────────────────
   // The forms are shown in the connect sub-card of Settings → Integrations
-  // (management-integrations.js), which threatlint:integration-status and
+  // (management-integration-forms.js), which threatlint:integration-status and
   // threatlint:integration-connected keep in step. A saved token shows as this placeholder, never as
   // a value; a blank token keeps it.
   const MASK = '••••••••••••';

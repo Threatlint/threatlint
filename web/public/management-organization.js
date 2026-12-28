@@ -6,13 +6,19 @@
 // (web/lib/routes/organization-integrations.cjs); management-connections.js hands every answer to
 // take(). While an organization is open but not read, or cannot be read, the page shows nothing of this
 // computer in its place. Without an organization the page is the person's own, as before.
-// management.js calls createOrganizationPanel once and passes, by name, every page global and
-// helper these functions use; no browser global but window is defined here (see
+// management-connection-view.js calls createOrganizationPanel once for each view and passes, by name,
+// every page global and helper these functions use. opened is the organization the view starts with, or
+// null; replacedByNote names what its note stands in place of, and receivedPlace is where Roles &
+// access says what a computer received; no browser global but window is defined here (see
 // eslint.config.cjs). No answer holds a secret, so none is shown.
 (window.ThreatlintManagement ||= {}).createOrganizationPanel = function createOrganizationPanel({
   $,
   document,
   profile,
+  path,
+  opened,
+  replacedByNote,
+  receivedPlace,
   state,
   api,
   node,
@@ -22,16 +28,15 @@
   providerFor,
   renderConnections,
 }) {
-  const CONNECTIONS = '/api/management/connections';
-  // Until the first answer the page knows the open organization from the profile, and may change nothing.
-  if (profile?.organization)
-    state.organization = { ...profile.organization, canChange: false, unread: true };
+  const CONNECTIONS = `${path}/connections`;
+  // Until the first answer the page knows only which organization is open, and may change nothing.
+  if (opened) state.organization = { ...opened, canChange: false, unread: true };
   const current = () => state.organization;
   /** Whether the person may change connections here: their own, or the organization's. */
   const mayChange = () => can('manageSettings') && current()?.canChange !== false;
-  /** path for a change; it names the organization this page shows, so it never lands in another. */
-  const placed = path =>
-    current() ? `${path}?organization=${encodeURIComponent(current().id)}` : path;
+  /** url for a change; it names the organization this page shows, so it never lands in another. */
+  const placed = url =>
+    current() ? `${url}?organization=${encodeURIComponent(current().id)}` : url;
 
   // ── Who and when ─────────────────────────────────────────────────────────────────────────────
 
@@ -165,7 +170,6 @@
   let toldOf = '';
   async function showReceivedBy({ detail }) {
     const { organization, member } = detail;
-    const place = $('organization-access-received');
     const usesConnections = member.role !== null && member.role !== 'viewer';
     const person = `${organization} ${member.githubId || member.login}`;
     if (usesConnections && person !== toldOf) return;
@@ -173,8 +177,8 @@
     const change = ++changes;
     const show = (...parts) => {
       if (change !== changes) return;
-      place.hidden = !parts.length;
-      place.replaceChildren(...parts);
+      receivedPlace.hidden = !parts.length;
+      receivedPlace.replaceChildren(...parts);
     };
     show();
     if (organization !== current()?.id || !member.login || usesConnections) return;
@@ -213,8 +217,7 @@
 
   /** Shows text about the open organization in place of what is said of this computer's connections. */
   function renderNote(text) {
-    for (const own of ['integration-settings-about', 'management-scope'])
-      $(own).hidden = Boolean(current());
+    for (const own of replacedByNote) $(own).hidden = Boolean(current());
     $('organization-note').hidden = !text;
     $('organization-note').textContent = text;
   }

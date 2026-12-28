@@ -13,7 +13,10 @@
 // every place a script sets href, src, poster, srcset, formAction or ping, sets one with
 // setAttribute or Object.assign, opens a window or moves location is listed in URL_SINKS for its
 // file with why its URL is safe, so a problem names the file and line of a new sink. A step that
-// moves a sink or a request edits the table in the same commit.
+// moves a sink or a request edits the table in the same commit. Which app: only web-profile.js asks
+// whether this is the web app (profile.web); every other script takes what the page can do from the
+// server's answers, but for the lines WEB_QUESTIONS counts (rule R5; R1 to R4, the same for the
+// server, are in architecture.test.cjs).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -912,6 +915,112 @@ describe('Feature: every URL a script sets is listed with why it is safe', () =>
     assert.deepEqual(urlSinkProblems({ 'a.js': '' }, inventory), [
       'URL_SINKS lists a.js: link.href = checkedHttpsUrl(value) once more than a.js holds it: ' +
         'remove it',
+    ]);
+  });
+});
+
+/** The script that knows which app it is in. */
+const PROFILE = 'web-profile.js';
+const TRANSPORT = 'how to reach this app, or its sign-in';
+const OFFER = 'what this app offers or says, which the server is to answer';
+/** Lines outside PROFILE that ask whether this is the web app, by file, and why. The list only shrinks. */
+const WEB_QUESTIONS = {
+  'app.js': { count: 5, why: `${TRANSPORT}, and ${OFFER}` },
+  'aws-sign-in.js': { count: 1, why: OFFER },
+  'insights.js': { count: 1, why: OFFER },
+  'management-github-access.js': { count: 1, why: TRANSPORT },
+  'management-integrations.js': { count: 2, why: OFFER },
+  'management-members.js': { count: 3, why: OFFER },
+  'management.js': { count: 1, why: TRANSPORT },
+  'model-settings.js': { count: 7, why: OFFER },
+  'organization-decisions.js': { count: 1, why: OFFER },
+  'platform-controls.js': { count: 2, why: TRANSPORT },
+  'runtime-request.js': { count: 1, why: OFFER },
+  'scan-import.js': { count: 1, why: OFFER },
+  'shared-library.js': { count: 1, why: OFFER },
+  'shared-organizations.js': { count: 1, why: OFFER },
+  'workbench-reports.js': { count: 2, why: OFFER },
+};
+
+const PROFILES = new Set(['profile', 'ThreatlintProfile']);
+
+/** Whether an expression is the profile, by its name; one with a fallback (profile || {}) too. */
+function isProfile(node) {
+  if (node?.type === 'ChainExpression') return isProfile(node.expression);
+  if (node?.type === 'LogicalExpression') return isProfile(node.left);
+  return PROFILES.has(node?.type === 'Identifier' ? node.name : staticName(node));
+}
+
+/** What a pattern takes apart, as [pattern, whether that is the profile], or null. */
+function takenApart(node) {
+  if (node.type === 'VariableDeclarator') return [node.id, isProfile(node.init)];
+  if (node.type === 'AssignmentExpression' || node.type === 'AssignmentPattern')
+    return [node.left, isProfile(node.right)];
+  if (node.type !== 'Property') return null;
+  const pattern = node.value.type === 'AssignmentPattern' ? node.value.left : node.value;
+  return [pattern, !node.computed && PROFILES.has(node.key.name ?? node.key.value)];
+}
+
+/**
+ * The lines on which a script reads web of a profile: profile.web, ThreatlintProfile?.web, or web
+ * taken out of either by a pattern, as in const { web } = profile.
+ */
+function webQuestions(source) {
+  const lines = new Set();
+  walk(parse(source), node => {
+    if (staticName(node) === 'web' && isProfile(node.object))
+      lines.add(node.property.loc.start.line);
+    const [pattern, ofProfile] = takenApart(node) ?? [];
+    if (!ofProfile || pattern.type !== 'ObjectPattern') return;
+    for (const { type, computed, key } of pattern.properties)
+      if (type === 'Property' && !computed && (key.name ?? key.value) === 'web')
+        lines.add(key.loc.start.line);
+  });
+  return [...lines];
+}
+
+/** The files of { file: source } that ask more or less often than the table says. */
+function webQuestionProblems(sources, table = WEB_QUESTIONS) {
+  const files = new Set([...Object.keys(sources), ...Object.keys(table)]);
+  return [...files]
+    .filter(file => file !== PROFILE)
+    .map(file => ({ file, lines: webQuestions(sources[file] ?? ''), entry: table[file] }))
+    .filter(({ lines, entry }) => lines.length !== (entry?.count ?? 0))
+    .map(
+      ({ file, lines, entry }) =>
+        `${file} asks profile.web on ${lines.length} line(s) (${lines.join(', ')}), ` +
+        `WEB_QUESTIONS says ${entry?.count ?? 0}`,
+    );
+}
+
+describe('Feature: a page asks what it can do, not which app it is in', () => {
+  it('Scenario: Given every script in web/public, when parsed, then only web-profile.js and the counted lines of WEB_QUESTIONS ask for the web app, each with a reason', () => {
+    const sources = Object.fromEntries(scripts().map(file => [file, read(file)]));
+    assert.deepEqual(webQuestionProblems(sources), []);
+    assert.ok(webQuestions(read(PROFILE)).length, `${PROFILE} still says which app it is`);
+    for (const [file, { why }] of Object.entries(WEB_QUESTIONS)) assert.ok(why, `${file} says why`);
+  });
+
+  it('Scenario: Given a new question, one that is gone, and web of something else, when compared with a table, then the first two are reported', () => {
+    const table = { 'b.js': { count: 1, why: 'x' }, 'c.js': { count: 1, why: 'x' } };
+    const taken = [
+      'const { web } = profile;',
+      'const { storage, web: isWeb = false } = window.ThreatlintProfile || {};',
+      '({ web } = window?.ThreatlintProfile);',
+      'const show = ({ profile: { web } }) => web;',
+      'const { web: other } = status, { webOrganization } = profile, { [web]: x } = profile;',
+    ];
+    const sources = {
+      'a.js': 'if (profile?.web) x();\nconst web = () => window.ThreatlintProfile?.web === true;',
+      'b.js': 'if (!profile.web) x();',
+      'c.js': 'status.web.allowed; profile.webOrganization; // profile.web',
+      'd.js': taken.join('\n'),
+      [PROFILE]: 'profile.web = true;',
+    };
+    assert.deepEqual(webQuestionProblems(sources, table), [
+      'a.js asks profile.web on 2 line(s) (1, 2), WEB_QUESTIONS says 0',
+      'c.js asks profile.web on 0 line(s) (), WEB_QUESTIONS says 1',
+      'd.js asks profile.web on 4 line(s) (1, 2, 3, 4), WEB_QUESTIONS says 0',
     ]);
   });
 });

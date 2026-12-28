@@ -14,11 +14,8 @@
  *                     organization_changed; so nothing is switched under it. turn is
  *     { who, org, open, call(function, args), sync(), change({ send, read, shown, own }) }
  *     sync()    never fails. It does not look at GitHub first (session.cjs githubAccess 'none')
- *     change()  sends a change and answers read() after it. When the project's answer was lost, that
- *               is the answer only if shown(read()) finds that the change was made all the same; when
- *               the change was made and cannot be read again, 503 list_not_read, so nobody takes it for
- *               one that failed. own: the change is of the caller's own role, so a sync brings the
- *               status along
+ *     change()  sends a change and answers read() after it, as change-and-read.cjs says. own: the
+ *               change is of the caller's own role, so a sync brings the status along
  *   Refusals are HttpErrors by organizationFailure() (organizations.cjs), whose step and login they
  *   are given. A refusal of the role syncs, so the status read next is right; one of the membership is
  *   only told as lost access once organizations.lostAccess() has confirmed it. When the membership is
@@ -34,37 +31,14 @@ const { HttpError } = require('../http.cjs');
 const { SupabaseError } = require('./client.cjs');
 const { TEXTS, UNAVAILABLE } = require('./session.cjs');
 const { confirmedAgain, organizationFailure } = require('./organizations.cjs');
-const { createAccessChanges, ROLLED_BACK } = require('./access-changes.cjs');
-
-/** Refusals that end the membership or the sign-in, as far as one call can tell. */
-const ACCESS_OVER = new Set(['not_member', 'not_accepted']);
+const { createAccessChanges } = require('./access-changes.cjs');
+const { ACCESS_OVER, changeAndRead, listNotRead, raisedCode } = require('./change-and-read.cjs');
 
 function refusal(message, status, code) {
   return Object.assign(new HttpError(message, status), { code });
 }
 
-/** What a change answers that was made while the read after it was not answered. */
-const listNotRead = () =>
-  refusal(
-    'The change was made, but the list could not be read again. Load the list again shortly.',
-    503,
-    'list_not_read',
-  );
-
 const signedOut = () => new SupabaseError('unavailable', 'signed_out', 'Not signed in');
-const isSignedOut = error => error instanceof SupabaseError && error.code === 'signed_out';
-
-/** The code of a refusal that the project's functions raised, or ''. */
-const raisedCode = error =>
-  error?.kind === 'forbidden' || error?.kind === 'refused' ? error.code : '';
-
-/** Whether the project may have done what was asked although no answer says so. */
-const unclear = error =>
-  error instanceof SupabaseError &&
-  error.kind === 'unavailable' &&
-  !isSignedOut(error) &&
-  !ROLLED_BACK.has(error.code);
-
 const reasonOf = error => [error?.kind, error?.code].filter(Boolean).join(' ') || 'error';
 
 function createOrganizationTurns({
@@ -101,28 +75,6 @@ function createOrganizationTurns({
     return who;
   }
 
-  async function change({ sync, changed }, { send, read, shown, own = false }) {
-    try {
-      await changed.make(send);
-    } catch (error) {
-      if (!unclear(error)) throw error;
-      const answer = await read().catch(() => null);
-      if (!answer || !shown(answer)) throw error;
-      if (own) await sync();
-      return answer;
-    }
-    if (own) await sync();
-    try {
-      return await read();
-    } catch (error) {
-      const code = raisedCode(error);
-      if (ACCESS_OVER.has(code)) throw Object.assign(error, { changeMade: true });
-      if (code === 'not_signed_in' || isSignedOut(error)) throw error;
-      sayFailed('reading the list after a change', error);
-      throw listNotRead();
-    }
-  }
-
   function run(who, org, { step, login = null }, work) {
     let name = null;
     const changed = changes.step(org);
@@ -145,8 +97,14 @@ function createOrganizationTurns({
           ),
         sync: () =>
           sync({ githubAccess: 'none' }).catch(error => sayFailed(`the sync after ${step}`, error)),
-        changed,
-        change: options => change(turn, options),
+        change: ({ send, read, shown, own = false }) =>
+          changeAndRead({
+            make: () => changed.make(send),
+            read,
+            shown,
+            afterChange: own ? turn.sync : undefined,
+            sayFailed,
+          }),
       };
       try {
         const answer = await work(turn);
@@ -199,4 +157,4 @@ function createOrganizationTurns({
   };
 }
 
-module.exports = { createOrganizationTurns, raisedCode, refusal, signedOut };
+module.exports = { createOrganizationTurns, refusal, signedOut };

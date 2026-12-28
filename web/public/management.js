@@ -900,9 +900,7 @@
             : 'Pull finished. Issues are saved in the inbox.';
     }
   }
-  function providerFor(id) {
-    return state.providers.find(p => p.id === id) || fallbackProviders.find(p => p.id === id);
-  }
+  const providerFor = id => view.providerFor(id);
   const { trackerConnections, openTicket } = parts.createTicketDialogs({
     $,
     state,
@@ -963,8 +961,6 @@
     if (SECTION_CATEGORIES.has(section)) return SECTION_CATEGORIES.get(section);
     return section?.startsWith('tracker-') ? 'integrations' : 'general';
   }
-  // The latest load of the saved connections, which a section that names a provider waits for.
-  let connectionsLoading = Promise.resolve();
   function chooseCategory(category) {
     if (!SETTINGS_CATEGORIES.includes(category)) category = 'general';
     state.category = category;
@@ -974,42 +970,37 @@
       item.classList.toggle('active', item.dataset.settingsCategory === category);
       item.setAttribute('aria-pressed', String(item.dataset.settingsCategory === category));
     }
-    if (category === 'integrations') {
-      connectionsLoading = loadConnections();
-      void connectionsLoading.then(loadImports);
-    }
+    if (category === 'integrations') view.show();
     if (category === 'access') void loadAccess();
   }
-  const organization = parts.createOrganizationPanel({
-    $,
+  // The connections of the Integrations page, with the page's own elements.
+  const view = parts.createConnectionView({
+    parts,
+    elements: parts.createViewElements({ document }),
+    path: '/api/management',
+    organization: profile?.organization,
+    createForms: parts.createIntegrationForms,
+    state,
+    fallbackProviders,
+    replacedByNote: ['integration-settings-about', 'management-scope'],
+    receivedPlace: $('organization-access-received'),
+    fillTrackerFilters,
     document,
     profile,
-    state,
-    api,
-    node,
-    button,
-    CustomEvent,
-    can,
-    providerFor,
-    renderConnections: () => renderConnections(),
-  });
-  const models = parts.createModelPanel({
-    $,
-    document,
     confirm,
-    state,
+    CustomEvent,
     api,
     node,
     button,
     option,
     toast,
+    navigate,
     modelName,
+    can,
     focusLost,
-    providerFor,
-    renderConnections: () => renderConnections(),
-    providerControl: provider => providerControl(provider),
-    organization,
+    automaticServiceNow,
   });
+  const { organization, loadConnections, renderConnections, openConnection } = view;
   const githubAccess = parts.createGithubAccessPanel({
     $,
     window,
@@ -1026,55 +1017,6 @@
     roleSelect: members.roleSelect,
     throughGithub: members.throughGithub,
     showMembers: () => members.show(),
-  });
-  const {
-    renderConnections,
-    providerControl,
-    openSection,
-    integrationStatus,
-    integrationConnected,
-    wireSecretSource,
-    loadImports,
-  } = parts.createIntegrations({
-    $,
-    document,
-    profile,
-    state,
-    api,
-    node,
-    toast,
-    can,
-    mayChange: organization.mayChange,
-    automaticServiceNow,
-    openConnection: (...args) => openConnection(...args),
-    connectionCard: connection => connectionCard(connection),
-    connectionsLoaded: () => connectionsLoading,
-    reloadConnections: () => loadConnections(),
-    models,
-  });
-  const { loadConnections, connectionCard, openConnection } = parts.createConnections({
-    $,
-    document,
-    confirm,
-    CustomEvent,
-    state,
-    api,
-    node,
-    button,
-    option,
-    toast,
-    navigate,
-    can,
-    focusLost,
-    providerFor,
-    automaticServiceNow,
-    fallbackProviders,
-    fillTrackerFilters,
-    renderConnections,
-    providerControl,
-    wireSecretSource,
-    organization,
-    models,
   });
   function fillTrackerFilters() {
     const select = $('management-tracker-filter');
@@ -1351,7 +1293,7 @@
   });
   document.addEventListener('threatlint:settings-section', event => {
     chooseCategory(settingsCategoryFor(event.detail.section));
-    void openSection(event.detail.section);
+    void view.openSection(event.detail.section);
   });
   document.addEventListener('threatlint:context', event => {
     state.contextSession = event.detail.session?.id || null;
@@ -1365,10 +1307,10 @@
     await openTicket('push', event.detail);
   });
   document.addEventListener('threatlint:integration-status', event =>
-    integrationStatus(event.detail),
+    view.integrationStatus(event.detail),
   );
   document.addEventListener('threatlint:integration-connected', event =>
-    integrationConnected(event.detail),
+    view.integrationConnected(event.detail),
   );
   async function boot() {
     initializeAvits();
@@ -1432,7 +1374,10 @@
     'createGithubAccessPanel',
     'createModelPanel',
     'createConnections',
+    'createIntegrationForms',
     'createIntegrations',
+    'createViewElements',
+    'createConnectionView',
     'createTicketDialogs',
     'createPullRequests',
   ].filter(name => typeof parts[name] !== 'function');

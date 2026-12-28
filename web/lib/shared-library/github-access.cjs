@@ -64,8 +64,9 @@
 const { performance } = require('node:perf_hooks');
 const { isServiceMissing } = require('../organization-data/integrations.cjs');
 const { SupabaseError } = require('./client.cjs');
+const { raisedCode } = require('./change-and-read.cjs');
 const { ORG_ID, ROLES, addedByOf, isTime, pausedFrom } = require('./organization-state.cjs');
-const { createOrganizationTurns, raisedCode, refusal } = require('./organization-turns.cjs');
+const { createOrganizationTurns, refusal } = require('./organization-turns.cjs');
 
 const GITHUB_SERVICE = 'threatlint-github';
 const GITHUB_UNAVAILABLE = 'github_unavailable';
