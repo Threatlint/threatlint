@@ -12,7 +12,8 @@
  *     access is startGithubAccess()'s, github.down makes GitHub's search fail, advance(ms) moves the clock,
  *     callsOf(name) has the project's calls, named as the desktop names them (callName()).
  *     At the end of the test what closers holds is closed, then the link, and nothing logged may name a
- *     person
+ *     person. With { project, access } it is over that project and that GitHub access service instead of
+ *     new ones, which the test may share with a desktop app (organizations-computer.cjs)
  *
  *   startWebGateway(t) -> { …startWebProject(t), web, origin, workers, tokenOf, signIn, call }
  *     The web gateway itself over that project, with the Auth0 fixture and one fake worker for each profile:
@@ -23,7 +24,10 @@
  *     tokenOf(person, { claims }) is an access token of the Auth0 fixture, given to person just now.
  *     signIn(person) -> a browser: { cookie, user, get(route), post(route, json), socket() }. An answer is
  *     { status, body, cookie }, and the browser goes on with the cookie that came last. socket() opens the
- *     page's WebSocket: { status, isOpen() }. at(cookie) is a browser with another cookie
+ *     page's WebSocket: { status, isOpen() }. at(cookie) is a browser with another cookie.
+ *     With { workbench: { port, token } } the worker of every profile is that Workbench, started in a
+ *     worker's environment with that token (workbench.cjs), and the rest of the options go to
+ *     startWebProject()
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -48,13 +52,13 @@ const { startGithubAccess } = require('./supabase-orgs-github-fake.cjs');
 const CREDENTIALS_PATH = '/functions/v1/threatlint-credentials-web';
 const PEOPLE = [OCTOCAT, ALICE_GITHUB, BOB_GITHUB, CAROL_GITHUB];
 
-async function startWebProject(t) {
-  const project = await startOrganizationsProject(t);
+async function startWebProject(t, shared = {}) {
+  const project = shared.project ?? (await startOrganizationsProject(t));
   const { stub } = project;
   let time = Date.now();
   const now = () => time;
   stub.now = now;
-  const access = await startGithubAccess(project);
+  const access = shared.access ?? (await startGithubAccess(project));
   const openModel = await webCredentialService(stub.fetchImpl);
   const opened = [];
   const fetchImpl = async (url, init) => {
@@ -99,8 +103,11 @@ const shut = server => {
   return new Promise(resolve => server.close(resolve));
 };
 
-/** The workers of the profiles: one server for all, which tells them apart by the worker's own token. */
-async function startWorkers() {
+/**
+ * The workers of the profiles: one server for all, which tells them apart by the worker's own token, or
+ * workbench, a real one that every profile has.
+ */
+async function startWorkers(workbench) {
   const running = new Map();
   const [acquired, stopped, handed, asked] = [[], [], new Map(), new Map()];
   let onReady = null;
@@ -140,7 +147,8 @@ async function startWorkers() {
       acquired.push(user.id);
       const known = running.get(user.id);
       const entry = known ?? { sockets: new Set(), ...questionsOf(user.id) };
-      entry.worker ??= { port, workerPort: port, token: user.id, alive: () => isIn(entry) };
+      const place = workbench ?? { port, token: user.id };
+      entry.worker ??= { ...place, workerPort: place.port, alive: () => isIn(entry) };
       running.set(user.id, Object.assign(entry, { user }));
       if (!known) onReady(user, entry.worker);
       return lease(entry);
@@ -171,8 +179,8 @@ async function startWorkers() {
   return { workers, start, running, acquired, stopped, handed, asked, modelOf };
 }
 
-async function startWebGateway(t) {
-  const context = await startWebProject(t);
+async function startWebGateway(t, { workbench, ...shared } = {}) {
+  const context = await startWebProject(t, shared);
   const { project, stub, fetchImpl, lookup, now, log, logs, closers } = context;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-web-gateway-'));
   const provider = createAuth0Fixture();
@@ -180,7 +188,7 @@ async function startWebGateway(t) {
   const signInService = { fail: null };
   const auth0Fetch = async (...request) =>
     signInService.fail?.(String(request[0])) ?? provider.fetch(...request);
-  const { workers, start, ...seen } = await startWorkers();
+  const { workers, start, ...seen } = await startWorkers(workbench);
   const bound = await boundPort();
   const origin = `http://127.0.0.1:${bound.port}`;
   const web = createWebApp({
@@ -228,7 +236,7 @@ async function startWebGateway(t) {
     const text = await response.text();
     const isJson = response.headers.get('content-type')?.includes('json');
     return {
-      ...{ status: response.status, body: isJson ? JSON.parse(text) : text },
+      ...{ status: response.status, body: isJson && text ? JSON.parse(text) : text },
       ...{ cookie: response.headers.get('set-cookie')?.split(';')[0], headers: response.headers },
     };
   }
