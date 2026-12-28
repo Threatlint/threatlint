@@ -3,7 +3,7 @@
 /**
  * One computer, two organizations: a whole Workbench whose people belong to Acme and Beta, over the 0004
  * project in memory (supabase-orgs-fake.cjs). computer(t, { runProvider, integrations, env,
- * sourceManagers, requireSignIn, linked }) answers it with the steps a person takes: signIn(user),
+ * sourceManagers, requireSignIn, linked, runtime }) answers it with the steps a person takes: signIn(user),
  * signOut(), open(org), closeOrganization() and refresh(). OCTOCAT is an analyst of both and
  * ALICE_GITHUB the administrator of both; project.member(), end() and suspend() change that, and
  * refresh() lets the computer know. With linked, Acme is linked to the GitHub organization corp,
@@ -101,6 +101,7 @@ async function computer(
     sourceManagers,
     requireSignIn = false,
     linked = false,
+    runtime = runtimeScanner(),
   } = {},
 ) {
   t.mock.method(console, 'error', () => {});
@@ -111,7 +112,6 @@ async function computer(
   const access = linked ? await startGithubAccess(project) : null;
   const corp = access?.link(acme, { role: 'analyst', joined: [OCTOCAT] }) ?? null;
   for (const org of linked ? [beta] : [acme, beta]) project.member(org, OCTOCAT, 'analyst');
-  const runtime = runtimeScanner();
   const harness = await startWorkbench(t, {
     env: {
       ...project.stub.env,
