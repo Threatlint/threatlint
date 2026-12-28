@@ -10,10 +10,6 @@ require('./lib/program-search.cjs');
 
 const express = require('express');
 const http = require('node:http');
-const path = require('node:path');
-// Express 5 (send@1) applies dotfiles 'ignore' to the whole absolute path; these files are fixed paths
-// inside the install, which may itself sit under a dot directory (for example ~/.local).
-const SEND_FILE = { dotfiles: 'allow' };
 const { createStore } = require('./lib/store.cjs');
 const { createSourceManagers } = require('./lib/scm.cjs');
 const { createRuntimeScanner } = require('./lib/runtime.cjs');
@@ -31,6 +27,7 @@ const {
   changingRequestCount,
   handle,
 } = require('./lib/http.cjs');
+const { registerPageFiles, registerPageShell } = require('./lib/routes/page-files.cjs');
 const { registerWorkspaceRoutes } = require('./lib/routes/workspace.cjs');
 const { registerModelPreferenceRoutes } = require('./lib/routes/model-preferences.cjs');
 const {
@@ -444,19 +441,7 @@ function createWorkbench(options = {}) {
   designInputBodyParsers(app);
   app.use('/api/mcp', express.json({ limit: require('./lib/mcp.cjs').MAX_REQUEST_BYTES }));
   app.use(express.json({ limit: BODY_LIMIT }));
-  app.get('/vendor/marked.js', (_req, res) =>
-    res.sendFile(path.join(__dirname, 'node_modules/marked/lib/marked.umd.js'), SEND_FILE),
-  );
-  app.get('/vendor/purify.js', (_req, res) =>
-    res.sendFile(path.join(__dirname, 'node_modules/dompurify/dist/purify.min.js'), SEND_FILE),
-  );
-  // Swagger UI, for the API explorer (public/api-explorer.html).
-  for (const [route, file] of [
-    ['/vendor/swagger-ui.js', 'swagger-ui-bundle.js'],
-    ['/vendor/swagger-ui.css', 'swagger-ui.css'],
-  ])
-    app.use(route, express.static(path.join(__dirname, 'node_modules/swagger-ui-dist', file)));
-  app.use(express.static(path.join(__dirname, 'public')));
+  registerPageFiles(app, { webRoot: __dirname });
 
   // AWS SSO sign-in for connect forms that read a Parameter Store reference (secret-source.cjs). A
   // company sign-in's session reads them; otherwise the AWS CLI profile does.
@@ -763,10 +748,7 @@ function createWorkbench(options = {}) {
       return res.status(404).json({ error: 'Unknown API route' });
     return next();
   });
-  // Express 5 (path-to-regexp 8): a wildcard must be named; the braces make it match "/" too.
-  app.get('/{*spa}', (_req, res) =>
-    res.sendFile(path.join(__dirname, 'public/index.html'), SEND_FILE),
-  );
+  registerPageShell(app, { webRoot: __dirname });
   app.use((error, req, res, _next) =>
     res.status(error.status || 500).json({
       error:

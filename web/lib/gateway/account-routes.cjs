@@ -404,7 +404,6 @@ function registerAccountRoutes(
     // False positive: a path of this site, with the saved slug that validSlug (companies.cjs) checked.
     // nosemgrep: javascript.express.web.tainted-redirect-express.tainted-redirect-express
     if (req.path.endsWith('/login')) return res.redirect(`/c/${company.slug}/`);
-    req.workbenchPath = '/';
     next();
   });
 }

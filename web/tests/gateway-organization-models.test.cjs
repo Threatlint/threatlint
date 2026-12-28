@@ -11,6 +11,10 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const { once } = require('node:events');
+const express = require('express');
+const { createOrganizationModels } = require('../lib/gateway/organization-models.cjs');
+const { createOrganizationPlaces } = require('../lib/gateway/organization-place.cjs');
 const { credentialService } = require('./helpers/credential-service.cjs');
 const { ALICE_GITHUB, OCTOCAT, PROJECT_URL } = require('./helpers/supabase-auth-stub.cjs');
 const { callName, BOB_GITHUB, CAROL_GITHUB } = require('./helpers/supabase-orgs-fake.cjs');
@@ -243,6 +247,43 @@ describe('Feature: a worker asks for the organization model', () => {
       (questions.next = signal => next(signal).then(asked => asked && { ...asked, ...forged })),
     );
     assert.equal(settings.key, keyOf('Acme'));
+  });
+
+  it('Scenario: Given questions that nothing can be made of, when the gateway fetches them, then it goes on and answers the next one', async t => {
+    // JSON that cannot be compared with a pattern: it says itself how it becomes a text, and cannot.
+    const noText = { toString: 1, valueOf: 1 };
+    const id = crypto.randomUUID();
+    const questions = [
+      ...[null, 5, { question: noText }, { question: { id: noText, kind: 'chosen' } }],
+      { question: { id, kind: noText, purpose: noText } },
+      { question: { id, kind: 'chosen', purpose: 'review' } },
+    ];
+    const [answers, app] = [[], express()];
+    app.use(express.json());
+    app.get('/internal/organization-model/question', (_req, res) =>
+      res.json(questions.shift() ?? { question: null }),
+    );
+    const places = createOrganizationPlaces({ link: {}, membership: {} });
+    const models = createOrganizationModels({ link: {}, places, timings: { restMs: 1 } });
+    app.post('/internal/organization-model/answer', (req, res) => {
+      answers.push(req.body);
+      res.json({});
+      models.close();
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => {
+      models.close();
+      server.closeAllConnections();
+      return new Promise(resolve => server.close(resolve));
+    });
+    const { port } = server.address();
+    const worker = { port, workerPort: port, token: 'worker', alive: () => true };
+    await models.serve({ id: 'one' }, worker);
+    assert.deepEqual(
+      answers.map(answer => [answer.id, answer.refusal.code]),
+      [[id, 'no_organization']],
+    );
   });
 
   it('Scenario: Given a ticket under way, when the worker is stopped, then the key is not sent any more', async t => {

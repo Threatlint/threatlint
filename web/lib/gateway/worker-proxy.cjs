@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('node:http');
+const { pipeline } = require('node:stream');
 const { requiredPermission } = require('../rbac.cjs');
 const { requestPath } = require('./request-path.cjs');
 
@@ -16,57 +17,104 @@ const HANDSHAKE_HEADERS = Object.freeze([
   'sec-websocket-extensions',
 ]);
 /**
- * Client headers a worker never receives: a proxy credential and Proxy-Connection, and headers a server
- * may trust for the caller's address or for the request's URL. Hop-by-hop and framing headers (Connection,
- * Upgrade, Sec-WebSocket-*, Content-Length, Transfer-Encoding, TE, Keep-Alive, Expect, Trailer) still pass.
+ * The only headers of a client's request that a worker receives: what the body is and how long, what the
+ * API reads (MCP), and the part or version of a download that is asked for. Every other one stays here:
+ * credentials, what a server may trust for the caller's address or the request's URL, and what is between
+ * the client and the gateway alone, such as Connection, Expect, TE or a Trailer, which Node refuses to
+ * send. Node writes the connection's own.
  */
-const DROPPED_CLIENT_HEADERS = Object.freeze([
-  'proxy-authorization',
-  'proxy-connection',
-  'x-real-ip',
-  'x-client-ip',
-  'true-client-ip',
-  'cf-connecting-ip',
-  'x-original-url',
-  'x-rewrite-url',
-  'x-original-host',
+const REQUEST_HEADERS = Object.freeze([
+  'accept',
+  'content-length',
+  'content-type',
+  'if-modified-since',
+  'if-none-match',
+  'if-range',
+  'mcp-protocol-version',
+  'mcp-session-id',
+  'range',
+  'transfer-encoding',
+]);
+/** The same for a WebSocket upgrade: its handshake. */
+const UPGRADE_HEADERS = Object.freeze([
+  'connection',
+  'upgrade',
+  'sec-websocket-extensions',
+  'sec-websocket-key',
+  'sec-websocket-protocol',
+  'sec-websocket-version',
 ]);
 /**
- * Worker reply headers the browser never receives over HTTP: cookies (Set-Cookie and the obsolete
- * Set-Cookie2), Clear-Site-Data, which would delete the gateway's session cookie, and a report-only policy.
+ * The only headers of a worker's HTTP reply that the browser receives: what its content is, for the page's
+ * requests and for a download. Every other one could tell the browser or a proxy to do something, such as
+ * Set-Cookie, Clear-Site-Data, Location, X-Accel-Redirect, or Connection, which can name the gateway's own
+ * headers for a proxy to remove. Node writes the framing itself.
  */
-const DROPPED_REPLY_HEADERS = Object.freeze([
-  'set-cookie',
-  'set-cookie2',
-  'clear-site-data',
-  'content-security-policy-report-only',
+const REPLY_HEADERS = Object.freeze([
+  'accept-ranges',
+  'content-disposition',
+  'content-length',
+  'content-range',
+  'content-type',
+  'etag',
+  'last-modified',
 ]);
+/**
+ * What the browser says a request is for (Sec-Fetch-Dest) when the page asks a worker: fetch, or a link to
+ * a download. Everything else that the page loads is its own file (lib/routes/page-files.cjs), so nothing
+ * of a worker is loaded as a script, a style, a frame or a picture. An older browser sends no such header.
+ */
+const PAGE_REQUESTS = Object.freeze(['empty', 'document']);
+/** The answers that make a browser send its request again, elsewhere. 304 is none of them. */
+const REDIRECTS = Object.freeze([301, 302, 303, 307, 308]);
+/** Whether a worker's status is one the browser may get: Node's client also accepts 000 and 999. */
+const isRelayed = status => status >= 200 && status < 600 && !REDIRECTS.includes(status);
+/**
+ * The policy of every worker reply, in place of the page's: opened as a page it runs no script and is not
+ * of this origin. A download needs its own permission in a sandbox.
+ */
+const REPLY_POLICY = "default-src 'none'; sandbox allow-downloads; frame-ancestors 'none'";
+/** The WebSockets that one profile may have at a time, waiting ones included: enough for many tabs. */
+const MAX_SOCKETS = 32;
+/** How long a WebSocket that one side has ended may stay open, so that the last words still arrive. */
+const CLOSING_MS = 5000;
+
+const closeSoon = socket => setTimeout(() => socket.destroy(), CLOSING_MS).unref();
 
 /**
- * A worker's HTTP reply headers as the gateway relays them: names in lower case, without
- * DROPPED_REPLY_HEADERS, and with the gateway's own securityHeaders over the worker's (compared
- * case-insensitively). A name the gateway sets no value for is relayed as the worker sent it.
+ * A worker's HTTP reply headers as the gateway relays them: names in lower case, only REPLY_HEADERS, and
+ * with the gateway's own securityHeaders, but for the policy, which is REPLY_POLICY.
  */
 function relayedHeaders(reply, securityHeaders) {
-  const owned = new Set(Object.keys(securityHeaders).map(name => name.toLowerCase()));
   const headers = {};
   for (const [name, value] of Object.entries(reply)) {
     const key = name.toLowerCase();
-    if (!DROPPED_REPLY_HEADERS.includes(key) && !owned.has(key)) headers[key] = value;
+    if (REPLY_HEADERS.includes(key)) headers[key] = value;
   }
   for (const [name, value] of Object.entries(securityHeaders)) headers[name.toLowerCase()] = value;
+  headers['content-security-policy'] = REPLY_POLICY;
   return headers;
+}
+
+/** Whether a worker may see a request at this address: only the page's own requests to the API. */
+function isForWorker(target, req) {
+  const destination = req.headers['sec-fetch-dest'];
+  return (
+    Boolean(target?.pathname.toLowerCase().startsWith('/api/')) &&
+    (destination === undefined || PAGE_REQUESTS.includes(destination))
+  );
 }
 
 /**
  * The gateway's two proxies to a signed-in profile's worker: forward (HTTP, the last middleware before
- * the error handler) and upgrade (the server's WebSocket upgrade listener). Both lease the worker,
- * check the session and role again after the lease, forward against the path it sends; /internal is never
- * sent. workerHeaders strips Cookie, Authorization,
- * Forwarded/X-Forwarded-*, the client's X-Threatlint-* headers and DROPPED_CLIENT_HEADERS, adds the
- * worker's own token as X-Threatlint-Worker, and rewrites Host (and Origin, when the client sent one)
- * to the worker's loopback address. Every other client header, hop-by-hop headers included, passes
- * through to the worker (pinned in web/tests/gateway-boundary-pins.test.cjs).
+ * the error handler) and upgrade (the server's WebSocket upgrade listener). Both lease the worker and
+ * check the session and role again after the lease, forward against the path it sends. forward answers 404
+ * to what is not for a worker (isForWorker), before any lease, and 502 in place of a worker's redirect,
+ * upgrade or odd status (isRelayed). An answer that the worker breaks off is broken off for the browser too.
+ * Whatever a worker or a client sends, nothing here may throw outside a promise or emit an unhandled error:
+ * that would end the gateway for everybody.
+ * A worker receives REQUEST_HEADERS or UPGRADE_HEADERS of the client's, its own token as
+ * X-Threatlint-Worker, and as Host (and Origin, when the client sent one) its own loopback address.
  * A WebSocket is tracked for the tunnel sweep before the worker is leased, and its 101 reply carries
  * only the worker's HANDSHAKE_HEADERS.
  * An HTTP reply is relayed through relayedHeaders. allowed(req) is the gateway's origin guard, origin
@@ -76,6 +124,9 @@ function relayedHeaders(reply, securityHeaders) {
  * so this is where the gateway hands the worker what the runs started over it need (management.handScm).
  * It must never throw. While the socket stays open it runs again every handoffRefreshMs (5 minutes), so runs
  * started over a long-lived socket get freshly minted tokens and no connection removed since.
+ * A profile has at most MAX_SOCKETS WebSockets. One that is refused, or whose worker does not answer with
+ * a 101 within handshakeMs, ends with its request to the worker and its lease. An HTTP request has no such
+ * limit, as a report may take long: it ends with its client's connection.
  */
 function createWorkerProxy({
   workers,
@@ -87,32 +138,30 @@ function createWorkerProxy({
   securityHeaders,
   beforeUpgrade,
   handoffRefreshMs = 5 * 60_000,
+  handshakeMs = 30_000,
 }) {
-  function workerHeaders(req, worker) {
-    const headers = {
-      ...req.headers,
-      host: `127.0.0.1:${worker.workerPort}`,
-      'x-threatlint-worker': worker.token,
+  /** By profile ID, how many WebSockets it has. */
+  const socketCounts = new Map();
+  function workerHeaders(req, worker, passed) {
+    const host = `127.0.0.1:${worker.workerPort}`;
+    return {
+      ...Object.fromEntries(Object.entries(req.headers).filter(([name]) => passed.includes(name))),
+      ...{ host, 'x-threatlint-worker': worker.token },
+      ...(req.headers.origin ? { origin: `http://${host}` } : {}),
     };
-    delete headers.cookie;
-    delete headers.authorization;
-    for (const key of DROPPED_CLIENT_HEADERS) delete headers[key];
-    for (const key of Object.keys(headers))
-      if (/^(forwarded|x-forwarded-|x-threatlint-(?!worker$))/.test(key)) delete headers[key];
-    if (headers.origin) headers.origin = `http://127.0.0.1:${worker.workerPort}`;
-    return headers;
   }
   const forward = async (req, res, next) => {
     const session = req.threatlintSession;
+    // The role is asked about the very path the worker is sent, whatever the routes before read.
+    const target = requestPath(req.method, req.workbenchPath || req.originalUrl);
+    if (!isForWorker(target, req)) return res.status(404).json({ error: 'Not found' });
     let lease;
     try {
       lease = await workers.acquire(session.user);
       const { worker } = lease;
-      if (req.aborted || res.destroyed) {
-        lease.release();
-        return;
-      }
       const currentSession = await verifiedSession(req);
+      // The client has left meanwhile, and nothing would tell of it any more.
+      if (req.socket.destroyed) return lease.release();
       if (!currentSession) {
         lease.release();
         return res
@@ -120,14 +169,7 @@ function createWorkerProxy({
           .status(401)
           .json({ error: 'Sign in to continue' });
       }
-      // The role is asked about the very path the worker is sent, whatever the routes before read.
-      const target = requestPath(req.method, req.workbenchPath || req.originalUrl);
-      if (!target || /^\/internal(?:\/|$)/i.test(target.pathname)) {
-        lease.release();
-        return res.status(404).json({ error: 'Not found' });
-      }
       if (
-        target.pathname.toLowerCase().startsWith('/api/') &&
         !access.permissionsFor(currentSession.user).permissions[
           requiredPermission(req.method, target.pathname)
         ]
@@ -137,41 +179,70 @@ function createWorkerProxy({
           .status(403)
           .json({ error: 'Your role changed. Reload this page.', code: 'role_forbidden' });
       }
+      const unavailable = () =>
+        res.status(502).json({ error: 'Your Workbench is unavailable. Try again.' });
+      const headers = workerHeaders(req, worker, REQUEST_HEADERS);
       const upstream = http.request(
         {
           hostname: '127.0.0.1',
           port: worker.port,
           method: req.method,
           path: target.pathname + target.search,
-          headers: workerHeaders(req, worker),
+          headers,
         },
         response => {
-          res.writeHead(response.statusCode, relayedHeaders(response.headers, securityHeaders));
-          response.pipe(res);
+          if (!isRelayed(response.statusCode)) {
+            response.resume();
+            return unavailable();
+          }
+          try {
+            res.writeHead(response.statusCode, relayedHeaders(response.headers, securityHeaders));
+          } catch {
+            return res.destroy();
+          }
+          // Closes both when either ends early; the lease is released when res closes.
+          pipeline(response, res, () => {});
         },
       );
+      upstream.on('upgrade', (_response, socket) => {
+        socket.destroy();
+        unavailable();
+      });
       const releaseLease = () => {
+        req.socket.off('close', releaseLease);
         upstream.destroy();
         lease.release();
       };
       upstream.on('error', () => {
         lease.release();
-        if (!res.headersSent)
-          res.status(502).json({ error: 'Your Workbench is unavailable. Try again.' });
+        if (!res.headersSent) unavailable();
         else res.destroy();
       });
-      req.once('aborted', releaseLease);
+      // res knows nothing of its connection while it waits behind another answer on it.
+      // Any number of requests can wait there, each with its listener.
+      req.socket.setMaxListeners(0).once('close', releaseLease);
       res.once('close', releaseLease);
       res.once('finish', releaseLease);
-      req.pipe(upstream);
+      // Node writes the header here, inside the try. pipe() alone would have it written in a later tick,
+      // where a header that Node refuses is an error that nobody catches.
+      if ('content-length' in headers || 'transfer-encoding' in headers) {
+        upstream.flushHeaders();
+        req.pipe(upstream);
+      } else upstream.end();
     } catch (error) {
       lease?.release();
       next(error);
     }
   };
   const upgrade = async (req, socket, head) => {
+    // Node listens no more after the upgrade. What the error means follows from the close after it.
+    socket.on('error', () => {});
     const reject = status => {
-      if (!socket.destroyed) socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+      if (socket.destroyed || socket.writableEnded) return;
+      // Unread, what the client still sends would keep the connection open after both sides ended it.
+      socket.resume();
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+      closeSoon(socket);
     };
     if (!allowed(req) || req.headers.origin !== origin.origin) return reject('403 Forbidden');
     let session;
@@ -193,6 +264,12 @@ function createWorkerProxy({
       return reject('404 Not Found');
     if (query.has('profile') && query.get('profile') !== session.user.id)
       return reject('403 Forbidden');
+    // Its client has left while the session was looked up: its close is over, and nothing would untrack it.
+    if (socket.destroyed) return;
+    const { id } = session.user;
+    const others = socketCounts.get(id) ?? 0;
+    if (others >= MAX_SOCKETS) return reject('429 Too Many Requests');
+    socketCounts.set(id, others + 1);
     const tunnel = { req, socket, upstream: null, release: null };
     // Tracked before workers.acquire, so the sweep can close a revoked member's socket during a slow start.
     const untrack = trackTunnel(tunnel);
@@ -200,6 +277,9 @@ function createWorkerProxy({
       tunnel.upstream?.destroy();
       tunnel.release?.();
       untrack();
+      const left = socketCounts.get(id) - 1;
+      if (left) socketCounts.set(id, left);
+      else socketCounts.delete(id);
     });
     try {
       const lease = await workers.acquire(session.user);
@@ -226,9 +306,20 @@ function createWorkerProxy({
         hostname: '127.0.0.1',
         port: worker.port,
         path: '/',
-        headers: workerHeaders(req, worker),
+        headers: workerHeaders(req, worker, UPGRADE_HEADERS),
       });
+      // Until the 101 it is what ends when the client leaves.
+      tunnel.upstream = request;
+      const fail = () => {
+        clearTimeout(limit);
+        request.destroy();
+        lease.release();
+        reject('502 Bad Gateway');
+      };
+      const limit = setTimeout(fail, handshakeMs);
+      limit.unref();
       request.on('upgrade', (response, upstream, upstreamHead) => {
+        clearTimeout(limit);
         tunnel.upstream = upstream;
         if (socket.destroyed) {
           lease.release();
@@ -243,20 +334,14 @@ function createWorkerProxy({
         if (upstreamHead.length) socket.write(upstreamHead);
         if (head.length) upstream.write(head);
         upstream.on('error', () => socket.destroy());
-        socket.on('error', () => upstream.destroy());
         upstream.once('close', () => socket.destroy());
+        // The worker closes its side too when the browser does. One that does not keeps nothing open.
+        socket.once('end', () => closeSoon(socket));
         socket.pipe(upstream);
         upstream.pipe(socket);
       });
-      request.on('response', response => {
-        response.resume();
-        lease.release();
-        reject('502 Bad Gateway');
-      });
-      request.on('error', () => {
-        lease.release();
-        reject('502 Bad Gateway');
-      });
+      request.on('response', fail);
+      request.on('error', fail);
       request.end();
     } catch {
       tunnel.release?.();

@@ -1201,14 +1201,4 @@ describe('Feature: the sign-in page lists the organizations of the team library'
         false,
       );
     });
-
-  it('Scenario: Given a server without a free place, when it sends the person here, then the page says so and opens nothing', async () => {
-    const ui = await visit({ list: one, search: '?notice=full' });
-    assert.equal(
-      text(ui, 'login-error'),
-      'All places on this server are in use. Try again shortly.',
-    );
-    assert.deepEqual(labels(ui), [acmeMember]);
-    assert.deepEqual(ui.navigations, []);
-  });
 });

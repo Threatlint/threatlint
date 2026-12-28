@@ -105,7 +105,7 @@ sudo systemctl status threatlint-web --no-pager
 curl --fail --header 'Host: app.threatlint.dev' http://127.0.0.1:3000/healthz
 ```
 
-With a database configured, `/healthz` answers `{"status":"ok","database":"ok","documents":"ok"}`; a 503 with `"database":"unavailable"` means the gateway cannot reach PostgreSQL. The unit runs the gateway on the host with Docker CLI access. The application runs each user's Workbench in its own restricted container. Gateway state is stored in `/var/lib/threatlint-web`; profile data remains in named Docker volumes. Logs are available through `journalctl -u threatlint-web`.
+With a database configured, `/healthz` answers `{"status":"ok","database":"ok","documents":"ok"}`; a 503 with `"database":"unavailable"` means the gateway cannot reach PostgreSQL. The unit runs the gateway on the host with Docker CLI access, and with `LimitCORE=0`: a crash writes no memory, which can hold keys, to the disk. The application runs each user's Workbench in its own restricted container. Gateway state is stored in `/var/lib/threatlint-web`; profile data remains in named Docker volumes. Logs are available through `journalctl -u threatlint-web`.
 
 ## Configure DNS and HTTPS
 
@@ -204,7 +204,7 @@ Verify the deployed release through the public hostname:
 2. Complete a real permitted-provider sign-in. Confirm the root callback returns to the Workbench, the authenticated session is established and a profile container starts.
 3. Save a model preference. Sign out, confirm the session endpoint returns 401, then sign back in and confirm the same profile restores it. Repeat in another browser to verify server persistence.
 4. For a configured company, use `/c/<slug>/login` with a real member. Confirm its profile settings are separate from personal sign-in and from another organization. Confirm a nonmember cannot enter that company profile.
-5. Confirm a second user does not inherit the first user's settings, reports or running jobs, and that WebSocket activities function through HTTPS.
+5. Confirm a second user does not inherit the first user's settings, reports or running jobs, and that WebSocket activities function through HTTPS: the status at the top reads **Connected**. Download a report of your own as a PDF.
 6. With two members of the same company, finish a review as each. Within a minute, confirm each sees both reports and their findings on the **Findings** page, with the owner shown and their own marked **Yours**, and that each can download the other's PDF. Confirm a member of another company, and a personal sign-in, see neither.
 7. Restart the gateway and repeat the settings and report library checks to verify state, database and volume persistence.
 
@@ -286,6 +286,17 @@ The reviewed script `scripts/update-app-server.sh` does all of this in one run, 
 sudo git -C /opt/threatlint/current fetch origin main
 sudo bash -c 'bash <(git -C /opt/threatlint/current show <commit>:scripts/update-app-server.sh) <commit>'
 ```
+
+The script does not install the systemd unit. When a release changes `deploy/threatlint-web.service`, copy it after the update:
+
+```sh
+sudo install -o root -g root -m 0644 /opt/threatlint/current/deploy/threatlint-web.service /etc/systemd/system/threatlint-web.service
+sudo systemctl daemon-reload
+sudo systemctl restart threatlint-web
+systemctl show threatlint-web -p LimitCORE   # LimitCORE=0
+```
+
+Without the script, the steps by hand are:
 
 ```sh
 sudo systemctl stop threatlint-web

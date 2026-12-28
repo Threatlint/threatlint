@@ -103,7 +103,7 @@ set_profile_image() {
   fi
   [ "$(env_value THREATLINT_PROFILE_IMAGE)" = "$image" ] || return 1
 }
-# Profile containers serve the Workbench UI from the image they started with, so remove the
+# Profile containers run the Workbench from the image they started with, so remove the
 # namespace's containers; their named volumes (saved profile data) are kept.
 remove_profile_containers() {
   local ids

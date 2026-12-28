@@ -242,6 +242,7 @@ describe('Feature: the rendering proof answers each request the way the servers 
     const workbench = site.workbenchCsp();
     assert.match(workbench, /^default-src 'self'; script-src 'self'; style-src 'self';/);
     const gateway = site.gatewayCsp();
+    assert.match(gateway, /connect-src 'self' ws:\/\/workbench\.render-proof\.test https:/);
     assert.match(gateway, /frame-src https:\/\/tenant\.render-proof\.test;/);
     assert.doesNotMatch(gateway, /\$\{/);
     assert.throws(() => site.gatewayCsp('const other = 1;'), /no longer builds its CSP/);

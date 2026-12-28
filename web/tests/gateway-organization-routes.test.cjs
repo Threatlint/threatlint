@@ -86,7 +86,8 @@ describe('Feature: another organization for a browser session', () => {
           ...{ slug: organization.slug, name: organization.name, organizationId: organization.id },
         });
         assert.notEqual(user.id, profile.id);
-        assert.equal((await alice.get(`/c/${organization.slug}/`)).body.worker, user.id);
+        assert.equal((await alice.get(`/c/${organization.slug}/`)).status, 200);
+        assert.equal((await alice.get('/api/scans')).body.worker, user.id);
       } else assert.equal(user.id, profile.id);
       before = alice.cookie;
     }
@@ -391,14 +392,14 @@ describe('Feature: the pages learn of the shared organizations and of what becam
       assert.equal((await browser.get('/auth/session')).body.organizations, 'supabase');
   });
 
-  for (const { code, status, refuse, isLate = false, location = '/login' } of [
+  for (const { code, status, refuse, isLate = false } of [
     { code: 'paused', status: 409, refuse: PAUSED },
     { code: 'paused', status: 409, refuse: PAUSED, isLate: true },
     { code: 'access_unknown', status: 503, refuse: DOWN },
     { code: 'access_unknown', status: 503, refuse: DOWN, isLate: true },
-    { code: 'profile_capacity', status: 503, isLate: true, location: '/login?notice=full' },
+    { code: 'profile_capacity', status: 503, isLate: true },
   ])
-    it(`Scenario: Given ${code} ${isLate ? 'while the worker starts' : 'at the gate'}, when a page is loaded, then the browser goes to the sign-in page, and any other request gets the refusal as before`, async t => {
+    it(`Scenario: Given ${code} ${isLate ? 'while the worker starts' : 'at the gate'}, when a page is loaded, then ${isLate ? 'it is there' : 'the browser goes to the sign-in page'}, and any request of the page gets the refusal`, async t => {
       const { acme, enter, stub, advance, web } = await acmeAndBeta(t);
       const alice = await enter(ALICE_GITHUB, acme);
       const begin = () => {
@@ -421,15 +422,22 @@ describe('Feature: the pages learn of the shared organizations and of what becam
         return alice.get(route, options);
       };
       const page = await ask(`/c/${acme.slug}/?next=https://evil.example/`, PAGE);
-      assert.deepEqual([page.status, page.headers.get('location')], [302, location]);
+      assert.deepEqual(
+        [page.status, page.headers.get('location')],
+        isLate ? [200, null] : [302, '/login'],
+      );
       assert.equal(page.cookie, undefined);
-      const signIn = await ask(location, PAGE);
+      const signIn = await ask('/login', PAGE);
       assert.equal(signIn.status, 200, 'the sign-in page itself sends nobody on');
       for (const [route, options] of [
-        [`/c/${acme.slug}/`, { headers: { Accept: '*/*' } }],
         ['/api/scans', PAGE],
         ['/API/scans', PAGE],
-        ['/', { ...PAGE, json: {} }],
+        ...(isLate
+          ? []
+          : [
+              [`/c/${acme.slug}/`, { headers: { Accept: '*/*' } }],
+              ['/', { ...PAGE, json: {} }],
+            ]),
       ]) {
         const refused = await ask(route, options);
         assert.deepEqual([refused.status, refused.body.code], [status, code], route);

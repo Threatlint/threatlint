@@ -631,6 +631,7 @@ def _service_settings():
         ("ProtectHome", "true"),
         ("PrivateTmp", "true"),
         ("UMask", "0077"),
+        ("LimitCORE", "0"),
         ("StateDirectoryMode", "0700"),
         ("ReadWritePaths", "/var/lib/threatlint-web"),
         ("User", "threatlint-web"),
