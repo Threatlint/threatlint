@@ -477,7 +477,8 @@ describe('Feature: a new address is typed, never shown', () => {
   it('Scenario: Given an address that is not the typed one, when it is confirmed, then the page asks for a typing mistake once, says nothing about the right one and then ends the request', async t => {
     const here = await start(t);
     const form = { provider: 'claude', name: 'New', model: MODEL };
-    const id = await here.askSave({ ...form, baseUrl: 'https://models.example.org' });
+    const right = new URL('https://models.example.org');
+    const id = await here.askSave({ ...form, baseUrl: right.origin });
     const page = await here.browser.open(id);
     page.type('API key', TYPED_KEY);
     await page.press('Add');
@@ -487,7 +488,7 @@ describe('Feature: a new address is typed, never shown', () => {
       await page.press('Add');
       assert.match(page.text(), /This is not what the request says\./, `attempt ${attempt}`);
     }
-    assert.ok(!page.text().includes('example.org'));
+    assert.ok(!page.text().includes(right.hostname));
     page.type('Gateway address', 'https://models.example.net');
     await page.press('Add');
     assert.match(page.text(), /somebody changed it on the way\. Tell the owner of the library\./);
@@ -942,7 +943,8 @@ describe('Feature: a member is confirmed by the account that the administrator e
       assert.notEqual(page.document.activeElement, page.document.body, typed);
       assert.ok(!page.buttons().some(label => label.startsWith('Yes')));
     }
-    assert.equal(browser.asked.filter(([, url]) => url.includes('api.github.com')).length, 2);
+    const hosts = browser.asked.map(([, url]) => new URL(url).hostname);
+    assert.equal(hosts.filter(host => host === 'api.github.com').length, 2);
   });
 
   it('Scenario: Given the account of somebody else, when it is confirmed, then it may be a typing mistake once, and another wrong account ends the request', async t => {
