@@ -267,6 +267,12 @@ function createWorkbench(options = {}) {
     reports,
     scanImports: { list: scanImports.listAll },
   });
+  // What requests to a server someone typed go through: address-checked and pinned without a fetchImpl.
+  const network = {
+    fetchImpl: options.integrations?.fetchImpl,
+    lookup: options.integrations?.lookup,
+    allowPrivate: privateHostsAllowed(),
+  };
   // The team's shared report library in a Supabase project (lib/shared-library), only when one is
   // configured: signed in, this Workbench publishes the member's reports there and /api/library/*
   // answers from it. It starts once the server listens (the default Workbench never does).
@@ -278,6 +284,7 @@ function createWorkbench(options = {}) {
           localLibrary: library,
           scanImports,
           integrations: options.integrations,
+          network,
           config: sharedConfig,
         })
       : null;
@@ -321,12 +328,6 @@ function createWorkbench(options = {}) {
   // /internal/management/scm, below), held in memory only, replaced on every post and used only while
   // fresh (heldRows: no expired token, nothing older than HELD_MS).
   let hostedScm = { rows: [], at: 0 };
-  // What requests to a server someone typed go through: address-checked and pinned without a fetchImpl.
-  const network = {
-    fetchImpl: options.integrations?.fetchImpl,
-    lookup: options.integrations?.lookup,
-    allowPrivate: privateHostsAllowed(),
-  };
   const scmCredentials =
     options.integrations?.scmCredentials ||
     (async ({ work: started } = {}) => {

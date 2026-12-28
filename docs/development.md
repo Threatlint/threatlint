@@ -227,10 +227,27 @@ Ratcheted rules, each with an allowlist in the test:
   there is one: `servicenow.cjs` and the six family modules that load on
   first use and read its constants back (the allowlisted exception to the
   split rule below).
-- Only entry files, `lib/management-gateway.cjs` and
-  `lib/gateway/organization-routes.cjs` require route modules.
+- Only entry files, `lib/management-gateway.cjs`,
+  `lib/gateway/organization-routes.cjs` and
+  `lib/routes/organization-integrations.cjs` (which mounts
+  `shared-connections.cjs` behind its own gate) require route modules.
   `ALLOWED_ROUTE_EDGES` lists the two lazy requires in
   `lib/mcp-workflows.cjs` that reuse the design-input and scan-import parsers.
+
+Five more ratcheted rules keep the core usable without a page. Where a list
+has a number, the number must match: a new use in a listed file fails too.
+
+| Rule | What it says                                                                                                                    | List in the test          |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| R1   | A domain module registers no route or middleware on `app`, `router` or `routes` (`all`, `route` and `use` count too)            | `ALLOWED_ROUTES`          |
+| R2   | A domain module requires no transport module, except the kernel leaf `lib/http.cjs`                                             | `ALLOWED_TRANSPORT_EDGES` |
+| R3   | A function of `lib/routes` that registers routes (`register…`, `add…`) answers nothing; who needs the service makes it          | `ALLOWED_ANSWERS`         |
+| R4   | `THREATLINT_PROFILE_WORKER` is read only by the guards of the process; everything else takes what the app can do as a parameter | `WORKER_QUESTIONS`        |
+| R5   | In `web/public`, only `web-profile.js` reads or destructures `profile.web` (checked in `ui-kernel-architecture.test.cjs`)       | `WEB_QUESTIONS`           |
+
+The guards in R4 stay on the environment on purpose: which networks a worker
+may reach, whether it reads a stored secret and whose requests it answers
+must not depend on a caller that can forget to say so.
 
 `tests/test_architecture.py` parses every module under `src/threatlint`
 (except `data/`, the shipped scripts) with `ast`, without importing
@@ -2146,7 +2163,7 @@ and messages.
 
 ## The Management page and its parts
 
-index.html loads nine parts just before `/management.js`:
+index.html loads twelve parts just before `/management.js`:
 `management-access.js` (the role and the page gating),
 `management-members.js` (the members and invitations of both apps, with one
 small adapter each for the web app and the open organization of a team library),
@@ -2157,14 +2174,21 @@ organization is connected to, on Roles & access),
 `management-models.js` (the organization's model: its line, tag and button,
 whether the web app may use it, and the model part of the connection dialog),
 `management-connections.js` (the saved connections and the connection
-dialog), `management-integrations.js` (the grouped Integrations rows, the
-connect sub-card and the Secret source controls), `management-tickets.js`
+dialog), `management-integration-forms.js` (the connect sub-card with the
+form of an integration that has one saved configuration),
+`management-integrations.js` (the grouped Integrations rows and the Secret
+source controls), `management-view-elements.js` (the elements of one view of
+connections, by name; the stylesheets style them by class, because a second
+view has its own ids), `management-connection-view.js` (one such view, composed
+of the parts for the organization, its model, the connections and the rows),
+`management-tickets.js`
 (the ticket and import dialogs) and `management-pull-requests.js` (Open pull
 request on Issue inbox AVITs and its selection bar). Each assigns one factory
 on `window.ThreatlintManagement` (`createAccessPanel`,
 `createMembersPanel`, `createOrganizationPanel`,
 `createGithubAccessPanel`, `createModelPanel`, `createConnections`,
-`createIntegrations`, `createTicketDialogs`, `createPullRequests`) and names
+`createIntegrationForms`, `createIntegrations`, `createViewElements`,
+`createConnectionView`, `createTicketDialogs`, `createPullRequests`) and names
 no browser global but
 `window` (the ESLint override for `web/public/management-*.js`):
 `management.js` passes it, by name, every page global and helper it uses.
@@ -2183,11 +2207,19 @@ no browser global but
   global: requests go through `profile?.fetch || fetch`, with the profile
   read once after it is ready (listed in `CAPTURED_TRANSPORTS` in
   `web/tests/ui-kernel-architecture.test.cjs`).
+- A view of connections is `createConnectionView({ elements, path,
+  organization, createForms, state, ... })`: its part of the page, where its
+  connections are answered, the organization it starts with, the single forms
+  (or `null`), and its connections and providers. It keeps nothing outside of
+  itself, so a page can have two. A second one takes its elements from
+  `createViewElements({ document, prefix, place })`, which copies those of the
+  page and puts the prefix before every id. A part of a view therefore finds an
+  element with `$(name)` and gives one it makes `idOf(name)`, never a literal id.
 - A new part takes four changes: its file, its tag before `/management.js`
   in index.html (the script order is pinned in
   `web/tests/ui-markup-styles-invariants.test.cjs`), its factory's name in
   the page entry's list of required parts, and its `parts.createX({ ... })`
-  call in `createManagement`. `web/tests/management-factories.test.cjs`
+  call in `createManagement` or `createConnectionView`. `web/tests/management-factories.test.cjs`
   specifies the factories and the page entry, and compares the required
   names with the factories of the parts index.html loads.
 - Tests load the page with `loadManagementPage` from
