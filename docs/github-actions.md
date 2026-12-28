@@ -180,6 +180,13 @@ passes when it fixes every vulnerable package, and is blocked while one is left,
 not add. So fix all of them in one pull request. A lockfile can hold several versions of one package:
 update all of them.
 
+**Dependabot's pull requests.** GitHub's default CodeQL setup does not analyze them. The gate therefore
+reads the diff. It waits for no analysis when the pull request changes only lockfiles and the versions in
+`package.json`, `pyproject.toml`, requirements files, Dockerfiles and the `uses:` lines of workflows and
+actions: there is no source to analyze. The advisories of the packages and every open alert on the pull
+request block as they do for everyone else, and the summary says that CodeQL was left out. CodeQL
+analyzes the result after the merge into `dev`. No fix is proposed for these pull requests.
+
 **What the run shows.** The repository is public, and so are the logs, summaries, annotations and
 artifacts of its runs. GitHub shows open code scanning and Dependabot alerts only to people with
 write access. The gate therefore publishes how many alerts are open by severity and tool, and their
@@ -208,9 +215,10 @@ its results as a public artifact.
   on `dev`, for which it waits up to 10 more minutes.
 - The pull request comes from a fork. GitHub runs no CodeQL analysis for it: a maintainer who has read
   the change can push it to a branch of the repository.
-- Dependabot opened the pull request. GitHub's default CodeQL setup did not analyze any of its pull
-  requests here, so the gate ends at once. A maintainer who has read the change can push it to a new
-  branch, open a pull request from there and close Dependabot's:
+- Dependabot opened the pull request, and it changes more than versions of dependencies, for example
+  because somebody pushed a commit to its branch. GitHub runs no CodeQL analysis for it, so the gate
+  ends at once. A maintainer who has read the change can push it to a new branch, open a pull request
+  from there and close Dependabot's:
 
   ```bash
   git fetch origin
