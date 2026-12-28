@@ -5,8 +5,10 @@
  * set) or 'supabase': the list the desktop app uses too, in the team library's Supabase project.
  *
  * webOrganizationsConfig(env) answers null for 'auth0', and for 'supabase'
- *   { url, key, host, database }
+ *   { url, key, host, confirmUrl, database }
  *     url, key, host   the project and its publishable key (shared-library/config.cjs)
+ *     confirmUrl       the address of its confirmation page, or null: then nobody is confirmed and no
+ *                      connection changed in the web app
  *     database         the pool options of the login threatlint_gateway, from
  *                      THREATLINT_ORGANIZATIONS_DATABASE_URL (deploy/supabase/README.md, "Connect the web
  *                      gateway")
@@ -114,8 +116,8 @@ function webOrganizationsConfig(env = process.env) {
     );
   const text = String(env[DATABASE_URL_ENV] || '').trim();
   if (!text) throw new Error(`${ORGANIZATIONS_ENV}=supabase needs ${DATABASE_URL_ENV}`);
-  const { url, key, host } = project;
-  return { url, key, host, database: databaseOptions(text) };
+  const { url, key, host, confirmUrl = null } = project;
+  return { url, key, host, confirmUrl, database: databaseOptions(text) };
 }
 
 module.exports = { webOrganizationsConfig, ORGANIZATIONS_ENV, DATABASE_URL_ENV };

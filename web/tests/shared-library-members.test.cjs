@@ -83,11 +83,12 @@ function fakeGitHub() {
 }
 
 /**
- * The routes over a project; shared false: no project is configured. onAccessChanged as on a server.
+ * The routes over a project; shared false: no project is configured. page is the address of the
+ * confirmation page, when there is one. onAccessChanged as on a server.
  */
 async function setup(
   t,
-  { signIn = 'github', launch, shared = true, onAccessChanged, ...options } = {},
+  { signIn = 'github', launch, shared = true, page, onAccessChanged, ...options } = {},
 ) {
   const project = await startOrganizationsProject(t, options);
   const { stub } = project;
@@ -118,6 +119,7 @@ async function setup(
     client,
     organizations,
     lookup: createGitHubLookup({ fetchImpl: github.fetchImpl }),
+    page,
     onAccessChanged,
     now,
     log,
@@ -425,8 +427,9 @@ describe('Feature: an administrator confirms a role that was given in the web ap
     ...members.map(({ login, confirmed }) => [login, confirmed]),
   ];
   const [alice, octocat, bob] = [ALICE_GITHUB, OCTOCAT, BOB_GITHUB].map(({ login }) => login);
-  const withBob = async (t, role) => {
-    const context = await inAcme(t, role);
+  const PAGE = 'https://confirm.example.com/';
+  const withBob = async (t, role, options) => {
+    const context = await inAcme(t, role, options);
     context.project.member(context.acme, BOB_GITHUB, 'analyst', { confirmed: false });
     const { org: organization, post } = context;
     const confirm = (role = 'analyst', member = { githubId: BOB_GITHUB.githubId }) =>
@@ -452,6 +455,35 @@ describe('Feature: an administrator confirms a role that was given in the web ap
       context.project.events.filter(({ kind }) => kind === 'member_confirmed').length,
       1,
     );
+  });
+
+  it('Scenario: Given the confirmation page, when an administrator confirms the role they see, then it is asked for there, and nobody is confirmed yet', async t => {
+    const { project, org, get, confirm } = await withBob(t, undefined, { page: PAGE });
+    const { organization } = done(await get(org));
+    assert.deepEqual([organization.confirmsOnPage, organization.confirmationPage], [true, PAGE]);
+    const { confirmation } = done(await confirm());
+    const [[id, { kind, values }]] = [...project.confirmationRequests];
+    assert.equal(confirmation.link, `${PAGE}#${id}`);
+    const member = BOB_GITHUB.githubId;
+    assert.deepEqual([kind, { ...values }], ['confirm_member', { member, role: 'analyst' }]);
+    assert.deepEqual(confirmedIn(done(await get(org))).at(-1), [bob, false]);
+  });
+
+  it('Scenario: Given the confirmation page and a project that does not say whether it knows it, when the list is read, then it is there, and confirming tells the failure', async t => {
+    const context = await withBob(t, undefined, { page: PAGE });
+    const { org, get, confirm, project, logs } = context;
+    failNext(context, 'threatlint_confirmation_state', DOWN);
+    assert.equal('confirmsOnPage' in done(await get(org)).organization, false);
+    assert.equal(logs.length, 1);
+    failNext(context, 'threatlint_confirmation_state', DOWN);
+    assert.equal((await confirm()).status, 503);
+    // Never by itself instead: whoever set up the page wants it asked there.
+    assert.equal(
+      project.events.some(({ kind }) => kind === 'member_confirmed'),
+      false,
+    );
+    project.confirmationRequests = null;
+    assert.deepEqual(confirmedIn(done(await confirm())).at(-1), [bob, true]);
   });
 
   it('Scenario: Given another role by now, somebody who waits or is no member, or no role, when they are confirmed, then it is refused and nobody is', async t => {

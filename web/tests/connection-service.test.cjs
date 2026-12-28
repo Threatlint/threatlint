@@ -29,8 +29,8 @@ const CLAUDE = Object.freeze({
   ...{ provider: 'claude', kind: 'model', name: 'Anthropic key', enabled: true },
   ...{ model: 'claude-opus-5-6', apiKey: MARKER },
 });
-const EVERYTHING = Object.freeze({ can: { allowWeb: true, openSaved: true }, kinds: null });
-const MODELS_ONLY = Object.freeze({ can: {}, kinds: ['model'] });
+const EVERYTHING = Object.freeze({ can: { change: true, openSaved: true }, kinds: null });
+const MODELS_ONLY = Object.freeze({ can: { change: true }, kinds: ['model'] });
 
 /**
  * Acme, with Alice and the octocat as administrators. serviceFor(person, options) is the service for
@@ -156,7 +156,7 @@ describe('Feature: an app that may do less', () => {
     const { organization, connections, providers } = await service.read(org);
     assert.deepEqual(
       [organization.can, organization.kinds],
-      [{ allowWeb: false, openSaved: false }, ['model']],
+      [{ change: true, openSaved: false }, ['model']],
     );
     assert.deepEqual([...new Set(providers.map(({ kind }) => kind))], ['model']);
     const ids = rows => rows.map(({ id }) => id);
@@ -189,15 +189,12 @@ describe('Feature: an app that may do less', () => {
     assert.deepEqual(project.integrations.get(jira), before);
   });
 
-  it('Scenario: Given an app that may not allow the web app or open a secret, when it does, then the service refuses before it asks, and what needs neither works', async t => {
+  it('Scenario: Given an app that may not open a secret, when it does, then the service refuses before it asks, and what needs none works', async t => {
     const { org, service, claude, asked, opened } = await limited(t, MODELS_ONLY);
-    const { organizationModel } = await service.chooseModel(org, { integration: claude });
-    const allow = { allowed: true, from: organizationModel.id };
     const desktopOnly = {
       ...{ status: 403, code: 'desktop_only' },
       message: 'This can be done only in the Threatlint desktop app, in Settings → Integrations.',
     };
-    await assert.rejects(service.allowWebModel(org, allow), desktopOnly);
     await assert.rejects(service.use(org, claude, 'review'), desktopOnly);
     await assert.rejects(service.listModels(org, { id: claude, provider: 'claude' }), {
       status: 400,
@@ -205,7 +202,6 @@ describe('Feature: an app that may do less', () => {
         'Enter the API key to load its models. A saved key is opened only in the desktop app.',
     });
     assert.deepEqual([asked, opened], [[], []]);
-    assert.equal((await service.allowWebModel(org, { allowed: false })).webModel.allowed, false);
     await service.listModels(org, { provider: 'claude', apiKey: MARKER });
     assert.deepEqual(asked, [{ provider: 'claude', apiKey: MARKER }]);
   });
@@ -219,5 +215,10 @@ describe('Feature: an app that may do less', () => {
     );
     await assert.rejects(service.remove(org, claude), { status: 404 });
     await assert.rejects(service.use(org, claude, 'review'), { status: 403 });
+  });
+
+  it('Scenario: Given an app that lists no models, when its service is made, then it has no such step', async t => {
+    const { service } = await limited(t, { ...MODELS_ONLY, listModels: null });
+    assert.equal('listModels' in service, false);
   });
 });

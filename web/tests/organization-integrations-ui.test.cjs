@@ -11,10 +11,13 @@ const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
 const { DetailEvent, plain, settle } = require('./helpers/dom.cjs');
 const { connectionsNotUsed } = require('../lib/routes/organization-integrations.cjs');
+const { confirmationTabs } = require('./helpers/confirmation-tabs.cjs');
+const { PAGE } = require('./helpers/confirmed-changes.cjs');
 const { organizationPage } = require('./helpers/management.cjs');
 const { callName } = require('./helpers/supabase-orgs-fake.cjs');
 const { noService } = require('./helpers/credential-service.cjs');
 const { BOB_GITHUB } = require('./helpers/supabase-orgs-fake.cjs');
+const { OCTOCAT } = require('./helpers/supabase-auth-stub.cjs');
 const { BASE, MARKER, inAcme } = require('./helpers/organization-workbench.cjs');
 
 const NOT_YET = 'A token cannot be saved for an organization yet. You can save the rest.';
@@ -28,9 +31,12 @@ async function until(predicate, what) {
 }
 
 /** The Management page of the person of a Workbench, on the Integrations settings unless closed. */
-async function pageOf({ api, acme }, { storage = new Map(), settings = true, before } = {}) {
+async function pageOf(
+  { api, acme },
+  { storage = new Map(), settings = true, before, globals } = {},
+) {
   const page = organizationPage({
-    ...{ api, storage, before, organization: { id: acme.id, name: 'Acme' } },
+    ...{ api, storage, before, globals, organization: { id: acme.id, name: 'Acme' } },
   });
   const { $, requests, section } = page;
   page.profile.noTickets = () => connectionsNotUsed({ name: 'Acme' }).message; // role-controls.test.cjs holds the page's
@@ -580,6 +586,244 @@ describe('Feature: the model of the organization', () => {
     assert.equal(line(page), 'Organization model: Claude Opus 5.6 from Anthropic');
     assert.equal(web(page), null);
     assert.equal(webNote(page), undefined);
+  });
+});
+
+describe('Feature: with a confirmation page, a change of the connections is confirmed there', () => {
+  const HOST = new URL(PAGE).host;
+  const SAVED = { provider: 'claude', name: 'Anthropic key', model: 'claude-opus-5-6' };
+  /** The page of an administrator of Acme, which has two model services, and what Alice saved. */
+  async function withPage(t, { blocked } = {}) {
+    const here = await inAcme(t, 'administrator', { env: { THREATLINT_CONFIRM_URL: PAGE } });
+    for (const [name, model] of [
+      [SAVED.name, SAVED.model],
+      ['Other key', 'claude-sonnet-5'],
+    ])
+      await here.aliceSaves(
+        { provider: 'claude', name, isDefault: false, fields: { model } },
+        { apiKey: here.sealed },
+      );
+    const { connections } = (await here.api(BASE)).body;
+    const [first] = connections.filter(({ name }) => name === SAVED.name);
+    await here.alice('threatlint_set_organization_model', {
+      ...{ p_integration: first.id, p_from: null },
+    });
+    const tabs = confirmationTabs({ blocked });
+    const page = await pageOf(here, { globals: tabs.globals });
+    const requests = () => [...here.project.confirmationRequests.values()];
+    const dialog = page.$('confirmation-dialog');
+    /** The person confirms the last request on the page, and comes back. */
+    const confirm = async (choices = {}, secrets = {}) => {
+      const { status, body } = await here.project.call(OCTOCAT, 'threatlint_confirm', {
+        ...{ p_request: requests().at(-1).id, p_choices: choices, p_secrets: secrets },
+      });
+      assert.equal(status, 200, JSON.stringify(body));
+      tabs.comeBack();
+      await until(() => !dialog.open, 'the end of the dialog');
+      await settle(10);
+    };
+    const cardOf = name =>
+      [...page.row('claude').querySelectorAll('.management-connection')].find(card =>
+        card.textContent.includes(name),
+      );
+    const asked = () => until(() => dialog.open, 'the dialog');
+    return { ...page, here, tabs, dialog, confirm, cardOf, asked, waiting: requests };
+  }
+
+  it('Scenario: Given a new connection, when it is entered, then the dialog asks for no secret, the tab opens in the click and gets the link, and once confirmed there the row shows it', async t => {
+    const p = await withPage(t);
+    assert.match(
+      p.$('organization-note').textContent,
+      new RegExp(`confirm each change on ${HOST}`),
+    );
+    p.action('jira').click();
+    assert.equal(p.$('management-save-connection').textContent, 'Continue');
+    assert.match(
+      p.$('management-connection-auth-note').textContent,
+      new RegExp(`^${HOST} opens next\\. You enter the API token there, and confirm\\.`),
+    );
+    assert.equal(p.$('management-connection-token-row').hidden, true);
+    assert.equal(p.$('management-connection-token').required, false);
+    p.$('management-field-baseUrl').value = 'https://acme.atlassian.net';
+    p.$('management-field-username').value = 'bot@example.com';
+    p.$('management-field-project').value = 'SEC';
+    p.$('management-field-issueType').value = 'Task';
+    p.$('management-connection-enabled').checked = true;
+    p.$('management-connection-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    const [tab] = p.tabs.opened;
+    assert.deepEqual([tab.url, tab.opener], ['', null], 'opened before the answer');
+    await p.asked();
+    assert.equal(tab.url, `${PAGE}#${p.waiting().at(-1).id}`);
+    assert.equal(p.$('confirmation-title').textContent, 'Save a connection');
+    assert.equal(p.$('confirmation-host').textContent, HOST);
+    p.$('confirmation-again').click();
+    const again = p.tabs.opened.at(-1);
+    assert.deepEqual([again.url, again.features], [tab.url, 'noopener']);
+    assert.equal(p.card('jira'), null, 'nothing is changed yet');
+    await p.confirm(
+      { typed: { baseUrl: 'https://acme.atlassian.net', project: 'SEC' } },
+      { token: p.here.sealed },
+    );
+    await until(() => p.toasts.length, 'the end');
+    assert.match(facts(p.card('jira'))['API token'], /^Saved by @octocat on /);
+    assert.equal(p.$('management-connection-dialog').open, false);
+    assert.deepEqual(p.toasts, ['Jira saved.']);
+  });
+
+  for (const [what, press, kind, choices, said] of [
+    [
+      'a removal',
+      p => p.press(p.cardOf('Other key'), 'Remove'),
+      ...['remove_connection', {}, 'Connection removed.'],
+    ],
+    [
+      'another model',
+      p => p.press(p.cardOf('Other key'), 'Use for the organization'),
+      ...[
+        'choose_model',
+        { useForOrganization: true },
+        'Claude Sonnet 5 from Anthropic is now the organization model.',
+      ],
+    ],
+    [
+      'the use on the web',
+      p => {
+        const use = p.document.querySelector('#organization-model-web');
+        use.checked = true;
+        use.dispatchEvent(new Event('change'));
+      },
+      ...['allow_web_model', { allowWeb: true }, 'The web app may use the organization model now.'],
+    ],
+  ])
+    it(`Scenario: Given ${what} in an app that opens no tab, when it is pressed, then no question comes first, the browser gets the link, and it is done once confirmed`, async t => {
+      const p = await withPage(t, { blocked: true });
+      press(p);
+      await p.asked();
+      assert.deepEqual(p.confirmed, []);
+      assert.deepEqual(
+        p.tabs.opened.map(({ url }) => url),
+        ['', `${PAGE}#${p.waiting().at(-1).id}`],
+      );
+      assert.equal(p.waiting().at(-1).kind, kind);
+      assert.deepEqual(p.toasts, []);
+      await p.confirm(choices);
+      await until(() => p.toasts.length, 'the end');
+      assert.deepEqual(p.toasts, [said]);
+    });
+
+  it('Scenario: Given a model that the web app may use, when that is ended, then it is done at once and no tab opens', async t => {
+    const p = await withPage(t);
+    const { model } = await p.here.alice('threatlint_organization_model', {});
+    await p.here.alice('threatlint_set_web_model', { p_choice: model.id });
+    p.section('integrations');
+    const use = () => p.document.querySelector('#organization-model-web');
+    await until(() => use()?.checked, 'what Alice allowed');
+    use().checked = false;
+    use().dispatchEvent(new Event('change'));
+    await until(() => p.toasts.length, 'the answer');
+    assert.deepEqual(p.toasts, ['The web app no longer uses the organization model.']);
+    assert.deepEqual(p.tabs.opened, []);
+  });
+
+  const CANCELLED = 'This was cancelled. Nothing was changed.';
+  for (const [what, end, message, state] of [
+    ['Cancel is pressed', p => p.$('confirmation-cancel').click(), CANCELLED, 'declined'],
+    [
+      'the dialog is closed with Escape',
+      p => p.dialog.dispatchEvent(new Event('close')),
+      ...[CANCELLED, 'declined'],
+    ],
+    [
+      'nobody answers for 15 minutes',
+      p => {
+        p.here.project.ageConfirmations(16 * 60_000);
+        p.tabs.comeBack();
+      },
+      ...[/^This was not confirmed within 15 minutes\. Nothing was changed\./, 'expired'],
+    ],
+    [
+      'it cannot be cancelled',
+      p => {
+        p.here.stub.failures[callName('threatlint_decline_confirmation')] = () => ({
+          ...{ status: 503, body: {} },
+        });
+        p.$('confirmation-cancel').click();
+      },
+      ...[/^The request could not be cancelled\. It ends by itself after 15 minutes/, 'waiting'],
+    ],
+  ])
+    it(`Scenario: Given a form whose confirmation waits, when ${what}, then the form stays as it was filled and says why, and nothing is changed`, async t => {
+      const p = await withPage(t);
+      p.press(p.cardOf('Other key'), 'Edit');
+      p.$('management-connection-name').value = 'Renamed';
+      p.$('management-connection-form').dispatchEvent(new Event('submit', { cancelable: true }));
+      await p.asked();
+      end(p);
+      await until(() => !p.dialog.open, 'the end of the dialog');
+      await until(() => p.$('management-connection-error').textContent, 'the reason');
+      const reason = p.$('management-connection-error').textContent;
+      if (message instanceof RegExp) assert.match(reason, message);
+      else assert.equal(reason, message);
+      assert.equal(p.$('management-connection-dialog').open, true);
+      assert.equal(p.$('management-connection-name').value, 'Renamed');
+      assert.ok(p.cardOf('Other key'));
+      const { id } = p.waiting().at(-1);
+      delete p.here.stub.failures[callName('threatlint_decline_confirmation')];
+      const { body } = await p.here.api(
+        `/api/shared-library/confirmations/${id}?organization=${p.here.acme.id}`,
+      );
+      assert.equal(body.state, state);
+    });
+
+  it('Scenario: Given the library does not answer while a confirmation waits, when the person comes back again later, then the page still learns that it was confirmed', async t => {
+    const p = await withPage(t);
+    p.press(p.cardOf('Other key'), 'Remove');
+    await p.asked();
+    const name = callName('threatlint_confirmation_state');
+    p.here.stub.failures[name] = () => ({ status: 503, body: {} });
+    const before = p.requests.length;
+    p.tabs.comeBack();
+    await until(() => p.requests.length > before, 'the question');
+    await settle(20);
+    assert.equal(p.dialog.open, true);
+    delete p.here.stub.failures[name];
+    await p.confirm();
+    await until(() => p.toasts.length, 'the removal');
+    assert.deepEqual(p.toasts, ['Connection removed.']);
+  });
+
+  it('Scenario: Given a change that is refused, when it is asked for, then the empty tab closes, no dialog shows and the reason does', async t => {
+    const p = await withPage(t);
+    const { id } = (await p.here.api(BASE)).body.connections.find(
+      ({ name }) => name === 'Other key',
+    );
+    const card = p.cardOf('Other key');
+    await p.here.alice('threatlint_remove_integration', { p_integration: id });
+    p.press(card, 'Remove');
+    await until(() => p.toasts.length, 'the refusal');
+    assert.equal(p.tabs.opened.length, 1);
+    assert.equal(p.tabs.opened[0].closed, true);
+    assert.notEqual(p.dialog.open, true);
+  });
+
+  it('Scenario: Given a model service, when its form opens, then only a model ID can be typed, an effort needs one, and nothing is chosen for the organization here', async t => {
+    const p = await withPage(t);
+    p.press(p.cardOf('Other key'), 'Edit');
+    assert.equal(p.$('management-model-picker').hidden, true);
+    assert.equal(p.$('management-model-use-label').hidden, true);
+    assert.match(p.$('management-model-id-note').textContent, new RegExp(`on ${HOST}\\.$`));
+    const id = p.$('management-model-id');
+    assert.equal(id.value, 'claude-sonnet-5');
+    assert.equal(p.$('management-model-effort').disabled, false);
+    id.value = '';
+    id.dispatchEvent(new Event('input'));
+    assert.equal(p.$('management-model-effort').disabled, true);
+    p.$('management-connection-enabled').checked = true;
+    p.$('management-connection-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    await p.asked();
+    const { body } = p.requests.findLast(({ method }) => method === 'POST');
+    assert.deepEqual([body.model, body.effort], ['', '']);
+    for (const name of ['useForOrganization', 'apiKey']) assert.equal(name in body, false, name);
   });
 });
 

@@ -84,7 +84,7 @@
  *
  * Organizations (migration 0004, deploy/supabase/organizations-contract.md): supabaseDatabase(t,
  * { migrations: ['0001', '0002', '0003', '0004'] }) applies the listed migrations in order, then those
- * that came later (0005 to 0012), as a project of today has them, and the last one again. With
+ * that came later (0005 to 0013), as a project of today has them, and the last one again. With
  * later: false it stops at the list: for what a migration does by itself, or to a project that has
  * not got the next one yet, such as applying 0005 again, which 0009 refuses. Naming the migrations also stubs what 0004 relies on, as a project has it:
  * auth.identities (one row per sign-in provider of a user), auth.users' last_sign_in_at and metadata
@@ -94,7 +94,7 @@
  * PostgREST sets) or as the gateway (asGateway: SET LOCAL ROLE threatlint_gateway), record a GitHub
  * sign-in (addGithubPerson, signInAgain) and upload through the storage policies (uploadAs).
  *
- * supabaseProject(t, { migrations, people }) serves such a database as a project whose people sign in
+ * supabaseProject(t, { migrations, later, people }) serves such a database as a project whose people sign in
  * with GitHub (without migrations it is the project above, unchanged). people are GitHub accounts
  * ({ githubId, login, name, email, userId }); userId is the Supabase user their first sign-in makes.
  * The project has, besides:
@@ -104,6 +104,7 @@
  *                     user: { status: 302, location: <redirect_to>?code=<code> }. Supabase Auth
  *                     records the sign-in then: the first makes the auth.users row and its github
  *                     identity, each later one rewrites the identity and moves its updated_at
+ *                     redirect_to is a loopback address, or one of project.redirectUrls
  *   project.signIn(person)   the same sign-in on another device: an access token
  *   GET /auth/v1/settings (GitHub is offered) and POST /auth/v1/token?grant_type=pkce { auth_code,
  *                     code_verifier }: a session once per code, else 404 flow_state_not_found, 422
@@ -321,7 +322,7 @@ after(async () => {
 
 /** The migrations of organizations that came after 0004. */
 const LATER_MIGRATIONS = Object.freeze([
-  ...['0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012'],
+  ...['0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013'],
 ]);
 
 /** The listed migrations, and after 0004 also the later ones, unless later is false. */
@@ -663,7 +664,7 @@ function postgrestStatus(code, role) {
  * users: [{ id, email, confirmed = true, anonymous = false }] in auth.users; members: [{ id, name,
  * email }] (each also a user) in threatlint_members. Settings: otpLength (6), otpExpirySeconds
  * (3600), emailFrequencySeconds (60), accessTokenSeconds (3600), reuseIntervalSeconds (10).
- * migrations and people make a project with organizations (see the header).
+ * migrations, later and people make a project with organizations (see the header).
  */
 async function supabaseProject(
   t,
@@ -676,11 +677,12 @@ async function supabaseProject(
     accessTokenSeconds = 3600,
     reuseIntervalSeconds = 10,
     migrations,
+    later,
     people = [],
   } = {},
 ) {
   const github = migrations !== undefined;
-  const db = await supabaseDatabase(t, github ? { migrations } : {});
+  const db = await supabaseDatabase(t, github ? { migrations, later } : {});
   let offset = 0;
   const now = () => Date.now() + offset;
   const project = {
@@ -695,6 +697,8 @@ async function supabaseProject(
     mail: [],
     /** Storage's backend: object name -> { bytes, contentType }. */
     objects: new Map(),
+    /** The project's Redirect URLs, each a whole address. */
+    redirectUrls: new Set(),
   };
   const otps = new Map();
   const sessions = new Map();
@@ -1595,7 +1599,7 @@ async function supabaseProject(
         return { status: 400, location: null };
       // GoTrue accepts an IP-literal loopback redirect without an allow-list entry.
       const back = query.get('redirect_to') || '';
-      if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(back))
+      if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(back) && !project.redirectUrls.has(back))
         return { status: 302, location: 'https://threatlint.example/' };
       await githubSignIn(user);
       const code = crypto.randomUUID();
@@ -1616,7 +1620,49 @@ async function supabaseProject(
   return project;
 }
 
+/** The createPool() of project-link.cjs on this database: its connections act as the web gateway. */
+const gatewayPools =
+  db =>
+  ({ onConnect, max }) => {
+    const { Pool } = require('pg');
+    return new Pool({
+      ...{ ...db.pool.options, max },
+      async onConnect(client) {
+        await onConnect(client);
+        // The test's login is the server's administrator.
+        await client.query('SET ROLE threatlint_gateway');
+      },
+    });
+  };
+
+/**
+ * Every request for a confirmation (0013) becomes ms older, as if that time had passed. No row of its
+ * table is ever changed, so the trigger that refuses it is off for this one statement.
+ */
+async function ageConfirmations(db, ms) {
+  const client = await db.pool.connect();
+  const alter = what =>
+    client.query(
+      `ALTER TABLE threatlint_private.confirmation_requests ${what} TRIGGER confirmation_requests_append_only`,
+    );
+  try {
+    await client.query('BEGIN');
+    await alter('DISABLE');
+    await client.query(
+      `UPDATE threatlint_private.confirmation_requests
+       SET asked_at = asked_at - make_interval(secs => $1::double precision / 1000)`,
+      [ms],
+    );
+    await alter('ENABLE ALWAYS');
+    await client.query('COMMIT');
+  } finally {
+    client.release();
+  }
+}
+
 module.exports = {
+  ageConfirmations,
+  gatewayPools,
   supabaseDatabase,
   supabaseProject,
   loopbackUrl,

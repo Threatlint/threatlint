@@ -28,7 +28,8 @@
  * { code, message } in the form of the database's. None, and no log line, holds a secret, a token or
  * the key.
  *
- * What the web app's entrance (../threatlint-credentials-web/service.mjs) does in the same way is exported.
+ * What the web app's entrance (../threatlint-credentials-web/service.mjs) and the confirmation page's
+ * (../threatlint-credentials-page/service.mjs) do in the same way is exported.
  */
 import { BINDINGS } from './bindings.mjs';
 
@@ -174,6 +175,33 @@ async function open({ byId }, value, binding) {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(text);
 }
 
+/** Refuses anything but texts, for secrets that the provider has. */
+function checkSecrets({ provider, fields, secrets }) {
+  if (!Object.hasOwn(BINDINGS, String(provider))) throw invalid('this provider is not known');
+  if (!isObject(fields) || Object.values(fields).some(value => typeof value !== 'string'))
+    throw invalid('the fields are not complete');
+  if (!isObject(secrets) || !Object.keys(secrets).length) throw invalid('there is no secret');
+  for (const [name, text] of Object.entries(secrets)) {
+    if (!Object.hasOwn(BINDINGS[provider].secrets, name))
+      throw invalid('this provider has no secret of that name');
+    if (typeof text !== 'string' || !text || encoder.encode(text).length > MAX_SECRET_BYTES)
+      throw invalid('a secret is a text of 1 byte to 32 KiB');
+  }
+}
+
+/** The secrets of a connection, { <name>: <text> }, sealed for it, its organization and its address. */
+export async function sealSecrets(keys, { organization, integration, provider, fields, secrets }) {
+  checkSecrets({ provider, fields, secrets });
+  const sealed = {};
+  for (const [name, text] of Object.entries(secrets))
+    sealed[name] = await seal(
+      keys,
+      text,
+      bindingOf({ organization, integration, provider, name, fields }),
+    );
+  return sealed;
+}
+
 /** The secrets of a connection of the organization, opened; `used` is what the database answers for it. */
 export async function openSecrets(keys, organization, { id: integration, ...used }) {
   const secrets = {};
@@ -218,6 +246,14 @@ export async function readBody(request) {
   return body;
 }
 
+/** The headers with which the database is asked as the caller, who has to have a sign-in. */
+export function callerHeaders(request) {
+  const authorization = request.headers.get('authorization') ?? '';
+  if (!BEARER.test(authorization))
+    throw new Refusal(401, { code: 'PGRST301', message: 'a sign-in is required' });
+  return { Authorization: authorization, apikey: request.headers.get('apikey') ?? '' };
+}
+
 /** Asks a function of the database with the headers of whoever calls; a refusal goes back as it is. */
 export async function askDatabase({ projectUrl, fetchImpl }, headers, name, args) {
   let response;
@@ -242,22 +278,30 @@ export async function askDatabase({ projectUrl, fetchImpl }, headers, name, args
   return body;
 }
 
-/** A handler that answers a POST with what run(request) resolves to, or with its refusal. */
-export const answering = run =>
-  async function handle(request) {
-    try {
-      if (request.method !== 'POST') throw refuse('invalid', 'only POST is answered', 405);
-      // The Workbench asks from its own server. No page of a browser has a reason to.
-      if (request.headers.get('origin'))
-        throw new Refusal(403, { code: '42501', message: 'forbidden: not for a web page' });
-      return answer(200, await run(request));
-    } catch (error) {
-      if (error instanceof Refusal) return answer(error.status, error.body);
-      // The error itself is not logged: it could name what was sent.
-      console.error('The credential service failed.');
-      return answer(500, { code: 'XX000', message: 'the credential service failed' });
-    }
-  };
+/** The answer with what run() resolves to, or with its refusal. */
+export async function answered(run) {
+  try {
+    return answer(200, await run());
+  } catch (error) {
+    if (error instanceof Refusal) return answer(error.status, error.body);
+    // The error itself is not logged: it could name what was sent.
+    console.error('The credential service failed.');
+    return answer(500, { code: 'XX000', message: 'the credential service failed' });
+  }
+}
+export function requirePost(request) {
+  if (request.method !== 'POST') throw refuse('invalid', 'only POST is answered', 405);
+}
+
+/** A handler that answers a POST of a server with what run(request) resolves to, or with its refusal. */
+export const answering = run => request =>
+  answered(async () => {
+    requirePost(request);
+    // The Workbench asks from its own server. No page of a browser has a reason to.
+    if (request.headers.get('origin'))
+      throw new Refusal(403, { code: '42501', message: 'forbidden: not for a web page' });
+    return run(request);
+  });
 
 export function createCredentialService({
   projectUrl,
@@ -270,15 +314,7 @@ export function createCredentialService({
 
   /** Asks the database as the caller. */
   const ask = (request, name, args) =>
-    askDatabase(
-      { projectUrl, fetchImpl },
-      {
-        Authorization: request.headers.get('authorization'),
-        apikey: request.headers.get('apikey') ?? '',
-      },
-      name,
-      args,
-    );
+    askDatabase({ projectUrl, fetchImpl }, callerHeaders(request), name, args);
 
   /** What the database says of the organization to one of its administrators; anyone else is refused. */
   async function askAsAdministrator(request, organization) {
@@ -291,28 +327,13 @@ export function createCredentialService({
     return state;
   }
 
-  async function sealAll(request, { organization, integration, provider, fields, secrets }) {
-    if (!Object.hasOwn(BINDINGS, String(provider))) throw invalid('this provider is not known');
-    if (!isObject(fields) || Object.values(fields).some(value => typeof value !== 'string'))
-      throw invalid('the fields are not complete');
-    if (!isObject(secrets) || !Object.keys(secrets).length) throw invalid('there is no secret');
-    for (const [name, text] of Object.entries(secrets)) {
-      if (!Object.hasOwn(BINDINGS[provider].secrets, name))
-        throw invalid('this provider has no secret of that name');
-      if (typeof text !== 'string' || !text || encoder.encode(text).length > MAX_SECRET_BYTES)
-        throw invalid('a secret is a text of 1 byte to 32 KiB');
-    }
+  async function sealAll(request, connection) {
+    // Before the key is read and the database is asked.
+    checkSecrets(connection);
     const read = await requireKeys();
-    const state = await askAsAdministrator(request, organization);
+    const state = await askAsAdministrator(request, connection.organization);
     if (state.suspended !== false) throw refuse('suspended', 'this organization is suspended');
-    const sealed = {};
-    for (const [name, text] of Object.entries(secrets))
-      sealed[name] = await seal(
-        read,
-        text,
-        bindingOf({ organization, integration, provider, name, fields }),
-      );
-    return { secrets: sealed };
+    return { secrets: await sealSecrets(read, connection) };
   }
 
   async function openAll(request, { organization, integration, purpose }) {
@@ -338,8 +359,7 @@ export function createCredentialService({
   const ABOUT_ONE = { seal: sealAll, open: openAll };
 
   return answering(async request => {
-    if (!BEARER.test(request.headers.get('authorization') ?? ''))
-      throw new Refusal(401, { code: 'PGRST301', message: 'a sign-in is required' });
+    callerHeaders(request);
     const body = await readBody(request);
     if (body.action === 'status') return status();
     if (!Object.hasOwn(ABOUT_ONE, String(body.action))) throw invalid('this action is not known');

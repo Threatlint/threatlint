@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { SupabaseError } = require('../lib/shared-library/client.cjs');
 const { createProjectLink } = require('../lib/web-organizations/project-link.cjs');
-const { SKIP, supabaseDatabase } = require('./helpers/supabase-pg.cjs');
+const { SKIP, supabaseDatabase, gatewayPools } = require('./helpers/supabase-pg.cjs');
 const { until } = require('./helpers/organization-library.cjs');
 
 const ALICE = '1000001';
@@ -106,6 +106,34 @@ describe('Feature: a call of the project', () => {
     );
   });
 
+  it('Scenario: Given a request for the confirmation page, or the history of a connection, when it is asked for, then every value is a parameter of its type', async t => {
+    const { link, seen } = linked(t, { answer: () => ({}) });
+    const alice = link.forPerson(ALICE);
+    const id = '6f1c1f0e-3b1a-4d7e-9a51-0c2b7c1f4e11';
+    const values = { integration: id };
+    await alice.rpc('threatlint_request_confirmation', {
+      ...{ p_org: 'org_a', p_kind: 'remove_connection', p_values: values },
+    });
+    await alice.rpc('threatlint_decline_confirmation', { p_org: 'org_a', p_request: id });
+    await alice.rpc('threatlint_integration_history', { p_org: 'org_a', p_integration: id });
+    assert.deepEqual(
+      seen.queries.map(({ text, values }) => [text.slice('SELECT public.'.length), values]),
+      [
+        [
+          'threatlint_gw_request_confirmation(p_actor => $1::bigint, p_org => $2::text, p_kind => $3::text, p_values => $4::jsonb) AS result',
+          [ALICE, 'org_a', 'remove_connection', values],
+        ],
+        ...[
+          ['decline_confirmation', 'p_request'],
+          ['integration_history', 'p_integration'],
+        ].map(([name, argument]) => [
+          `threatlint_gw_${name}(p_actor => $1::bigint, p_org => $2::text, ${argument} => $3::uuid) AS result`,
+          [ALICE, 'org_a', id],
+        ]),
+      ],
+    );
+  });
+
   it('Scenario: Given a name, an argument or a person that is not one of ours, when it is asked for, then nothing is sent', async t => {
     const { link, seen } = linked(t);
     const alice = link.forPerson(ALICE);
@@ -116,11 +144,14 @@ describe('Feature: a call of the project', () => {
       'threatlint_access',
       'threatlint_github_ticket',
       'threatlint_web_model_ticket',
-      // Allowing it and confirming a person are the desktop app's.
+      // Allowing it and confirming a person need the person: here they can only be asked for.
       'threatlint_set_web_model',
       'threatlint_confirm_member',
       'threatlint_use_integration',
-      // So is every change of connections, the model and settings.
+      'threatlint_confirm',
+      'threatlint_confirmation',
+      'threatlint_confirmation_secrets',
+      // So does every change of connections, the model and settings.
       'threatlint_save_integration',
       'threatlint_remove_integration',
       'threatlint_set_default_integration',
@@ -389,20 +420,12 @@ describe('Feature: the same link on PostgreSQL', () => {
     { skip: SKIP },
     async t => {
       const db = await supabaseDatabase(t, { migrations: ['0001', '0002', '0003', '0004'] });
-      const { Pool } = require('pg');
       const pools = [];
       const link = createProjectLink({
         config: CONFIG,
         timings: { statementMs: 400, accessMs: 400 },
-        createPool({ onConnect, max }) {
-          const pool = new Pool({
-            ...{ ...db.pool.options, max },
-            async onConnect(client) {
-              await onConnect(client);
-              // The test's login is the server's administrator.
-              await client.query('SET ROLE threatlint_gateway');
-            },
-          });
+        createPool(options) {
+          const pool = gatewayPools(db)(options);
           pools.push(pool);
           return pool;
         },

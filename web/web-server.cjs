@@ -26,6 +26,8 @@ const { registerMemberRoutes } = require('./lib/gateway/member-routes.cjs');
 const { registerAccountRoutes } = require('./lib/gateway/account-routes.cjs');
 const { createMembership, pausedAccess } = require('./lib/gateway/membership.cjs');
 const { createOrganizationModels } = require('./lib/gateway/organization-models.cjs');
+const { createOrganizationPlaces } = require('./lib/gateway/organization-place.cjs');
+const { createWebConnections } = require('./lib/gateway/organization-connections.cjs');
 const { createGithubFreshness } = require('./lib/gateway/github-freshness.cjs');
 const {
   registerOrganizationRoutes,
@@ -37,6 +39,7 @@ const {
   ORGANIZATIONS_ENV,
   DATABASE_URL_ENV,
 } = require('./lib/web-organizations/config.cjs');
+const { CONFIRM_URL_ENV } = require('./lib/shared-library/config.cjs');
 const { createProjectLink } = require('./lib/web-organizations/project-link.cjs');
 const { createGitHubNames } = require('./lib/web-organizations/github-number.cjs');
 const { createModuleSets } = require('./lib/web-organizations/module-sets.cjs');
@@ -90,6 +93,12 @@ function createWebApp(options = {}) {
   // Organizations in the team library's Supabase project (lib/web-organizations/config.cjs), or null: they
   // are Auth0's. { config } from main(); tests add the link's transports, the GitHub lookup and the clock.
   const shared = options.webOrganizations || null;
+  // The page is what this server cannot act for, so it is never on this server's own host.
+  const page = shared?.config.confirmUrl ?? null;
+  if (page && new URL(page).hostname === origin.hostname)
+    throw new Error(
+      `${CONFIRM_URL_ENV} must name another host than THREATLINT_WEB_ORIGIN: the confirmation page is not part of the web app (docs/web-app.md).`,
+    );
   const authShutdown = new AbortController();
   const tenantOrigin = `https://${configuration.domain}`;
   const csp = `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss: ${tenantOrigin}; frame-src ${tenantOrigin}; worker-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
@@ -144,6 +153,7 @@ function createWebApp(options = {}) {
   let link = null,
     membership = null,
     models = null,
+    connections = null,
     freshness = null;
   // Settles once the organization records are brought up to date at startup (never rejects).
   let recordsStartup = Promise.resolve();
@@ -198,9 +208,11 @@ function createWebApp(options = {}) {
       link = createProjectLink({ config, createPool, fetchImpl, log: logLine });
       membership = createMembership({ link, auth, issuer: `${tenantOrigin}/`, now });
       freshness = createGithubFreshness({ link, membership, now, log: logLine });
+      const inOrganizations = createOrganizationPlaces({ link, membership });
       models = createOrganizationModels({
-        ...{ link, membership, project: config.host, log: logLine },
+        ...{ link, places: inOrganizations, project: config.host, log: logLine },
       });
+      connections = createWebConnections({ places: inOrganizations, page, log: logLine });
     }
     access = createAccessControl({
       directory,
@@ -381,6 +393,7 @@ function createWebApp(options = {}) {
     const lookup = shared.lookup || createGitHubLookup();
     sets = createModuleSets({
       ...{ link, lookup, names: createGitHubNames({ lookup }), project: shared.config.host },
+      page,
       onAccessChanged: organizationId => live.recheck(organizationId),
       pausedText: name => pausedAccess(name).message,
       log: logLine,
@@ -422,7 +435,7 @@ function createWebApp(options = {}) {
   app.use('/internal', (_req, res) => res.status(404).json({ error: 'Not found' }));
   if (shared)
     registerOrganizationRoutes(app, {
-      ...{ auth, live, membership, models, sets, endSet, limit, isClosing, secure },
+      ...{ auth, live, membership, models, connections, sets, endSet, limit, isClosing, secure },
       ...{ project: shared.config.host, log: logLine, places },
       ...{ auth0Router, clientId: configuration.clientId, tenantOrigin },
       auth0Failures: () => auth0Failures,

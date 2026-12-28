@@ -72,6 +72,7 @@ jobs:
           SIGN_IN: ${{ vars.THREATLINT_SUPABASE_SIGN_IN }}
           SUPABASE_URL: ${{ vars.THREATLINT_SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.THREATLINT_SUPABASE_PUBLISHABLE_KEY }}
+          CONFIRM_URL: ${{ vars.THREATLINT_CONFIRM_URL }}
         run: node scripts/write-bundled-org.cjs
       - name: Package (unsigned)
         working-directory: web

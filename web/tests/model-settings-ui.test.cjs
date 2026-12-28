@@ -7,6 +7,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const { confirmationTabs } = require('./helpers/confirmation-tabs.cjs');
 const {
   bootShell,
   chooseProvider,
@@ -68,6 +69,7 @@ const ORGANIZATION_CONTROLS = [
   'organization-model-own',
   'organization-model-retry',
   'organization-model-stop',
+  'organization-model-allow',
 ];
 const OWN_CONTROLS = ['own-model-use', 'own-model-organization', 'own-model-change'];
 
@@ -354,6 +356,77 @@ describe('Feature: the organization card in the web app', () => {
     );
     assert.equal(f.node('organization-model-stop').hidden, true);
     assert.equal(f.document.activeElement, f.node('organization-model-card'));
+  });
+
+  describe('and a confirmation page', () => {
+    const PAGE = 'https://confirm.example.com/';
+    const CONNECTIONS = '/api/shared-library/connections';
+    const ALLOW = `${CONNECTIONS}/web-model?organization=${ACME.id}`;
+    const waiting = { id: 'c1', kind: 'allow_web_model', state: 'waiting', link: `${PAGE}#c1` };
+    /** An administrator's General on the web; become(state) is what the page has made of the request. */
+    async function withPage() {
+      const now = { state: 'waiting', status: refused };
+      const f = await general({
+        web: true,
+        route: ({ url }) => {
+          if (url === '/api/organization-model') return reply(now.status);
+          if (url === CONNECTIONS)
+            return reply({
+              organization: { id: ACME.id, confirmsOnPage: true, confirmationPage: PAGE },
+              organizationModel: { id: 7 },
+            });
+          if (url === ALLOW) return reply({ confirmation: waiting });
+          if (url.startsWith('/api/shared-library/confirmations/c1'))
+            return reply({ ...waiting, state: now.state });
+          return undefined;
+        },
+      });
+      const tabs = confirmationTabs();
+      Object.assign(f.window, { open: tabs.globals.open });
+      const become = async (state, status = now.status) => {
+        Object.assign(now, { state, status });
+        f.window.dispatchEvent(new Event('focus'));
+        await f.flush();
+      };
+      return { f, tabs, become };
+    }
+
+    it('Scenario: Given an administrator, when they allow it on the web, then the page opens for the choice that counts, and the model runs here once it is confirmed there', async () => {
+      const { f, tabs, become } = await withPage();
+      assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), [
+        ...['organization-model-own', 'organization-model-allow'],
+      ]);
+      assert.equal(text(f, 'organization-model-runs'), 'You confirm it on confirm.example.com.');
+      await press(f, 'organization-model-allow');
+      assert.deepEqual(
+        posts(f, ALLOW).map(({ body }) => ({ ...body })),
+        [{ allowed: true, from: 7 }],
+      );
+      assert.equal(tabs.opened[0].url, waiting.link);
+      assert.equal(f.node('confirmation-dialog').open, true);
+      assert.equal(f.node('organization-model-allow').disabled, true);
+      await become('confirmed', allowed);
+      assert.equal(f.node('confirmation-dialog').open, false);
+      assert.equal(text(f, 'organization-model-name'), 'Claude Opus 5.6');
+      assert.equal(
+        f.node('model-status').textContent,
+        'The web app may use the model of Acme now.',
+      );
+      assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), ['organization-model-stop']);
+    });
+
+    it('Scenario: Given an administrator, when they cancel it on the page, then the card says that nothing was changed and offers it again', async () => {
+      const { f, become } = await withPage();
+      await press(f, 'organization-model-allow');
+      await become('declined');
+      assert.equal(
+        f.node('settings-error').textContent,
+        'This was cancelled. Nothing was changed.',
+      );
+      assert.equal(f.node('model-status').textContent, '');
+      assert.equal(f.node('organization-model-allow').disabled, false);
+      assert.equal(f.document.activeElement, f.node('organization-model-allow'));
+    });
   });
 
   for (const [what, code, after, name, controls, review] of [

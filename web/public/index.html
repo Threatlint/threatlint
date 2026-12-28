@@ -26,7 +26,7 @@
     <!-- 2. Vendor: Markdown and the sanitizer every Markdown view goes through. -->
     <script src="/vendor/marked.js" defer></script>
     <script src="/vendor/purify.js" defer></script>
-    <!-- 3. Shared helpers that app.js and the feature modules below use: the kernel first, then the review-set run views (ServiceNow and its panel of kept reviews to retry, then DefectDojo and SonarQube), the activity log, polling and paging, and the review-builder controls. -->
+    <!-- 3. Shared helpers that app.js and the feature modules below use: the kernel first, then the review-set run views (ServiceNow and its panel of kept reviews to retry, then DefectDojo and SonarQube), the activity log, polling and paging, the review-builder controls, and the confirmation of a change on a page of its own. -->
     <script src="/ui-kernel.js" defer></script>
     <script src="/fpreview-run.js" defer></script>
     <script src="/fpreview-pending.js" defer></script>
@@ -35,6 +35,8 @@
     <script src="/poller-pager.js" defer></script>
     <script src="/platform-controls.js" defer></script>
     <script src="/organization-decisions.js" defer></script>
+    <script src="/confirmation-words.js" defer></script>
+    <script src="/confirmation.js" defer></script>
     <!-- 4. The shell: its modules (model-settings.js and workbench-*.js), then app.js, which creates them. -->
     <script src="/model-settings.js" defer></script>
     <script src="/workbench-integration-settings.js" defer></script>
@@ -4084,6 +4086,13 @@
                       hidden
                     >
                       Try again</button
+                    ><button
+                      class="button secondary"
+                      id="organization-model-allow"
+                      type="button"
+                      hidden
+                    >
+                      Allow it on the web</button
                     ><button class="text-button" id="organization-model-stop" type="button" hidden>
                       Stop using it on the web
                     </button>
@@ -4754,7 +4763,9 @@
                   maxlength="200"
                   autocomplete="off"
                   spellcheck="false"
+                  aria-describedby="management-model-id-note"
                 />
+                <p id="management-model-id-note" class="field-note small subtle" hidden></p>
               </div>
             </div>
             <label for="management-model-effort">Effort</label
@@ -4800,6 +4811,24 @@
           </button>
         </div>
       </form>
+    </dialog>
+    <dialog
+      id="confirmation-dialog"
+      class="dialog management-dialog"
+      aria-labelledby="confirmation-title"
+    >
+      <div class="dialog-heading">
+        <h2 id="confirmation-title">Confirm a change</h2>
+      </div>
+      <p>
+        Confirm this on <strong id="confirmation-host"></strong>, which has opened in your browser.
+        Threatlint asks for a key only there.
+      </p>
+      <p class="field-note small subtle" role="status">Waiting for your answer there…</p>
+      <div class="dialog-footer">
+        <button class="button secondary" id="confirmation-cancel" type="button">Cancel</button
+        ><button class="button primary" id="confirmation-again" type="button">Open it again</button>
+      </div>
     </dialog>
     <dialog
       id="management-history-dialog"

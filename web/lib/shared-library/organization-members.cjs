@@ -17,8 +17,8 @@
  *
  * All but find() answer the members answer, read again after a change:
  *
- *   { organization: { id, name }, role, canConfirm, members: [member], invitations?: [invitation],
- *     notice? }
+ *   { organization: { id, name, confirmsOnPage?, confirmationPage? }, role, canConfirm,
+ *     members: [member], invitations?: [invitation], notice? }
  *   member      { githubId, login, name, role, via, invitation, addedBy, addedAt, accepted, paused, you,
  *                 confirmed }
  *   invitation  { id, login, role, invitedBy, createdAt, expiresAt }
@@ -35,9 +35,14 @@
  * higher, and that no administrator has confirmed: they cannot use the saved keys until one does
  * (deploy/supabase/organizations-contract.md §17). It is null where that is not told: for others to anyone
  * but an administrator, for somebody who has not accepted, and in a project without migration 0011.
- * canConfirm says whether the caller can: a confirmed administrator who was not added by GitHub, in the
- * desktop app. The web app confirms nobody, as its server could then give itself every key: confirms is
- * false there.
+ * canConfirm says whether the caller can: a confirmed administrator who was not added by GitHub, where
+ * there is a confirmation page or the app confirms itself.
+ *
+ * With a confirmation page (page, its address) and a project that keeps requests for it (migration 0013),
+ * confirm() asks for it there and answers { confirmation: { id, kind, state, until, link } }
+ * (../organization-data/confirmations.cjs); organization then has confirmsOnPage: true and the address.
+ * Without that the desktop app confirms by itself. The web app cannot, as its server could then give
+ * itself every key: confirms is false there.
  *
  * Every call names its organization and is refused 409 organization_changed unless that one is open
  * here. It runs in the session's queue, so nothing is switched under it. Refusals are HttpErrors by
@@ -78,6 +83,7 @@
  * this module from inside session.exclusive(): each waits for that queue.
  */
 const { line } = require('../data/library-model.cjs');
+const { confirmationsOf } = require('../organization-data/confirmations.cjs');
 const { raisedCode } = require('./change-and-read.cjs');
 const { SupabaseError } = require('./client.cjs');
 const { LOGIN, GITHUB_ID } = require('./github-sign-in.cjs');
@@ -284,14 +290,16 @@ function endedNotice(row, before, after) {
 
 /**
  * session is createSharedSession's, client its Supabase client, organizations createOrganizations'
- * (active(), lostAccess() and pausedRefusal()), and lookup createGitHubLookup's. confirms is false in the
- * web app. onAccessChanged is told of every change (access-changes.cjs).
+ * (active(), lostAccess() and pausedRefusal()), and lookup createGitHubLookup's. page is the address of the
+ * confirmation page, or null; confirms is false in the web app. onAccessChanged is told of every change
+ * (access-changes.cjs).
  */
 function createOrganizationMembers({
   session,
   client,
   organizations,
   lookup,
+  page = null,
   confirms = true,
   onAccessChanged = null,
   now = Date.now,
@@ -402,9 +410,23 @@ function createOrganizationMembers({
     }
   }
 
+  /** The confirmation page, asked as this turn. */
+  const confirmationsIn = turn =>
+    confirmationsOf({ call: (called, args) => turn.call(`threatlint_${called}`, args) }, page);
+
+  /** What the list says of the page. The list itself is there: confirm() says what is wrong then. */
+  const pageOf = turn =>
+    confirmationsIn(turn)
+      .shown()
+      .catch(error => {
+        turns.sayFailed('looking for the confirmation page', error);
+        return {};
+      });
+
   async function answerOf(turn, { role, members, invitations }, notice = null) {
     const { open } = turn;
     const waiting = await unconfirmed(turn);
+    const onPage = await pageOf(turn);
     const isTold = ({ accepted, githubId, you }) =>
       waiting && accepted && githubId && (you || role === 'administrator');
     const shown = members.map(row => ({
@@ -413,10 +435,10 @@ function createOrganizationMembers({
     }));
     const own = shown.find(({ you }) => you);
     return {
-      organization: { id: open.id, name: open.name },
+      organization: { id: open.id, name: open.name, ...onPage },
       role,
       canConfirm:
-        confirms &&
+        (confirms || onPage.confirmsOnPage === true) &&
         role === 'administrator' &&
         own?.confirmed === true &&
         own.via !== 'github_organization',
@@ -647,6 +669,17 @@ function createOrganizationMembers({
     if (!githubId) throw refusal('Choose a person who has accepted.', 400, 'invalid_member');
     requireRole(role);
     return run(who, org, { step: 'confirm' }, async turn => {
+      const confirmations = confirmationsIn(turn);
+      if (await confirmations.ready())
+        return {
+          confirmation: await confirmations.ask('confirm_member', { member: githubId, role }),
+        };
+      if (!confirms)
+        throw refusal(
+          "People can be confirmed here when the library's owner has set up the confirmation page.",
+          409,
+          'no_confirmation_page',
+        );
       const after = await change(turn, {
         send: () =>
           turn

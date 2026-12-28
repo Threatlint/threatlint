@@ -20,7 +20,8 @@
 // administrator who would stay without GitHub: that choice is off for them.
 //
 // An administrator or analyst whose role nobody confirmed (confirmed false) cannot use saved connections.
-// An administrator confirms them in the desktop app only (canConfirm); the web app says so. The question
+// An administrator confirms them (canConfirm) on the confirmation page (confirmation.js), where the account
+// is entered: no number is shown here then. Without that page only the desktop app confirms. Its question
 // names the GitHub number, since the web app's word may be all there is for the name and username. A
 // higher role needs a confirmation too, so whoever can give one is asked the same question for it.
 (window.ThreatlintManagement ||= {}).createMembersPanel = function createMembersPanel({
@@ -41,6 +42,7 @@
   loadAccess,
   reason,
   CustomEvent,
+  createConfirmation,
 }) {
   /** From the one that allows most. */
   const ROLES = ['administrator', 'analyst', 'viewer'];
@@ -427,6 +429,10 @@
         entry => entry.id === organization,
       )?.suspended === true;
 
+    // The organization as the answer drawn last says it, with where its members are confirmed.
+    let listed = { id: organization };
+    const confirmation = createConfirmation(() => listed);
+
     const isThroughGithub = member => member.via === 'github_organization';
     const at = login => (login ? `@${login}` : 'someone');
     function dayOf(value) {
@@ -445,10 +451,18 @@
     }
 
     /**
-     * Why this member cannot use saved connections yet, and what ends that. The web app shows nobody
-     * their own number: a server that somebody took over could show another one.
+     * Why this member cannot use saved connections yet, and what ends that. With the confirmation page no
+     * number is said here, so nobody copies it from there; the page says to each their own. Without it the
+     * web app shows nobody theirs: a server that somebody took over could show another one.
      */
     function unconfirmedText({ you, githubId }, canConfirm) {
+      const page = confirmation.host();
+      if (page && you)
+        return `You cannot use saved connections yet. Another administrator confirms you on ${page}. Open https://${page} yourself: it shows your GitHub account number. Tell it to the administrator.`;
+      if (page)
+        return canConfirm
+          ? 'Cannot use saved connections yet.'
+          : `Cannot use saved connections yet. An administrator who is confirmed, and who did not join through GitHub, confirms them on ${page}.`;
       if (you) {
         const number = profile.web
           ? 'You find your GitHub account number in the Threatlint desktop app.'
@@ -476,7 +490,7 @@
     const confirmStep = member => ({
       label: 'Confirm',
       primary: true,
-      ask: confirmQuestion(member, member.role),
+      ask: confirmation.host() ? '' : confirmQuestion(member, member.role),
       run: () => sendConfirm(member, member.role),
     });
 
@@ -507,9 +521,14 @@
       // Someone who came by an invitation and has not accepted has no other step than taking it back.
       if (invitation) return { ...about, steps: [revoke(invitation, handle)] };
       const target = githubId ? { githubId } : { login };
-      // A higher role has to be confirmed, so that is asked and done with it by whoever can.
+      // A higher role has to be confirmed, so that is asked and done with it by whoever can. On the
+      // confirmation page it is a step of its own.
       const isConfirmedWith = chosen =>
-        canConfirm && !you && accepted && ROLES.indexOf(chosen) < ROLES.indexOf(role);
+        canConfirm &&
+        !confirmation.host() &&
+        !you &&
+        accepted &&
+        ROLES.indexOf(chosen) < ROLES.indexOf(role);
       const change = {
         label: 'Save role',
         isLimited: isLimited && !isThroughGithub(member) && role !== 'administrator',
@@ -577,11 +596,7 @@
       steps: [revoke(id, `@${login}`)],
     });
 
-    const addedOnWeb = node(
-      'p',
-      'small subtle',
-      'An administrator or analyst whom you add here is confirmed in the desktop app before they can use saved connections.',
-    );
+    const addedOnWeb = node('p', 'small subtle');
     const add = {
       heading: 'Add a member',
       help: 'Enter a GitHub username. Threatlint looks it up on GitHub, and adds nobody before you have seen the account. No email is sent: tell the person to sign in to Threatlint with GitHub.',
@@ -633,15 +648,17 @@
     function drawAnswer(answer, current) {
       if (current < drawn) return;
       drawn = current;
+      listed = { ...listed, ...answer.organization };
       const { members } = answer;
       throughGithub = members.filter(isThroughGithub).map(handleOf);
       // The project lists the invitations for an administrator only.
       const canChange = Array.isArray(answer.invitations);
       const isLimited = canChange && members.some(member => member.you && isThroughGithub(member));
-      const canConfirm = !profile.web && answer.canConfirm === true;
+      const canConfirm = answer.canConfirm === true;
       // Not in a project without migration 0011: there every role opens the saved connections.
       const isConfirming = members.some(({ you, confirmed }) => you && confirmed !== null);
       addedOnWeb.hidden = !(profile.web && isConfirming);
+      addedOnWeb.textContent = `An administrator or analyst whom you add here is confirmed ${confirmation.host() ? `on ${confirmation.host()}` : 'in the desktop app'} before they can use saved connections.`;
       draw({
         members: members.map(member => memberRow(member, { canChange, isLimited, canConfirm })),
         notice: answer.notice,
@@ -664,12 +681,13 @@
       );
     }
 
+    const readList = () => api(`${MEMBERS}?organization=${encodeURIComponent(organization)}`);
     /** Reads the list. One that cannot be read leaves what is shown, unless the access itself ended. */
     async function read() {
       const current = ++version;
       if (!drawn) drawNothing('Loading members…');
       try {
-        const answer = await api(`${MEMBERS}?organization=${encodeURIComponent(organization)}`);
+        const answer = await readList();
         drawAnswer(answer, current);
         // Newer than what this page was loaded with: the project is asked, and the page follows.
         if (ownRole && answer.role !== ownRole)
@@ -713,7 +731,10 @@
       const current = ++version;
       let answer;
       try {
-        answer = await step(name, body);
+        const asked = step(name, body);
+        // Confirmed on the confirmation page, it answers no list.
+        answer = name === 'confirm' ? await confirmation.follow(asked) : await asked;
+        answer ??= await readList();
       } catch (error) {
         if (error.code === 'list_not_read') done();
         throw error;

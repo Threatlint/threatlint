@@ -33,6 +33,7 @@ const {
   bedrockModelsCredential,
 } = require('./bedrock.cjs');
 const { foundryCredential } = require('./foundry.cjs');
+const { listedModels, DAYBREAK_BLUE } = require('./model-lists.cjs');
 // The provider hosts and Copilot headers live with the route registry, so each has one copy.
 const {
   MODEL_PROVIDERS,
@@ -48,6 +49,13 @@ const {
 const execFileAsync = promisify(execFile);
 const LIST_TIMEOUT_MS = 8000;
 const ANTHROPIC_API = 'https://api.anthropic.com';
+/** Where each service is that lists its models at an address of its own. */
+const ADDRESSES = Object.freeze({
+  claude: ANTHROPIC_API,
+  openai: OPENAI_API,
+  gemini: GEMINI_API,
+  grok: GROK_API,
+});
 // Providers whose key is sent to an HTTP host. Claude Code also takes a session key (a `claude setup-token`
 // token), but like Codex its credential source is the CLI's own sign-in, which credentialSources probes itself.
 const KEYED_PROVIDERS = MODEL_PROVIDERS.filter(
@@ -318,98 +326,20 @@ async function listModels(provider, credential, { fetchImpl = fetch } = {}) {
   // Foundry lists deployments only through Azure Resource Manager (an Entra sign-in), never with the resource key,
   // so the deployment name is typed in Settings.
   if (provider === 'foundry' || provider === 'foundry-claude') return [];
-  if (provider === 'bedrock-models') {
-    if (!credential.baseUrl)
-      throw new HttpError(credential.missingAddress || 'No Bedrock region', 400);
-    const data = await listJson(fetchImpl, `${credential.baseUrl}/models`, {
-      Authorization: `Bearer ${credential.key}`,
-    });
-    // Mantle lists every model it serves; Claude runs on the bedrock provider and Daybreak Blue on its own, and
-    // embedding, image and speech models cannot run a review.
-    return (data.data || [])
-      .map(model => model?.id)
-      .filter(
-        id =>
-          typeof id === 'string' &&
-          !/^(?:anthropic\.|openai\.gpt-daybreak)/.test(bedrockModelFamily(id)) &&
-          !/(embed|rerank|image|canvas|video|speech|tts|transcribe|whisper|reel)/.test(id),
-      )
-      .sort()
-      .map(id => ({ id, name: id }));
-  }
-  if (provider === 'grok') {
-    const data = await listJson(fetchImpl, `${GROK_API}/models`, {
-      Authorization: `Bearer ${credential.key}`,
-    });
-    // The list also names image and video generation models (grok-imagine-…), which cannot run a review.
-    return (
-      (data.data || [])
-        .map(model => model?.id)
-        // Multi-agent models answer only through the Responses API, not Chat Completions.
-        .filter(
-          id =>
-            typeof id === 'string' &&
-            /^grok-/.test(id) &&
-            !/(imagine|image|video|multi-agent)/.test(id),
-        )
-        .sort()
-        .reverse()
-        .map(id => ({ id, name: id }))
-    );
-  }
-  if (provider === 'daybreak-bedrock')
-    return [{ id: 'openai.gpt-daybreak-blue-5.6-sol', name: 'Daybreak Blue · GPT-5.6 Sol' }];
+  if (provider === 'bedrock-models' && !credential.baseUrl)
+    throw new HttpError(credential.missingAddress || 'No Bedrock region', 400);
+  if (provider === 'daybreak-bedrock') return [{ ...DAYBREAK_BLUE }];
   if (provider === 'daybreak') return [{ id: 'gpt-6-sol', name: 'GPT-6 Sol · Daybreak Blue' }];
-  if (provider === 'claude') {
-    const headers = {
-      'anthropic-version': '2023-06-01',
-      ...(credential.bearer
-        ? { Authorization: `Bearer ${credential.key}` }
-        : { 'x-api-key': credential.key }),
-    };
-    const models = [];
-    let after = '';
-    for (let page = 0; page < 5; page++) {
-      const data = await listJson(
-        fetchImpl,
-        `${credential.baseUrl || ANTHROPIC_API}/v1/models?limit=100${after ? `&after_id=${encodeURIComponent(after)}` : ''}`,
-        headers,
-      );
-      for (const model of data.data || [])
-        if (typeof model.id === 'string')
-          models.push({ id: model.id, name: model.display_name || model.id });
-      if (!data.has_more || !data.last_id) break;
-      after = data.last_id;
-    }
-    return models;
-  }
-  if (provider === 'openai') {
-    const data = await listJson(fetchImpl, `${OPENAI_API}/models`, {
-      Authorization: `Bearer ${credential.key}`,
-    });
-    // Only chat-capable families; embeddings, audio, image, and moderation models cannot run a review.
-    return (data.data || [])
-      .map(model => model.id)
-      .filter(
-        id =>
-          typeof id === 'string' &&
-          /^(gpt-|o\d|chatgpt-)/.test(id) &&
-          !/(audio|realtime|transcribe|tts|image|search|embedding)/.test(id),
-      )
-      .sort()
-      .map(id => ({ id, name: id }));
-  }
-  if (provider === 'gemini') {
-    const data = await listJson(fetchImpl, `${GEMINI_API}/models`, {
-      Authorization: `Bearer ${credential.key}`,
-    });
-    // The OpenAI-compatible list names models "models/<id>"; reviews need text chat models with tool calling.
-    return (data.data || [])
-      .map(model => (typeof model.id === 'string' ? model.id.replace(/^models\//, '') : ''))
-      .filter(id => /^gemini-/.test(id) && !/(embedding|image|tts|live|audio|aqa|vision)/.test(id))
-      .sort()
-      .reverse()
-      .map(id => ({ id, name: id }));
+  if (provider === 'bedrock-models' || Object.hasOwn(ADDRESSES, provider)) {
+    const { key, bearer, baseUrl } = credential;
+    return listedModels(
+      provider,
+      { address: baseUrl || ADDRESSES[provider], key, bearer },
+      {
+        read: (url, headers) => listJson(fetchImpl, url, headers),
+        modelFamily: bedrockModelFamily,
+      },
+    );
   }
   if (provider === 'copilot') {
     const data = await listJson(fetchImpl, `${COPILOT_API}/models`, {
@@ -475,6 +405,7 @@ async function copilotProtocol(model, key, { fetchImpl = fetch } = {}) {
 
 module.exports = {
   ANTHROPIC_API,
+  ADDRESSES,
   GEMINI_API,
   anthropicBaseUrl,
   resolveKey,

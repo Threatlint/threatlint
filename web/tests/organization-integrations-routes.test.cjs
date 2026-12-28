@@ -8,7 +8,8 @@
  * computer or its environment stands in for the organization's.
  *
  * The project is the one in memory of helpers/supabase-orgs-fake.cjs (0004 to 0009); no scenario
- * reaches the network. What the project itself refuses is in organizations-conformance.cjs.
+ * reaches the network. What the project itself refuses is in organizations-conformance.cjs, and how a
+ * change is confirmed on the confirmation page in helpers/confirmed-changes.cjs.
  */
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
@@ -17,10 +18,29 @@ const { OCTOCAT } = require('./helpers/supabase-auth-stub.cjs');
 const { callName } = require('./helpers/supabase-orgs-fake.cjs');
 const { codec, credentialService, noService } = require('./helpers/credential-service.cjs');
 const { BASE, MARKER, JIRA, ROW, CLAUDE, inAcme } = require('./helpers/organization-workbench.cjs');
+const { describeConfirmedChanges } = require('./helpers/confirmed-changes.cjs');
 
 const SEALED = codec.seal('x', 'y');
 const SAVE = callName('threatlint_save_integration');
 const NOT_CHANGED = 'Nothing was changed. Load the page again.';
+
+describeConfirmedChanges('the desktop app', {
+  async start(t, { page }) {
+    const here = await inAcme(t, 'administrator', {
+      env: { THREATLINT_CONFIRM_URL: page ?? undefined },
+    });
+    const { harness, acme } = here;
+    const logs = console.error.mock.calls;
+    const send = (method, route, body) =>
+      harness.request(
+        method,
+        route.startsWith('/api') ? route : `${BASE}${route}?organization=${acme.id}`,
+        body,
+      );
+    return { ...here, logs, send };
+  },
+  changesItself: true,
+});
 
 describe('Feature: the organization’s connections, as an administrator', () => {
   it('Scenario: Given Acme open, when a connection is saved with a token, then the project gets it sealed for that connection, and every answer says only that there is one', async t => {
@@ -182,7 +202,7 @@ describe('Feature: the organization’s connections, as an administrator', () =>
     ]) {
       const { status, body } = await change();
       assert.deepEqual([status, body.code], [403, 'not_confirmed'], `${change}: ${body.error}`);
-      assert.match(body.error, /has to be confirmed first.*desktop app, in Settings → Access/);
+      assert.match(body.error, /has to be confirmed first\. Another administrator of Acme/);
       assert.deepEqual((await api(BASE)).body, before, String(change));
     }
   });
@@ -398,7 +418,7 @@ describe('Feature: an administrator allows the web app to use the organization m
     [
       'an administrator whom nobody confirmed',
       here => here.project.confirmedRoles.splice(0),
-      ...[403, 'not_confirmed', /has to be confirmed first.*desktop app, in Settings → Access/],
+      ...[403, 'not_confirmed', /has to be confirmed first\. Another administrator of Acme/],
     ],
     [
       'a suspended organization',

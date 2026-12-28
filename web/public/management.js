@@ -360,6 +360,8 @@
       });
     return result;
   }
+  /** For the changes of the organization that organization() answers (confirmation.js). */
+  const createConfirmation = organization => env.createConfirmation({ api, organization });
   const { can, applyAccess, loadAccess, reason } = parts.createAccessPanel({
     $,
     document,
@@ -392,6 +394,7 @@
     loadAccess,
     reason,
     CustomEvent,
+    createConfirmation,
   });
   const issuePull = {
     sources: [],
@@ -999,6 +1002,7 @@
     can,
     focusLost,
     automaticServiceNow,
+    createConfirmation,
   });
   const { organization, loadConnections, renderConnections, openConnection } = view;
   const githubAccess = parts.createGithubAccessPanel({
@@ -1392,21 +1396,26 @@
   } catch {
     return;
   }
-  const env = {
-    document,
-    window,
-    location,
-    confirm,
-    FormData,
-    CustomEvent,
-    setTimeout,
-    clearTimeout,
-    node,
-    checkedHttpsUrl,
-    modelName,
-  };
   let management;
   try {
+    const env = {
+      document,
+      window,
+      location,
+      confirm,
+      FormData,
+      CustomEvent,
+      setTimeout,
+      clearTimeout,
+      node,
+      checkedHttpsUrl,
+      modelName,
+      createConfirmation: use =>
+        window.ThreatlintConfirmation.createConfirmation(
+          { document, window, setTimeout, clearTimeout },
+          use,
+        ),
+    };
     management = parts.createManagement(env, parts);
   } catch (error) {
     console.error('Management did not start:', error);

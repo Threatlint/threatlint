@@ -24,8 +24,9 @@
  * id_taken (false: the fake keeps no reports), and the functions of 0005 and 0009 (connections,
  * settings and the organization's model: helpers/supabase-orgs-data-fake.cjs), 0006 (its decisions:
  * helpers/supabase-orgs-decisions-fake.cjs), 0008 (access through a GitHub organization:
- * helpers/supabase-orgs-github-fake.cjs) and 0011 (the model in the web app and confirmed roles:
- * helpers/supabase-orgs-web-model-fake.cjs). Those for the Edge Functions (threatlint_svc_*) are
+ * helpers/supabase-orgs-github-fake.cjs), 0011 (the model in the web app and confirmed roles:
+ * helpers/supabase-orgs-web-model-fake.cjs) and 0013 (requests for a confirmation:
+ * helpers/supabase-orgs-confirmations-fake.cjs). Those for the Edge Functions (threatlint_svc_*) are
  * asked with the project's secret key and no token, through stub.fetchImpl. A well-formed call of another
  * library function is left to the next stub.extend handler, or to the stub's 404, but not one about an
  * organization where the caller's membership is paused: that is not_member. 0001's threatlint_members
@@ -37,8 +38,8 @@
  * project at 0007 is one with project.githubAccess = false (an option too): the functions of 0008 are
  * PGRST202, and the answers lack its keys.
  *
- * The web gateway's functions (threatlint_gw_*) for the same organizations and for GitHub, those of 0010
- * and 0011, and its reads of the connections and the model are asked through project.gatewayPool, in the
+ * The web gateway's functions (threatlint_gw_*) for the same organizations and for GitHub, those of 0010,
+ * 0011 and 0013, and its reads of the connections and the model are asked through project.gatewayPool, in the
  * place of a PostgreSQL connection pool.
  *
  * Not copied: waits (a busy organization refuses at once, not after 3 s), the gateway's other functions
@@ -59,6 +60,11 @@ const {
   WEB_MODEL_GATEWAY_FUNCTIONS,
   WEB_MODEL_SERVICE_FUNCTIONS,
 } = require('./supabase-orgs-web-model-fake.cjs');
+const {
+  organizationConfirmations,
+  CONFIRMATION_FUNCTIONS,
+  CONFIRMATION_TWINS,
+} = require('./supabase-orgs-confirmations-fake.cjs');
 const {
   organizationGithub,
   GITHUB_FUNCTIONS,
@@ -145,6 +151,7 @@ const FUNCTIONS = Object.freeze({
   ...DECISION_FUNCTIONS,
   ...GITHUB_FUNCTIONS,
   ...WEB_MODEL_FUNCTIONS,
+  ...CONFIRMATION_FUNCTIONS,
   ...SERVICE_FUNCTIONS,
   ...WEB_MODEL_SERVICE_FUNCTIONS,
 });
@@ -158,7 +165,7 @@ const TWINS = Object.freeze([
   ...['leave_organization', 'delete_organization', 'members', 'add_member', 'invite'],
   ...['revoke_invitation', 'set_role', 'remove_member', 'organization_state', 'github_link'],
   ...['set_github_role', 'unlink_github', 'integrations', 'organization_model', 'web_model'],
-  'unconfirmed_members',
+  ...['unconfirmed_members', 'integration_history', 'received_secrets', ...CONFIRMATION_TWINS],
 ]);
 const GATEWAY_FUNCTIONS = Object.freeze({
   threatlint_gw_sync_person: {
@@ -411,6 +418,8 @@ async function startOrganizationsProject(
   const changes = new Map();
   const held = new Set();
   const freshAt = new Map();
+  /** auth.identities: the username of everybody who signed in, by the number of the account. */
+  const identities = new Map();
   const lost = new Map();
   const project = {
     stub,
@@ -515,6 +524,12 @@ async function startOrganizationsProject(
     githubId === null
       ? null
       : { githubId: Number(githubId), login: people.get(githubId)?.login ?? null };
+
+  /** confirmation_person: the username is what GitHub said at a sign-in here, never the gateway's word. */
+  const signedInRef = githubId =>
+    githubId === null
+      ? null
+      : { githubId: Number(githubId), login: identities.get(githubId) ?? null };
 
   /** org_entry */
   function orgEntry(actor, orgId) {
@@ -1299,6 +1314,14 @@ async function startOrganizationsProject(
     threatlint_organization_state: organizationState,
     ...data.operations,
     ...confirmation.operations,
+    ...organizationConfirmations(project, {
+      ...{ refuse, memberRole, requireAdministrator, signedInRef, timestamp, current, currentOf },
+      ...{ grantedBy, cleanText },
+      requireLastingAdministrator: github.requireLastingAdministrator,
+      ...{ newestModel: data.newestModel, useIntegration: data.useIntegration },
+      requireConfirmedRole: confirmation.requireConfirmedRole,
+      operations: { ...data.operations, ...confirmation.operations },
+    }),
     ...organizationDecisions(project, { deny, refuse, memberRole, personRef, timestamp }),
     ...github.operations,
   };
@@ -1341,6 +1364,8 @@ async function startOrganizationsProject(
       !types ||
       (project.organizationModels === null && Object.hasOwn(MODEL_FUNCTIONS, twinOf(name))) ||
       (project.webModelPermissions === null && is0011) ||
+      (project.confirmationRequests === null &&
+        Object.hasOwn(CONFIRMATION_FUNCTIONS, twinOf(name))) ||
       !Object.keys(types).every(key => keys.includes(key) || types[key].endsWith('?')) ||
       !keys.every(key => Object.hasOwn(types, key))
     )
@@ -1353,6 +1378,7 @@ async function startOrganizationsProject(
       );
       const claims = isService || isGateway ? null : claimsOf(account);
       if (!isService && !isGateway && !claims) deny(...NOT_SIGNED_IN);
+      if (claims) identities.set(claims.githubId, claims.login);
       const { p_actor: named, ...others } = args;
       // gw_actor
       if (isGateway && !(named !== null && BigInt(named) > 0n)) deny(...NOT_SIGNED_IN);

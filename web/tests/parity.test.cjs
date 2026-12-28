@@ -4,8 +4,8 @@
  * Feature: the desktop app and the web app are the same app. What one of them can do, the other can do, for
  * the organization that is open in both. Each app runs whole, one after the other, over one project in memory
  * with one organization and one marked record of each kind (helpers/organizations-computer.cjs,
- * helpers/web-organizations.cjs with a real Workbench as the worker). Nothing reaches the network, and no
- * scanner or model runs.
+ * helpers/web-organizations.cjs with a real Workbench as the worker). Both know the address of the
+ * confirmation page. Nothing reaches the network, and no scanner or model runs.
  *
  * Functions are compared, not addresses: the worker of the web app runs the same server.js, so nearly every
  * path is there in both apps, also where nothing stands behind it, and one path can mean two things.
@@ -15,18 +15,24 @@
  * - services: what each app hands to the route modules of an organization. server.js and the gateway do not name
  *   that in one object yet, so the test watches what they register
  * - mcp: the names of the tools, and whether an AI client without a browser gets in
- * - database: what a signed-in person may call in the project, and whether the web app has its twin
+ * - database: what a signed-in person may call in the project, and whether the web app has its twin, a kind
+ *   of request that does the same once it is confirmed, or the page itself, which both apps open
+ * - confirmation: each kind of request has words, a caller in the core and a part of the page. This is read
+ *   in the sources; what the callers ask for is in helpers/confirmed-changes.cjs, and what the page shows of
+ *   each kind in confirm-page.test.cjs
+ * - secrets: the modules outside web/confirm/ that take a typed secret of an organization, read in the
+ *   sources too (TAKES_SECRETS)
  *
  * EXCEPTIONS has the differences of today. docs/development.md says what to do when this fails.
  *
- * Two parts are still to come. Each kind of request to confirm has words, a caller and a page: with the
- * confirmation itself, step 3. How often a page asks in which app it runs: with rule R5 of the architecture
+ * One part is still to come: how often a page asks in which app it runs, with rule R5 of the architecture
  * tests.
  *
  * Not seen here: two answers that both work with other content or limits; what happens over time, such as a
  * review that goes on after a switch; what is behind a function that the table only lists; what works only on
  * the person's own computer after the request was read, such as the browser window for a sign-in to a target,
- * which the web app's page refuses; the actions of the WebSocket; and a page that hides something.
+ * which the web app's page refuses; the actions of the WebSocket; and a page that hides something, or does
+ * not show yet what the routes can do.
  */
 const { describe, it, mock } = require('node:test');
 const assert = require('node:assert/strict');
@@ -65,10 +71,13 @@ const watched = Object.entries(SERVICES).map(([name, [file, register, serviceIn]
 });
 
 const { PERMISSIONS, requiredPermission } = require('../lib/permissions.cjs');
+const { SECRET_NAMES } = require('../lib/organization-data/integration-providers.cjs');
 const { createRuntimeScanner } = require('../lib/runtime.cjs');
 const { WEB_FUNCTIONS } = require('../lib/web-organizations/project-link.cjs');
 const { APP_FUNCTIONS, TRANSPORT } = require('./helpers/app-functions.cjs');
+const { PAGE } = require('./helpers/confirmed-changes.cjs');
 const { codec } = require('./helpers/credential-service.cjs');
+const { loadPublicScript, plain } = require('./helpers/dom.cjs');
 const { computer, OCTOCAT, ALICE_GITHUB } = require('./helpers/organizations-computer.cjs');
 const { registered } = require('./helpers/routes.cjs');
 const { BOB_GITHUB } = require('./helpers/supabase-orgs-fake.cjs');
@@ -102,22 +111,17 @@ const STEPS = {
  */
 const EXCEPTIONS = [
   {
-    ...{ part: 'functions', only: 'desktop', step: 3 },
-    what: ['confirm-member', 'allow-web-model'],
-    why: 'They hand out the keys of the organization, so the desktop app asks in a dialog that no page can answer. The web app has nothing like it yet.',
-  },
-  {
-    ...{ part: 'functions', only: 'desktop', step: 4 },
-    what: ['choose-organization-model', 'organization-models', 'connection-history'],
-    why: 'The web app only reads and ends what was chosen on the desktop.',
+    ...{ part: 'functions', only: 'desktop', step: 16 },
+    what: ['organization-models'],
+    why: 'The confirmation page lists the models of a key for both apps. The dialog of the desktop app does it for a library without that page.',
   },
   {
     ...{ part: 'functions', only: 'desktop', step: 9 },
     what: [
       ...['connections', 'save-connection', 'connect-connection', 'default-connection'],
-      ...['remove-connection', 'test-connection', 'activate-connection'],
+      ...['remove-connection', 'test-connection', 'activate-connection', 'connection-history'],
     ],
-    why: 'The web app has a registry of its own at the same addresses, which knows no connection of the organization.',
+    why: 'Of the organization the web app has only the model services. For the rest it has a registry of its own, which knows no connection of the organization.',
   },
   {
     ...{ part: 'functions', only: 'desktop', step: 8 },
@@ -159,7 +163,7 @@ const EXCEPTIONS = [
     ...{ part: 'functions', only: 'web', step: 6 },
     what: [
       ...['delete-organization', 'find-member', 'add-member', 'invite-member'],
-      ...['revoke-invitation', 'change-role', 'remove-member'],
+      ...['revoke-invitation', 'change-role', 'remove-member', 'take-back-confirmation'],
       ...['change-github-role', 'disconnect-github'],
     ].map(name => `${name} (analyst, viewer)`),
     why: 'The desktop app asks for the role before it reads the form. On the web the form is read first, and the project refuses a complete one.',
@@ -187,7 +191,7 @@ const EXCEPTIONS = [
   {
     ...{ part: 'services', only: 'desktop', step: 9 },
     what: ['connections'],
-    why: 'The gateway has only the model of the organization.',
+    why: 'The gateway has only the model services of the organization, and opens no secret.',
   },
   {
     ...{ part: 'mcp', only: 'desktop', step: 12 },
@@ -195,25 +199,19 @@ const EXCEPTIONS = [
     why: 'The web app takes only the session cookie of a browser.',
   },
   {
-    ...{ part: 'database', only: 'desktop', step: 3 },
-    what: ['confirm_member', 'set_web_model'],
-    why: 'Only a sign-in of the person themselves may do this, and the web app has none at the project.',
-  },
-  {
-    ...{ part: 'database', only: 'desktop', step: 4 },
+    ...{ part: 'secrets', only: 'desktop', step: 16 },
     what: [
-      ...['set_organization_model', 'save_integration', 'remove_integration'],
-      ...['integration_history'],
+      'lib/organization-data/integrations.cjs',
+      'lib/shared-library/organization-configuration.cjs',
+      'public/management-connections.js',
+      'public/management-models.js',
     ],
-    why: 'The web app changes no connection of the organization yet, not even that of a model service.',
+    why: 'For a library without the confirmation page the desktop app asks for them itself.',
   },
   {
     ...{ part: 'database', only: 'desktop', step: 9 },
-    what: [
-      ...['set_default_integration', 'use_integration', 'received_secrets'],
-      ...['organization_settings', 'set_setting'],
-    ],
-    why: 'The connections other than the model, and what is set for the whole organization.',
+    what: ['use_integration', 'organization_settings', 'set_setting'],
+    why: 'The web app opens no saved connection but the model, and has nothing that is set for the whole organization.',
   },
   {
     ...{ part: 'database', only: 'desktop', step: 8 },
@@ -226,7 +224,7 @@ const EXCEPTIONS = [
   },
 ];
 /** How many names EXCEPTIONS may have. A step lowers it; a change that raises it needs a reason. */
-const AT_MOST = 91;
+const AT_MOST = 85;
 
 /** Who asks. Alice is there twice: at last the owner of the library has suspended the organization. */
 const STATES = {
@@ -259,6 +257,7 @@ async function markedRecords({ project, acme, corp }) {
       ...{ p_org: acme.id, ...args },
     });
     assert.equal(status, 200, JSON.stringify(body));
+    return body;
   };
   const finding = 'Marked finding';
   const heading = 'Marked heading';
@@ -298,8 +297,11 @@ async function markedRecords({ project, acme, corp }) {
     { provider: 'github', name: 'Source', enabled: false },
     { token: sealed },
   );
+  const { id: request } = await alice('request_confirmation', {
+    ...{ p_kind: 'remove_connection', p_values: { integration: source } },
+  });
   return {
-    ...{ organization: acme.id, member: OCTOCAT.githubId, github: corp.login },
+    ...{ request, organization: acme.id, member: OCTOCAT.githubId, github: corp.login },
     ...{ report, totals: '"reports":1,', finding, heading, connection, source },
   };
 }
@@ -393,7 +395,7 @@ const mcpOf = ({ workbench }, { status }) => [
 async function askBothApps(t) {
   const servicesOfDesktop = watchServices();
   const c = await computer(t, {
-    ...{ linked: true, env: SERVICENOW },
+    ...{ linked: true, env: { ...SERVICENOW, THREATLINT_CONFIRM_URL: PAGE } },
     ...{ integrations: INTEGRATIONS, runtime: runtimeScanner() },
   });
   const { harness, project, acme, access } = c;
@@ -421,7 +423,9 @@ async function askBothApps(t) {
     ...{ runtimeScanner: runtimeScanner(), integrations: INTEGRATIONS },
   });
   const { port } = worker.workbench.server.address();
-  const gateway = await startWebGateway(t, { project, access, workbench: { port, token } });
+  const gateway = await startWebGateway(t, {
+    ...{ project, access, page: PAGE, workbench: { port, token } },
+  });
   const web = { answers: {} };
   for (const [state, person] of Object.entries(STATES)) {
     project.suspend(acme, state === 'suspended');
@@ -504,7 +508,12 @@ function differencesOf({ name, whose, ...addresses }, { desktop, web }) {
 }
 const differentFunctions = apps => APP_FUNCTIONS.flatMap(each => differencesOf(each, apps));
 
-const MIGRATIONS = path.join(__dirname, '../../deploy/supabase/migrations');
+const WEB = path.join(__dirname, '..');
+const SUPABASE = path.join(WEB, '../deploy/supabase');
+const MIGRATIONS = path.join(SUPABASE, 'migrations');
+const PAGE_SERVICE = path.join(SUPABASE, 'functions/threatlint-credentials-page/service.mjs');
+const read = (...parts) => fs.readFileSync(path.join(...parts), 'utf8');
+const CONFIRM_PAGE = read(WEB, 'confirm/confirm.js');
 /** These have another name on the web: the gateway says itself who asks, and proves it with a ticket. */
 const TWINS = { sync_me: 'sync_person', github_caller: 'github_ticket' };
 /** Of these, only a server may call each: the web gateway, or the project's own functions. */
@@ -519,8 +528,7 @@ const STATEMENT =
 function grantedToPeople() {
   const granted = new Map();
   for (const file of fs.readdirSync(MIGRATIONS).toSorted()) {
-    const sql = fs.readFileSync(path.join(MIGRATIONS, file), 'utf8');
-    for (const [, verb, functions, roles = ''] of sql.matchAll(STATEMENT))
+    for (const [, verb, functions, roles = ''] of read(MIGRATIONS, file).matchAll(STATEMENT))
       for (const [, name] of functions.matchAll(/public\.threatlint_(\w+)\(/g)) {
         if (OF_A_SERVER.test(name)) continue;
         if (verb.startsWith('create')) granted.set(name, granted.get(name) ?? null);
@@ -537,8 +545,71 @@ function grantedToPeople() {
   return names.filter(name => granted.get(name));
 }
 
+/** The body of each function of the project after all the migrations, by its name with its schema. */
+function bodiesOfFunctions() {
+  const DEFINITION = /^create or replace function (\w+\.\w+)\([^$]*?\bas \$\$\n([^]*?)\n\$\$;/gm;
+  const bodies = new Map();
+  for (const file of fs.readdirSync(MIGRATIONS).toSorted())
+    for (const [, name, body] of read(MIGRATIONS, file).matchAll(DEFINITION))
+      bodies.set(name, body);
+  return bodies;
+}
+const allOf = (text, pattern) => new Set([...text.matchAll(pattern)].map(([, name]) => name));
+const rulesIn = body => allOf(body, /\bthreatlint_private\.(op_\w+)\(/g);
+
+/**
+ * The functions that both apps reach over the confirmation page: those that the page and its service call,
+ * and those whose every rule also runs when a request is confirmed.
+ */
+function reachedOnThePage(names) {
+  const bodies = bodiesOfFunctions();
+  const confirmed = rulesIn(bodies.get('threatlint_private.op_confirm'));
+  const calledThere = new Set([
+    ...allOf(CONFIRM_PAGE, /\brpc\('(\w+)'/g),
+    ...allOf(read(PAGE_SERVICE), /'threatlint_(\w+)'/g),
+  ]);
+  return names.filter(name => {
+    const body = bodies.get(`public.threatlint_${name}`);
+    assert.ok(body, `the body of threatlint_${name} is not read: write it between $$ and $$;`);
+    const rules = rulesIn(body);
+    return calledThere.has(name) || (rules.size > 0 && rules.isSubsetOf(confirmed));
+  });
+}
+
+/** The kinds of requests that the project knows: { [kind]: [the choices that the page may send] }. */
+function kindsOfRequests() {
+  const shapes = bodiesOfFunctions().get('threatlint_private.confirmation_kind');
+  return Object.fromEntries(
+    [...shapes.matchAll(/\('(\w+)', '(\{[^']*\})'::jsonb\)/g)].map(([, kind, shape]) => [
+      kind,
+      JSON.parse(shape).choices,
+    ]),
+  );
+}
+
+/** The scripts below web/<folder>, as [path from web/, text]. */
+const scriptsIn = folder =>
+  fs
+    .readdirSync(path.join(WEB, folder), { recursive: true })
+    .filter(name => /\.c?js$/.test(name))
+    .map(name => [`${folder}/${name.replaceAll('\\', '/')}`, read(WEB, folder, name)]);
+
+/**
+ * How a module takes a typed secret of an organization's connection. In the core and the servers it has it
+ * sealed, or sends it to the service that does. A page draws an input for each secret of a provider, or
+ * reads such an input. A module that does it in another way is not seen.
+ */
+const TAKES_SECRETS = {
+  lib: /\bcredentials\.seal\(|\baction: 'seal'/,
+  public: new RegExp(
+    `\\bprovider\\.secrets\\b|\\bmanagement-connection-(?:${SECRET_NAMES.join('|')})\\b`,
+  ),
+};
+
+const BUILD_BOTH =
+  'one app has what the other has not: build it for both (docs/development.md, "Both apps do the same")';
 /** Fails for a difference that EXCEPTIONS does not have, and for one that it has and that is gone. */
-function compare(part, found) {
+function compare(part, found, advice = BUILD_BOTH) {
   const listed = EXCEPTIONS.filter(exception => exception.part === part).flatMap(({ what, only }) =>
     what.map(each => `${each}: only ${only}`),
   );
@@ -547,7 +618,7 @@ function compare(part, found) {
   assert.deepEqual(
     unlisted.map(({ text, seen }) => (seen ? `${text} (${seen})` : text)),
     [],
-    'one app has what the other has not: build it for both (docs/development.md, "Both apps do the same")',
+    advice,
   );
   assert.deepEqual(
     listed.filter(each => !said.some(({ text }) => text === each)),
@@ -592,14 +663,54 @@ describe('Feature: the desktop and the web app do the same', () => {
     compare('mcp', inOneOnly(desktop.mcp, web.mcp));
   });
 
-  it('Scenario: Given the functions that the migrations let a signed-in person call, when compared with those of the web app, then only the listed ones have no twin', () => {
+  it('Scenario: Given the functions that the migrations let a signed-in person call, when compared with those of the web app, then only the listed ones have no twin and are not reached by a request to confirm', () => {
     const granted = grantedToPeople();
     assert.ok(granted.includes('members'), 'the grants are read');
+    const onThePage = reachedOnThePage(granted);
+    assert.ok(onThePage.includes('confirm_member'), 'the rules of a request are read');
     compare(
       'database',
       granted
         .filter(name => !Object.hasOwn(WEB_FUNCTIONS, TWINS[name] ?? name))
+        .filter(name => !onThePage.includes(name))
         .map(what => ({ what, only: 'desktop' })),
+    );
+  });
+
+  it('Scenario: Given the kinds of requests that the project knows, when the sources are read, then each has its words, a caller in the core and a part of the confirmation page', () => {
+    const kinds = kindsOfRequests();
+    const names = Object.keys(kinds).toSorted();
+    assert.ok(names.includes('confirm_member'), 'the kinds are read');
+    const { KINDS } = loadPublicScript('confirmation-words.js', { window: {} }).window
+      .ThreatlintConfirmationWords;
+    const asked = scriptsIn('lib')
+      .filter(([, text]) => text.includes("/confirmations.cjs')"))
+      .flatMap(([, text]) => [...allOf(text, /\bask\(\s*'(\w+)'/g)]);
+    const parts = allOf(CONFIRM_PAGE, /\bPARTS\.(\w+) =/g);
+    const [, ticks] = /\bconst TICKS = \{([^]*?)\n {2}\};/.exec(CONFIRM_PAGE);
+    const tickNames = allOf(ticks, /^ {4}(\w+):/gm);
+    assert.deepEqual(
+      {
+        words: plain(KINDS).toSorted(),
+        callers: [...new Set(asked)].toSorted(),
+        // A kind that has no part of its own is answered with ticks alone.
+        parts: names.filter(
+          name => parts.has(name) || kinds[name].every(choice => tickNames.has(choice)),
+        ),
+      },
+      { words: names, callers: names, parts: names },
+      'add the kind to public/confirmation-words.js, to what asks for it in lib/, and to confirm/confirm.js',
+    );
+  });
+
+  it('Scenario: Given the modules of both apps, when they are read, then only the confirmation page and the listed ones take a typed secret of an organization', () => {
+    const found = Object.entries(TAKES_SECRETS).flatMap(([folder, takes]) =>
+      scriptsIn(folder).filter(([, text]) => takes.test(text)),
+    );
+    compare(
+      'secrets',
+      found.map(([what]) => ({ what, only: 'desktop' })),
+      'a secret of an organization is typed on the confirmation page alone: ask for it in web/confirm/',
     );
   });
 

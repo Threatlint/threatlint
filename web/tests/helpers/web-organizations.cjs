@@ -6,8 +6,8 @@
  * gateway functions, with the real GitHub access service and the real entrance for the web of the credential
  * service in front; GitHub is a fake.
  *
- *   startWebProject(t) -> { project, stub, access, fetchImpl, opened, link, lookup, now, log, logs, github,
- *                           advance, callsOf }
+ *   startWebProject(t) -> { project, stub, access, fetchImpl, createPool, opened, link, lookup, now, log,
+ *                           logs, github, advance, callsOf }
  *     fetchImpl reaches the project and its services, and opened has what the credential service was asked.
  *     access is startGithubAccess()'s, github.down makes GitHub's search fail, advance(ms) moves the clock,
  *     callsOf(name) has the project's calls, named as the desktop names them (callName()).
@@ -15,7 +15,9 @@
  *     person. With { project, access } it is over that project and that GitHub access service instead of
  *     new ones, which the test may share with a desktop app (organizations-computer.cjs)
  *
- *   startWebGateway(t) -> { …startWebProject(t), web, origin, workers, tokenOf, signIn, call }
+ *   startWebGateway(t, { page, within }) -> { …startWebProject(t), web, origin, workers, tokenOf, signIn, call }
+ *     page is the address of the confirmation page, or null for none. within(t) makes another project to
+ *     be the gateway of: { stub: { url, key }, fetchImpl, createPool, lookup, now, log, logs, closers }.
  *     The web gateway itself over that project, with the Auth0 fixture and one fake worker for each profile:
  *     workers.running (id -> { user, sockets }), .acquired and .stopped (ids), .handed (id -> the
  *     connections it was given last). One is started by a request only, and a stop ends its sockets.
@@ -52,6 +54,17 @@ const { startGithubAccess } = require('./supabase-orgs-github-fake.cjs');
 const CREDENTIALS_PATH = '/functions/v1/threatlint-credentials-web';
 const PEOPLE = [OCTOCAT, ALICE_GITHUB, BOB_GITHUB, CAROL_GITHUB];
 
+/** GitHub's search as the web app asks it: it knows PEOPLE, unless github.down. */
+const lookupAt = github =>
+  createGitHubLookup({
+    async fetchImpl(url) {
+      if (github.down) throw new TypeError('fetch failed');
+      const name = url.split('/').pop();
+      const { login, githubId } = PEOPLE.find(({ login: a, githubId: b }) => [a, b].includes(name));
+      return Response.json({ login, id: Number(githubId), name: login, type: 'User' });
+    },
+  });
+
 async function startWebProject(t, shared = {}) {
   const project = shared.project ?? (await startOrganizationsProject(t));
   const { stub } = project;
@@ -69,17 +82,28 @@ async function startWebProject(t, shared = {}) {
   const logs = [];
   const log = message => logs.push(message);
   const github = { down: false };
-  const lookup = createGitHubLookup({
-    async fetchImpl(url) {
-      if (github.down) throw new TypeError('fetch failed');
-      const name = url.split('/').pop();
-      const { login, githubId } = PEOPLE.find(({ login: a, githubId: b }) => [a, b].includes(name));
-      return Response.json({ login, id: Number(githubId), name: login, type: 'User' });
-    },
-  });
+  const lookup = lookupAt(github);
+  /** The project in memory names a function that it does not have as PostgREST does; PostgreSQL says 42883. */
+  const createPool = () => {
+    const pool = project.gatewayPool();
+    return {
+      ...pool,
+      async connect() {
+        const client = await pool.connect();
+        const query = async (...statement) => {
+          try {
+            return await client.query(...statement);
+          } catch (error) {
+            throw error.code === 'PGRST202' ? Object.assign(error, { code: '42883' }) : error;
+          }
+        };
+        return { ...client, query };
+      },
+    };
+  };
   const link = createProjectLink({
     config: { url: stub.url, key: stub.key, database: {} },
-    ...{ fetchImpl, createPool: project.gatewayPool, log },
+    ...{ fetchImpl, createPool, log },
   });
   const closers = [];
   t.after(async () => {
@@ -91,6 +115,7 @@ async function startWebProject(t, shared = {}) {
   });
   return {
     ...{ project, stub, access, fetchImpl, opened, link, lookup, now, log, logs, github, closers },
+    createPool,
     advance: ms => (time += ms),
     callsOf: name => stub.calls.filter(call => call.name === name),
   };
@@ -179,9 +204,12 @@ async function startWorkers(workbench) {
   return { workers, start, running, acquired, stopped, handed, asked, modelOf };
 }
 
-async function startWebGateway(t, { workbench, ...shared } = {}) {
-  const context = await startWebProject(t, shared);
-  const { project, stub, fetchImpl, lookup, now, log, logs, closers } = context;
+async function startWebGateway(
+  t,
+  { page = null, within = startWebProject, workbench, ...shared } = {},
+) {
+  const context = await within(t, shared);
+  const { stub, fetchImpl, createPool, lookup, now, log, logs, closers } = context;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-web-gateway-'));
   const provider = createAuth0Fixture();
   /** fail(address) answers instead of the sign-in service, or throws, unless it is null. */
@@ -204,8 +232,14 @@ async function startWebGateway(t, { workbench, ...shared } = {}) {
     ...{ auth0: provider.configuration, auth0Fetch },
     adminSubjects: [`github|${BOB_GITHUB.githubId}`],
     webOrganizations: {
-      config: { url: stub.url, key: stub.key, host: 'project.example', database: {} },
-      ...{ createPool: project.gatewayPool, fetchImpl, lookup, now },
+      config: {
+        url: stub.url,
+        key: stub.key,
+        host: 'project.example',
+        confirmUrl: page,
+        database: {},
+      },
+      ...{ createPool, fetchImpl, lookup, now },
     },
   });
   await bound.serveOn(web.server);
@@ -288,4 +322,4 @@ async function startWebGateway(t, { workbench, ...shared } = {}) {
   };
 }
 
-module.exports = { startWebProject, startWebGateway };
+module.exports = { startWebProject, startWebGateway, lookupAt };

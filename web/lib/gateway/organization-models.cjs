@@ -2,9 +2,10 @@
 
 /**
  * The model of an organization of the team library's Supabase project in the web app, for the reviews and
- * conversations of its members. An administrator allows it in the desktop app; here it can only be ended.
+ * conversations of its members. An administrator allows it with the connections (organization-connections.cjs);
+ * here it can only be ended.
  *
- *   createOrganizationModels({ link, membership, project, log, timings }) -> {
+ *   createOrganizationModels({ link, places, project, log, timings }) -> {
  *     serve(user, worker)   answers what that person's worker asks for (../model-questions.cjs), until it
  *                 ends. Call it once for each worker that has started
  *     status(user)          GET /api/organization-model: status() of ../organization-model.cjs, and
@@ -12,7 +13,8 @@
  *     stop(user, organization)   an administrator ends it for everybody, also while the organization is
  *                 suspended. organization is the one that the page shows. Answers status()
  *     close()               no further question is fetched or answered }
- *   link is createProjectLink()'s, membership createMembership()'s, project the host of the project.
+ *   link is createProjectLink()'s, places createOrganizationPlaces()' (organization-place.cjs), project the
+ *   host of the project.
  *
  * Who asks is what the gateway knows about the worker, from the verified session that started it: its
  * person, and the organization that this session had open. A worker runs what a person's repositories and
@@ -31,7 +33,6 @@ const { createOrganizationIntegrations } = require('../organization-data/integra
 const { SupabaseError } = require('../shared-library/client.cjs');
 const { createOrganizationConnections } = require('../shared-library/organization-connections.cjs');
 const { organizationFailure, suspendedText } = require('../shared-library/organizations.cjs');
-const { pausedAccess } = require('./membership.cjs');
 const { workerJson } = require('./worker-fetch.cjs');
 
 const QUESTION = '/internal/organization-model/question';
@@ -80,7 +81,7 @@ function questionOf(value) {
 
 function createOrganizationModels({
   link,
-  membership,
+  places,
   project,
   log = message => console.error(message),
   timings = {},
@@ -88,23 +89,8 @@ function createOrganizationModels({
   const { pollMs, restMs } = { ...TIMINGS, ...timings };
   // For a run, which needs the opened model. The project opens only the one that is allowed on the web.
   const integrations = createOrganizationIntegrations({ can: { openSaved: true }, kinds: null });
+  const { placeOf, rpc } = places;
   const shutdown = new AbortController();
-
-  /** What the project says of the person in their organization now: { number, id, name, role, suspended }. */
-  async function placeOf(user, options) {
-    const { organizationId: id, name: called } = user.company;
-    const answer = await membership.ask(user.id, id, options);
-    if (answer.access === 'paused') throw pausedAccess(called);
-    if (answer.access !== 'member') {
-      const code = answer.access === 'not_accepted' ? 'not_accepted' : 'not_member';
-      throw organizationFailure(new SupabaseError('forbidden', code, ''), { name: called });
-    }
-    const { role, suspended, name } = answer;
-    return { number: membership.numberOf(user.id), id, name, role, suspended };
-  }
-
-  const rpc = ({ number, id }, called) =>
-    link.forPerson(number).rpc(`threatlint_${called}`, { p_org: id });
 
   /** The team library of one person as createOrganizationModel() takes it, for this one organization. */
   function libraryOf(place) {
@@ -149,7 +135,7 @@ function createOrganizationModels({
   function toldOf(error, name) {
     if (!(error instanceof HttpError) && !(error instanceof SupabaseError))
       log(`Organizations: the organization model could not be read (${error?.name ?? 'error'}).`);
-    return organizationFailure(error, { name });
+    return places.toldOf(error, name);
   }
 
   async function valueFor(user, { kind, purpose }) {

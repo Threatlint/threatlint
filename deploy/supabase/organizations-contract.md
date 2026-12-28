@@ -1,6 +1,6 @@
-# Organizations in Supabase: the database contract (migrations 0004 to 0012)
+# Organizations in Supabase: the database contract (migrations 0004 to 0013)
 
-This is the interface the desktop app (directly, with the person's own session) and the web gateway (through its own Postgres role) build on. Migration `0004_threatlint_organizations.sql` implements it, and the real-Postgres suite `web/tests/shared-library-orgs-rls.test.cjs` checks it. Change the three together. Section 11 is the same for `0005_threatlint_organization_data.sql` (connections and settings), which `web/tests/shared-library-org-data-rls.test.cjs` checks, section 12 for `0006_threatlint_organization_decisions.sql` (triage decisions), section 13 for `0007_threatlint_found_counts.sql` (found counts), section 14 for `0008_threatlint_github_access.sql` (access through a GitHub organization), which `web/tests/shared-library-org-github-rls.test.cjs` checks, and section 15 for `0009_threatlint_organization_model.sql` (the organization's model), which `web/tests/shared-library-org-model-rls.test.cjs` checks, and section 16 for `0010_threatlint_web_organizations.sql` (the web app's entrances), which the suite of section 14 checks, and section 17 for `0011_threatlint_web_model.sql` (the organization's model on the web, and confirmed roles), which `web/tests/shared-library-org-web-model-rls.test.cjs` checks, and section 18 for `0012_threatlint_confirmed_configuration.sql` (who may change the configuration), which the suite of section 17 checks. 0008 also replaces the functions of 0004 whose rules it changes; sections 1 to 13 describe a project that has it.
+This is the interface the desktop app (directly, with the person's own session) and the web gateway (through its own Postgres role) build on. Migration `0004_threatlint_organizations.sql` implements it, and the real-Postgres suite `web/tests/shared-library-orgs-rls.test.cjs` checks it. Change the three together. Section 11 is the same for `0005_threatlint_organization_data.sql` (connections and settings), which `web/tests/shared-library-org-data-rls.test.cjs` checks, section 12 for `0006_threatlint_organization_decisions.sql` (triage decisions), section 13 for `0007_threatlint_found_counts.sql` (found counts), section 14 for `0008_threatlint_github_access.sql` (access through a GitHub organization), which `web/tests/shared-library-org-github-rls.test.cjs` checks, and section 15 for `0009_threatlint_organization_model.sql` (the organization's model), which `web/tests/shared-library-org-model-rls.test.cjs` checks, and section 16 for `0010_threatlint_web_organizations.sql` (the web app's entrances), which the suite of section 14 checks, and section 17 for `0011_threatlint_web_model.sql` (the organization's model on the web, and confirmed roles), which `web/tests/shared-library-org-web-model-rls.test.cjs` checks, and section 18 for `0012_threatlint_confirmed_configuration.sql` (who may change the configuration), which the suite of section 17 checks, and section 19 for `0013_threatlint_confirmations.sql` (requests for a confirmation), which `web/tests/shared-library-org-confirmations-rls.test.cjs` checks. 0008 also replaces the functions of 0004 whose rules it changes; sections 1 to 13 describe a project that has it.
 
 It comes after `0001_threatlint_shared_library.sql` (the shared library it replaces) and `0002_threatlint_gateway_directory.sql` (the web gateway's invitation directory, which it leaves as it is).
 
@@ -104,7 +104,7 @@ Every table here has the no-delete triggers (§1). Foreign keys never cascade.
 
 - **`organization_changes(org_id, change_group, number)`**, pk `(org_id, change_group)`: a number for each group of an organization's data: `library`, `members`, `decisions`, `trackers`, `settings`, `team` and `work`. Every function that changes such data adds one (`record_change`) as the last step of its transaction, so a number that grew says that change is committed. An event's id would not do: it is given when the event is written, so a client could miss a change that commits late. No row reads as 0. 0004 writes `library` (a publish that changes the current version, and a delete) and `members` (every change of the list of members and invitations: an addition, invitation, binding, acceptance, decline, role, removal, leaving, revocation or drop, and the events of §14; one operation may add more than one). `members` is written with the event of the change (`log_event`), under the organization's row lock that each such operation holds. It does not count a new GitHub username or name of a member, nor an invitation that expires: the next read of the list shows those. 0005 writes `settings` (§11), 0006 `decisions` (§12). The other groups are written by nothing yet.
 - **`upload_totals(owner_id, org_id, objects, bytes)`**, pk `(owner_id, org_id)`, and **`upload_hours(hour, shard, bytes)`**, pk `(hour, shard)`: what the bucket holds by uploader and organization, and the bytes it took in each hour of the last two days, for the caps of §9. Three triggers on `storage.objects` (`threatlint_uploads_added`, `_changed`, `_removed`) keep them in the transaction that changes the objects, whoever changes them; they never refuse anything. `threatlint_private.recount_uploads()` counts the bucket again and corrects them: the migration runs it, and the project owner does after changing `storage.objects` with triggers off (a restore with `session_replication_role = replica`; a trigger on Supabase's table cannot be `ENABLE ALWAYS`).
-- **`schema_version(version text pk, applied_at)`**: holds the row `'0004'`, and `'0005'` once that is applied; 0004 then refuses to run. `'0006'` follows with section 12, `'0007'` with section 13, `'0008'` with section 14, `'0009'` with section 15, after which 0005 refuses to run, `'0010'` with section 16, and `'0011'` with section 17.
+- **`schema_version(version text pk, applied_at)`**: holds the row `'0004'`, and `'0005'` once that is applied; 0004 then refuses to run. `'0006'` follows with section 12, `'0007'` with section 13, `'0008'` with section 14, `'0009'` with section 15, after which 0005 refuses to run, `'0010'` with section 16, `'0011'` with section 17, `'0012'` with section 18, and `'0013'` with section 19.
 - **`archive_0001_members`, `archive_0001_reports`, `archive_0001_findings`**: 0001's library tables, moved here unchanged on the first application (§10). Nothing reads them; they keep 0001's rows.
 
 ## 5. Library tables (`public`)
@@ -629,6 +629,8 @@ Members' desktop apps send source code to the organization's model, and findings
 | End the model on the web (`threatlint_set_web_model` with null, `threatlint_gw_end_web_model`) | allowed to every administrator | It takes a permission away, and no saved connection changes |
 | Delete the organization, which ends its secrets | allowed as before (§14) | Nothing can be sent there afterwards |
 
+Since 0013 the web app can ask for these changes, and a confirmed administrator confirms them where they are signed in themselves (§19).
+
 **Where the rule is.** `threatlint_private.require_confirmed_configurator(p_actor, p_org)`, which `log_configuration_event` asks before it writes the event of a change. Every operation that changes the configuration writes one in its own transaction, so a refusal undoes the change. **A new operation has to do the same.** A kind of event counts as a change until that function lists it as none. The rule is not in `require_configurator`, because 0009 has that function and takes the rule away when it is applied again. The check comes after the others, so a request that is also `invalid`, `conflict`, `limit` or `suspended` gets that refusal. A request that changes nothing, such as the same choice again, is answered as before.
 
 **The gateway's functions stay.** `threatlint_gw_save_integration`, `threatlint_gw_remove_integration`, `threatlint_gw_set_default_integration`, `threatlint_gw_set_setting` and `threatlint_gw_set_organization_model` refuse every change. Their EXECUTE is not revoked: the closing blocks of 0006 to 0011 want every `threatlint_gw_*` to be the gateway's, and would fail when they are applied again. The web app calls none of them (`WEB_FUNCTIONS` in `web/lib/web-organizations/project-link.cjs`).
@@ -648,3 +650,97 @@ It refuses to run without 0011 and records `'0012'`. It creates two functions, `
 **It waits for what has begun.** It locks `memberships` against everybody, for which it waits up to 5 seconds, then `people` against writers, for which it does not wait. Every operation on an organization reads `memberships` before it writes. So a transaction that changed a connection, or opened an organization, without the rules has ended before the migration does, and the README's query shows what it did. A call that waits meanwhile goes on with the new rules. A sign-in may write `people` before it reads `memberships`, and would wait for the migration while the migration waits for it: that is why it does not wait there. When it does not get a lock in time it fails, and nothing was changed.
 
 The suite is `web/tests/shared-library-org-web-model-rls.test.cjs`.
+
+## 19. Requests for a confirmation (migration 0013)
+
+Since §17 and §18 a change of the connections and the model, and the confirmation of a member, need a person who is signed in to the project. The web gateway only names one. `0013_threatlint_confirmations.sql` lets it ask: an app keeps a **request**, and the person confirms it on the **confirmation page** (`web/confirm/`), which is on a host of its own and where they sign in themselves. Both apps ask in the same way. What runs then is the operation that there was before, with the rule of §18.
+
+### Tables
+
+All in `threatlint_private`, without a grant, with row level security on. No row is ever changed or deleted.
+
+- **`confirmation_requests`**: `id`, `org_id`, `kind`, `asked_by`, `on_web` (the gateway asked), `asked_at`.
+- **`confirmation_request_values`**: `(request_id, name)` and a text.
+- **`confirmation_answers`**: one row at most for a request: `confirmed` or not, `answered_by`, `answered_at`.
+
+A request counts for 15 minutes (`confirmation_lasts()`). Nothing writes that it is too old; the time says it.
+
+### Kinds
+
+`confirmation_kind(p_kind)` is the one list of what can be asked. Every value is a text: `'true'`, `'3'`. A name that the kind does not have is `invalid`, so **a secret can never be part of a request**. No refusal repeats a value.
+
+Whoever has the gateway writes these values, and the page shows them. So the database takes only what the app's form could send, and refuses the rest as `invalid` when it is asked (`confirmation_value_fits`, `confirmation_field_fits`):
+
+- a text is one line without hidden characters: a name of at most 200 characters, a field of at most 300, and `triageQuery` of at most 1000;
+- an address has at most 1000 characters, all of ASCII, and a host of letters, digits, `.`, `-` and `_`, or a number in brackets, as a browser writes it. So a host has one spelling and is one word;
+- `effort`, `family` and `signIn` are one of the choices of the provider, and `model` has the form of a model ID: at most 200 letters, digits and `_.:/@-`. A model that is chosen or entered on the page is any text of one line without hidden characters;
+- no value that was sent for the page to show has the host of an address that has to be typed in it, also not with other forms of its letters or signs that cannot be seen (`confirmation_seen`). For the API of a GHE.com, `api.<name>.ghe.com`, that is also `<name>.ghe.com`, as the page takes either. A host without a dot is only a word, and so are a project, a region or an account: a query or a model ID may rightly name them. The page takes these out of what it shows, and the path of the address, and a host in a spelling that only a browser reads, such as `%65` or another way to write a number;
+- a field that stays as it is saved is not judged again. The gateway did not write it, and SonarQube and its repositories may be on one host. The page shows it whole, but for the new address itself.
+
+| Kind | Values | Kept by the database | What the page may send with the answer |
+|---|---|---|---|
+| `save_connection` | `integration`, `revision` (0 for a new one), `provider`, `name`, `enabled`, `isDefault`, and `field.<name>` for each field of the provider that has a value | `choice` | `typed`, `model`, `replaceSecret`, `makeDefault`, `useForOrganization`, `allowWeb`, and the sealed secrets |
+| `remove_connection` | `integration` | `revision` | nothing |
+| `default_connection` | `integration` | `revision` | `makeDefault` |
+| `choose_model` | `integration`, or nothing for no model | `choice`, `revision` | `useForOrganization`, `allowWeb` |
+| `allow_web_model` | nothing | `choice`, `revision` | `allowWeb` |
+| `confirm_member` | `member` (the account's number), `role` | nothing | `typed` |
+
+`choice` is the id of the organization's newest choice of a model (§15), and `revision` that of the connection, for `allow_web_model` of the one that is chosen. When either is another one at the answer, the answer is a `conflict`.
+
+### Functions
+
+For a signed-in person, and those in the first three rows also as `threatlint_gw_*` with `p_actor` first:
+
+| Function | Who | What |
+|---|---|---|
+| `threatlint_request_confirmation(p_org, p_kind, p_values jsonb)` → state | a confirmed administrator; for `confirm_member` one who does not depend on GitHub (§14) | Keeps a request. `limit` past 20 waiting ones of the person in the organization, and past `config_changes_per_org_per_day` (§11) of the organization in a day, answered or not, as no row is ever deleted. Both count what the gateway asked for apart from what signed-in people asked for. A removal, or the choice of no model while there is one, that a signed-in person asks for has no limit for the day, but `limit` past 20 in 15 minutes that they did not confirm; `not_found` for a connection that is not there; `conflict` for a save whose `revision` is not that of the connection now, or not 0 for one that is not there. It works in a suspended organization, as some of the operations do |
+| `threatlint_confirmation_state(p_org, p_request)` → state | the member who asked | How it stands |
+| `threatlint_decline_confirmation(p_org, p_request)` → state | the member who asked | Takes it back. One that has an answer, or is too old, stays as it is |
+| `threatlint_confirmation(p_request)` → details | the member who asked | What the page shows |
+| `threatlint_confirm(p_request, p_choices, p_secrets)` → state | the person who asked, as a confirmed administrator (§18) | Does it, all or nothing. A request with an answer is not run again |
+| `threatlint_confirmation_secrets(p_request)` → as `threatlint_use_integration` | the same | The saved key, sealed, of a model service that a waiting request saves again at the same address, to load its models. No computer is recorded as having received it |
+
+The state is `{ id, kind, state, until }`, with `waiting`, `confirmed`, `declined` or `expired`. A request of somebody else, or of another organization, is `not_found`, as one that never was. So an app finds out whether a project has this migration: `threatlint_confirmation_state` with an id that no request has is `not_found`, and without the migration there is no such function (`PGRST202`).
+
+The details are the state and:
+
+- `askedAt`; `onWeb`; `person`: who is signed in. A person here is `{ githubId, login }`, with the username of their last sign-in to this project (`auth.identities`), or null: that of `people` may come from the gateway;
+- `answered`: `{ at, connection }` of a confirmed or declined request, with the name of the connection it was about or null, and else null;
+- `changed`: whether a waiting request cannot be confirmed any more, because the choice or the revision it was made for is another one by now;
+- `organization`: `{ id, name, createdBy, createdAt, members, first, others }`. `first`: this person never confirmed anything there. `others`: `{ name, deletedAt }` of the other organizations that they are or were in, also deleted ones (`deletedAt` is null for the rest), the earliest first, so that no later one can hide an earlier one: at most 20 that there are and 20 that were deleted. One that they never accepted is not among them, as anybody can add them to an organization of any name. The page shows them all, and warns when one looks like this one, or did when it was deleted;
+- `connection`: `{ id, provider, name, enabled, isDefault, fields, before, savedSecrets, isModel }`, or null. Of a save it is what will be, and `before` what is (`{ name, enabled, isDefault, fields }`, null for a new one). Of anything else it is the connection as it is. `savedSecrets` are names;
+- `member`: `{ role, since, addedBy, addedAt }` for `confirm_member`, without the account, as that is typed. `role` is the one that the request confirms. Null when they are no member with that role now, whether it was changed since or never was so: the gateway can change a role after the page was read; `since` is null when the role is confirmed already;
+- `model`: `{ integration, provider, name, fields, allowedOnWeb }` of the organization's model now, or null;
+- `asks`: below.
+
+### What the page has to ask
+
+Whoever has the gateway can ask for something else than the person clicked. So a yes is not enough: `op_confirm` refuses with `invalid` whatever is missing, wrong or was not asked for. `confirmation_asks` says what that is, and `asks` has it twice: `savedSecret` for an answer without a new secret, and `newSecret` for one with it.
+
+- **`typed`**: names of values that the person enters whole. `p_choices.typed` has to have exactly these, letter for letter. They are the fields of the provider's `address` (§11) that are new or changed, also when only a path, a project or a repository differs, and `member`. The page never shows them. What it does show of a request it draws as data, never in a sentence of its own.
+- **`required`**: ticks without which nothing is confirmed. `makeDefault` and `allowWeb` for the kinds of that name, `useForOrganization` for a choice, `replaceSecret` for a new secret when the connection would keep the one it has, and `useForOrganization` for a new secret or address of the connection that is the organization's model.
+- **`offered`**: ticks that may be given as well. Without `makeDefault` a connection is saved, but is not the default. `allowWeb` counts only for the connection that is the organization's model afterwards. For another one it is `invalid`, as it would open the key of that one.
+- **`needsSecret`**: the saved secret ends with this save, as it is bound to the old address. It is not confirmed without a new one.
+- **`choosesModel`**: the app sent no model, so `p_choices.model` may name one, also one that a request could not bring.
+
+**The permission of §17 belongs to a choice**, and a save changes none. So a new secret or address of the organization's model would be open to the web app at once. `op_confirm` ends the permission then, unless `allowWeb` is ticked. A new name, effort or model of the same connection leaves it.
+
+### `threatlint-credentials-page`
+
+The third entrance of the credential service (§11), in `functions/threatlint-credentials-page/`. Unlike the other two it answers a browser: `POST` and its preflight from the one origin in `THREATLINT_CONFIRM_ORIGIN`, and `forbidden` (403) for every other and for none. It uses the keys of the service and has no secret key of the project. Every call asks the database as the caller.
+
+- **`{ action: 'confirm', request, choices, secrets }`** → the state. It seals the secrets for the organization, the connection, the provider and the fields that `threatlint_confirmation` answers, whatever the call says, and calls `threatlint_confirm`. An answer without a secret goes to the database directly.
+- **`{ action: 'models', request, typed, secrets }`** → `{ models: [{ id, name }], manual }`, for a waiting request that saves a model service. `typed` has to be right before anything goes out. It asks with the typed key, or else with the saved one. `manual` says that the service cannot name all models. An address of their own has to be https, with a host name of more than one part that is no number; there is no redirect, and at most 8 seconds and 1 MiB for each answer. Every failure there is the same `not_listed` (422, as a proxy may answer a page of its own in the place of a 502). A request that is over is a `conflict`, and `unavailable` is only said of the project itself.
+
+`sealSecrets` of `threatlint-credentials/service.mjs` seals for both. `models.mjs` is made by `web/scripts/credential-bindings.cjs` from `web/lib/model-lists.cjs`, with which the Workbench lists models.
+
+### What is left to somebody who has the gateway
+
+They can ask in the name of any confirmed administrator, and take such requests back. That fills the 20 places of the person for 15 minutes, and the requests of the organization for a day, after which nothing more is kept, but only those of the web app: people who are signed in, as in the desktop app, have a share of their own, and can always ask for a removal. They can also make an organization in somebody's name and add people to it, so the page says that its maker is only their word. And they can take a person out of their own organization or delete it, so the page names those too. They read how a request stands, and nothing of what it says. They confirm nothing. A person who opens such a request sees what it does, and has to type or tick for everything that widens something; a removal, turning a connection off, and a change of a model's name or effort need one click. The [README](README.md#the-confirmation-page-migration-0013) says what else the page does not stop.
+
+### Behaviour of the migration
+
+It refuses to run without 0012 and records `'0013'`. It replaces no function and changes no row, so apps from before it work as before. It can be applied again, and so can 0002 and 0006 to 0012 after it, in any order. Its closing block asserts what that of 0011 does, and that the gateway has exactly the three functions above.
+
+The suites are `web/tests/shared-library-org-confirmations-rls.test.cjs` for the database, `web/tests/credential-service.test.cjs` for the function, and `web/tests/confirmation-e2e.test.cjs` for the whole way from an app to the page and back.

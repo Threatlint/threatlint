@@ -34,6 +34,7 @@
   can,
   focusLost,
   automaticServiceNow,
+  createConfirmation,
 }) {
   const { $, idOf, nameOf } = elements;
   function providerFor(id) {
@@ -41,6 +42,22 @@
   }
   // The latest load by show(), which a section that names a provider waits for.
   let loading = Promise.resolve();
+  const confirmation = createConfirmation(() => state.organization);
+  /**
+   * Asks for a change of the connections and shows the list after it. One that the person confirms on
+   * the confirmation page answers no list, so it is read then. isConfirmed: false for a change that is
+   * made at once, for which no tab may open.
+   */
+  async function change(url, options, { isConfirmed = true } = {}) {
+    const asked = api(organization.placed(url), options);
+    const result = await (isConfirmed ? confirmation.follow(asked) : asked);
+    if (!Array.isArray(result?.connections)) {
+      await loadConnections();
+      return;
+    }
+    organization.take(result);
+    renderConnections();
+  }
   const organization = parts.createOrganizationPanel({
     $,
     document,
@@ -57,6 +74,7 @@
     can,
     providerFor,
     renderConnections: () => renderConnections(),
+    confirmation,
   });
   const models = parts.createModelPanel({
     $,
@@ -75,6 +93,7 @@
     renderConnections: () => renderConnections(),
     providerControl: provider => providerControl(provider),
     organization,
+    change,
   });
   const {
     renderConnections,
@@ -131,6 +150,7 @@
     wireSecretSource,
     organization,
     models,
+    change,
   });
   /** Loads the list for a person who opens it, and then what can be imported into it. */
   function show() {

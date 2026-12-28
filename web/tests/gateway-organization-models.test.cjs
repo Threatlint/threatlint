@@ -174,7 +174,7 @@ describe('Feature: a worker asks for the organization model', () => {
     [
       'nobody has confirmed the person',
       ({ project }) => project.confirmedRoles.splice(0),
-      ...[403, 'not_confirmed', /has to be confirmed first.*Threatlint desktop app/],
+      ...[403, 'not_confirmed', /has to be confirmed first\. Another administrator of Acme/],
     ],
     [
       'the organization is suspended',
@@ -331,25 +331,20 @@ describe('Feature: a page reads and ends the organization model on the web', () 
     assert.equal((await alice.browser.get(MODEL)).body.web.allowed, true);
   });
 
-  it('Scenario: Given an administrator in the web app, when they try to allow the model or to confirm somebody, then no route does it, and nothing at the project changes', async t => {
+  it('Scenario: Given an administrator in the web app, when they try to allow the model without the confirmation page, then nothing does it, and nothing at the project changes', async t => {
     const here = await allowedModels(t, { allowed: false });
     const { project, acme } = here;
-    project.member(acme, CAROL_GITHUB, 'analyst', { confirmed: false });
     const { browser, id } = await here.in(ALICE_GITHUB, acme);
-    const member = { githubId: CAROL_GITHUB.githubId };
-    for (const [route, body] of [
-      ['/api/shared-library/members/confirm', { organization: acme.id, member, role: 'analyst' }],
-      [`${STEP}/web-model`, { organization: acme.id, allowed: true, from: acme.choice }],
-      [`${STEP}/web-model/allow`, { organization: acme.id, from: acme.choice }],
+    for (const [route, body, status] of [
+      [`${STEP}/web-model`, { organization: acme.id, allowed: true, from: acme.choice }, 404],
+      [
+        `/api/shared-library/connections/web-model?organization=${acme.id}`,
+        ...[{ allowed: true, from: acme.choice }, 409],
+      ],
     ])
-      assert.equal((await browser.post(route, body)).status, 404, route);
-    const { members, canConfirm } = (
-      await browser.get(`/api/shared-library/members?organization=${acme.id}`)
-    ).body;
-    const carol = members.find(({ githubId }) => githubId === CAROL_GITHUB.githubId);
-    assert.deepEqual([canConfirm, carol.confirmed], [false, false]);
+      assert.equal((await browser.post(route, body)).status, status, route);
     assert.equal(
-      project.events.some(({ kind }) => /web_model|confirmed/.test(kind)),
+      project.events.some(({ kind }) => /web_model/.test(kind)),
       false,
     );
     assert.equal((await refused(here.workers.modelOf(id).settings()))[1], 'web_model_not_allowed');

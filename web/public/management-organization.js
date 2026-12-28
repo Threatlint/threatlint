@@ -27,6 +27,7 @@
   can,
   providerFor,
   renderConnections,
+  confirmation,
 }) {
   const CONNECTIONS = `${path}/connections`;
   // Until the first answer the page knows only which organization is open, and may change nothing.
@@ -37,6 +38,9 @@
   /** url for a change; it names the organization this page shows, so it never lands in another. */
   const placed = url =>
     current() ? `${url}?organization=${encodeURIComponent(current().id)}` : url;
+
+  /** Where a change is confirmed, or '' when the app makes it itself and asks before. */
+  const confirmedOn = confirmation.host;
 
   // ── Who and when ─────────────────────────────────────────────────────────────────────────────
 
@@ -98,7 +102,7 @@
     return [
       `These are the connections of ${name}. Every member sees the same. Threatlint uses the ones for source control, Jira, Azure Boards and GitHub Issues, and the organization model, for everyone who can start work here. It does not use the others yet.`,
       canChange
-        ? 'Administrators change them. A connection is not tested when it is saved.'
+        ? `Administrators change them${confirmedOn() ? `, and confirm each change on ${confirmedOn()}` : ''}. A connection is not tested when it is saved.`
         : `Only an administrator of ${name} can change them.`,
       ...(count ? [own] : []),
     ].join(' ');
@@ -257,6 +261,6 @@
 
   return {
     ...{ take, readFailed, mayChange, placed, factsOf, historyButton, showReceivedBy },
-    ...{ signed, dayOf },
+    ...{ confirmedOn, signed, dayOf },
   };
 };

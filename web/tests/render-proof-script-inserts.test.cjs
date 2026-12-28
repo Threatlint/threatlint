@@ -256,7 +256,7 @@ describe('Feature: whitespace at the edge of a static container never renders be
       'div#model-more-fields (end <label>, inside <label>) <- model-settings.js escapes (CallExpression): only takes blocks moved as they are',
       'div#model-manual (start <label>, end <input>) <- model-settings.js escapes (CallExpression): moved as it is between two blocks of the own model’s setup',
       'div#shared-library-sign-in (start <label>, inside <input>) <- shared-library.js escapes (CallExpression): moved as it is into #desktop-login-email, on the desktop',
-      'div#management-model-manual (start <label>, end <input>) <- management-models.js escapes (CallExpression): moved as it is between two blocks of the connection dialog',
+      'div#management-model-manual (start <label>, inside <input>) <- management-models.js escapes (CallExpression): moved as it is between two blocks of the connection dialog',
       'p#snow-access-note.field-note.small.subtle (end text "To triage ServiceNow application") <- app.js append: emptied first',
       'div#finding-filters.finding-filters.hidden (start <select>, end <button>) <- workbench-reports.js insertBefore: a flex container at every width (styles.css), so edge whitespace has no box',
     ]);

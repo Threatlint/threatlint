@@ -14,6 +14,8 @@ const crypto = require('node:crypto');
 const { describe, it } = require('node:test');
 const { parseCss } = require('./helpers/css-reader.cjs');
 const { DetailEvent, plain, publicSource, settle } = require('./helpers/dom.cjs');
+const { confirmationTabs } = require('./helpers/confirmation-tabs.cjs');
+const { PAGE } = require('./helpers/confirmed-changes.cjs');
 const { organizationPage } = require('./helpers/management.cjs');
 const { inAcme } = require('./helpers/organization-workbench.cjs');
 const { OCTOCAT, ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
@@ -55,15 +57,17 @@ const github = {
  * else is there. instead maps a request's path to an answer that the server does not give; access is
  * one for the role that the page asks for as it starts. linked and automatic are inAcme's: Acme is
  * connected to a GitHub organization, and the octocat is in it only through that. web: the page is the web
- * app's, and signInAgain what its window for signing in answers. quiet() ends once the page has every answer it
+ * app's, and signInAgain what its window for signing in answers. confirmsOnPage: there is a confirmation
+ * page, whose tabs are here.tabs. quiet() ends once the page has every answer it
  * asked for, and has drawn them.
  */
 async function pageIn(
   t,
   role = 'administrator',
-  { people, wait = true, access, linked, automatic, web, signInAgain } = {},
+  { people, wait = true, access, linked, automatic, web, signInAgain, confirmsOnPage } = {},
 ) {
-  const here = await inAcme(t, role, { integrations: github, linked, automatic });
+  const env = confirmsOnPage ? { THREATLINT_CONFIRM_URL: PAGE } : {};
+  const here = await inAcme(t, role, { integrations: github, linked, automatic, env });
   people?.(here.project, here.acme);
   const instead = new Map(access && [[ACCESS, access]]);
   let waiting = 0;
@@ -79,9 +83,16 @@ async function pageIn(
     await settle();
     await until(() => !waiting, 'every answer');
   };
+  // The web app cannot confirm by itself, so its server says so where there is no page.
+  const asTheWeb = async asked => {
+    const answer = await asked;
+    if (answer.body?.canConfirm) answer.body.canConfirm = confirmsOnPage === true;
+    return answer;
+  };
   const api = (url, body, method) => {
     const other = instead.get(url.split('?')[0]);
-    return answered(other ? other() : here.api(url, body, method));
+    const answer = other ? other() : here.api(url, body, method);
+    return answered(web ? asTheWeb(answer) : answer);
   };
   // The page's reader of the status, as shared-library.js publishes it.
   const asked = [];
@@ -95,11 +106,15 @@ async function pageIn(
       return answer.body;
     },
   };
+  const tabs = confirmationTabs();
   const page = organizationPage({
     api,
     organization: { id: here.acme.id, name: 'Acme', role },
     web,
-    globals: { ThreatlintSharedLibrary: library, ThreatlintAuth: { signInAgain } },
+    globals: {
+      ...{ ThreatlintSharedLibrary: library, ThreatlintAuth: { signInAgain } },
+      ...tabs.globals,
+    },
   });
   const { $, document } = page;
   const changed = [];
@@ -153,7 +168,7 @@ async function pageIn(
   const focused = () => document.activeElement?.dataset?.memberControl;
   Object.assign(here, page, { library, instead, asked, changed, list, rows, row, labels, press });
   Object.assign(here, { form, find, typed, sent, error, note, focused, quiet, org: here.acme.id });
-  here.block = block;
+  Object.assign(here, { block, tabs });
   if (wait) {
     page.section('access');
     await until(() => rows().length, 'the members');
@@ -661,6 +676,57 @@ describe('Feature: an administrator confirms a role before it opens saved connec
     });
 });
 
+describe('Feature: with a confirmation page, a role is confirmed there from both apps', () => {
+  const HOST = new URL(PAGE).host;
+  const bob = { ...BOB_GITHUB, name: 'Bob' };
+  const withBob = (project, acme) => project.member(acme, bob, 'analyst', { confirmed: false });
+  const CANNOT = 'Cannot use saved connections yet.';
+  const said = row => lines(row).filter(text => /saved connections/.test(text));
+
+  for (const [app, web] of [
+    ['the desktop app', false],
+    ['the web app', true],
+  ]) {
+    it(`Scenario: Given an analyst whom nobody confirmed, when an administrator confirms them from ${app}, then no question and no number is shown, and the line goes once the page has the number`, async t => {
+      const p = await pageIn(t, 'administrator', { people: withBob, web, confirmsOnPage: true });
+      assert.deepEqual(said(p.row('Bob')), [CANNOT]);
+      assert.equal(p.list.textContent.includes(bob.githubId), false);
+      const button = [...p.row('Bob').querySelectorAll('button')].find(
+        item => item.textContent === 'Confirm',
+      );
+      button.click();
+      await until(() => p.$('confirmation-dialog').open, 'the dialog');
+      const [request] = p.project.confirmationRequests.values();
+      assert.equal(p.tabs.opened[0].url, `${PAGE}#${request.id}`);
+      assert.deepEqual([request.kind, request.values.role], ['confirm_member', 'analyst']);
+      assert.deepEqual(said(p.row('Bob')), [CANNOT]);
+      const { status } = await p.project.call(OCTOCAT, 'threatlint_confirm', {
+        ...{ p_request: request.id, p_choices: { typed: { member: bob.githubId } } },
+      });
+      assert.equal(status, 200);
+      p.tabs.comeBack();
+      await until(() => p.toasts.length, 'the end');
+      assert.deepEqual(p.toasts, [`@${bob.login} can use the saved connections now.`]);
+      assert.deepEqual(said(p.row('Bob')), []);
+      assert.deepEqual(p.confirmed, []);
+    });
+
+    it(`Scenario: Given an administrator whom nobody confirmed, when they open the list in ${app}, then it sends them to the page for their own number and shows none`, async t => {
+      const p = await pageIn(t, 'administrator', {
+        ...{ web, confirmsOnPage: true, people: project => project.confirmedRoles.splice(0) },
+      });
+      const own = p.rows().find(row => row.textContent.includes('(you)'));
+      assert.deepEqual(said(own), [
+        `You cannot use saved connections yet. Another administrator confirms you on ${HOST}. Open https://${HOST} yourself: it shows your GitHub account number. Tell it to the administrator.`,
+      ]);
+      assert.equal(p.list.textContent.includes(OCTOCAT.githubId), false);
+      assert.deepEqual(said(p.row(ALICE_GITHUB.name)), [
+        `${CANNOT} An administrator who is confirmed, and who did not join through GitHub, confirms them on ${HOST}.`,
+      ]);
+    });
+  }
+});
+
 describe('Feature: the web app that shares its organizations has the same list', () => {
   it('Scenario: Given the web app, when Access opens, then the list of the shared organization shows, not the gateway’s, and the page says what is separate from the desktop app', async t => {
     const p = await pageIn(t, 'administrator', { web: true, linked: true });
@@ -672,7 +738,7 @@ describe('Feature: the web app that shares its organizations has the same list',
     );
     assert.match(
       p.$('management-scope').textContent,
-      / Connections and reports on the web are separate from those of the desktop app\. The model of the organization can be used here when an administrator allows it there\.$/,
+      / Connections and reports on the web are separate from those of the desktop app\. The model of the organization can be used here when an administrator allows it\.$/,
     );
     const shown = () =>
       [...p.form().querySelectorAll('p')]

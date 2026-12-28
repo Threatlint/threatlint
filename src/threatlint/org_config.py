@@ -54,11 +54,13 @@ ENV = {
     "repoStore": "THREATLINT_REPO_STORE",
     # The team's shared report library (web/lib/shared-library/config.cjs): a Supabase project URL,
     # its publishable key, which is public by design, and how members sign in to it (email or github).
-    # Never a secret key: _metadata refuses one. The Workbench reads these; the CLI only carries them
-    # into org.json, so an organization parameter can name the sign-in method beside the project.
+    # Never a secret key: _metadata refuses one. supabaseConfirmUrl is the address of its confirmation
+    # page. The Workbench reads these; the CLI only carries them into org.json, so an organization
+    # parameter can name the sign-in method and the page beside the project.
     "supabaseUrl": "THREATLINT_SUPABASE_URL",
     "supabasePublishableKey": "THREATLINT_SUPABASE_PUBLISHABLE_KEY",
     "supabaseSignIn": "THREATLINT_SUPABASE_SIGN_IN",
+    "supabaseConfirmUrl": "THREATLINT_CONFIRM_URL",
 }
 
 # The Workbench's sign-in methods for the shared library (config.cjs reads the value case-insensitively).
@@ -135,6 +137,31 @@ def _publishable_key(key: str) -> None:
     )
 
 
+def _confirmation_page(address: str) -> None:
+    """Refuse anything but https://<host>/, as the Workbench does (confirmPage in config.cjs).
+
+    A person confirms on that page who may use the organization's keys, so nothing may follow the host.
+    """
+    from threatlint.parameter_store import ParameterStoreError  # noqa: PLC0415
+
+    try:
+        parsed = urlsplit(address)
+        _ = parsed.port  # Reject invalid port syntax before saving the metadata.
+        valid = (
+            parsed.scheme == "https"
+            and bool(parsed.hostname)
+            and "@" not in parsed.netloc
+            and parsed.path in ("", "/")
+            and not any(char.isspace() or char in "?#\\" for char in address)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ParameterStoreError(
+            "Organization setting supabaseConfirmUrl must be an HTTPS address with nothing after the host."
+        )
+
+
 def _metadata(payload: object, region: str) -> dict:
     from threatlint.parameter_store import (  # noqa: PLC0415
         ParameterStoreError,
@@ -181,6 +208,8 @@ def _metadata(payload: object, region: str) -> dict:
                 )
         if key == "supabasePublishableKey" and normalized[key]:
             _publishable_key(normalized[key])
+        if key == "supabaseConfirmUrl" and normalized[key]:
+            _confirmation_page(normalized[key])
         if key == "supabaseSignIn" and normalized[key]:
             # Saved as the Workbench reads it; anything else would stop its shared library starting.
             normalized[key] = normalized[key].lower()

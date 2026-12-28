@@ -7,7 +7,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { integer } = require('../public/platform-controls.js');
 const { DetailEvent, createDocument, loadWithKernel, plain, settle } = require('./helpers/dom.cjs');
-const { loadManagementPage } = require('./helpers/management.cjs');
+const { confirmationFor, loadManagementPage } = require('./helpers/management.cjs');
 const { bootShell } = require('./helpers/shell-fixture.cjs');
 
 const INSTANCE = 'https://acme.service-now.com';
@@ -84,7 +84,8 @@ async function inbox({
   loadManagementPage(globals);
   await settle();
   const { el, checkedHttpsUrl } = globals.window.ThreatlintKernel;
-  const env = { ...globals, node: el, checkedHttpsUrl };
+  const createConfirmation = confirmationFor(globals);
+  const env = { ...globals, node: el, checkedHttpsUrl, createConfirmation };
   const app = globals.window.ThreatlintManagement.createManagement(
     env,
     globals.window.ThreatlintManagement,

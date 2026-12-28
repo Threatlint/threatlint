@@ -76,8 +76,7 @@ function registerOrganizationIntegrationRoutes(
   addConnectionRoutes(routes, {
     step,
     openId: req => req.openOrganization.id,
-    // Only here: no route of the web app allows its use of the model.
-    can: { allowWeb: true },
+    listsModels: true,
     async shown({ organization, ...rest }) {
       const local = await localConnections().catch(() => null);
       return { organization: { ...organization, localConnections: local }, ...rest };
