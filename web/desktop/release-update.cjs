@@ -169,6 +169,8 @@ function locateBundle(directory, platform = process.platform) {
 /**
  * Decide and prepare an update. Resolves to { action: 'none' } (keep running), { action: 'swap', staged, commit }
  * for an unpacked app to swap in, or { action: 'replace-file', file, target, commit } for an AppImage.
+ * A release can be published before the build for this computer is ready: then the manifest does not list its
+ * file, and { action: 'none', notice } says so in words for the splash.
  * An unreachable or not-yet-published release keeps the installed build (logged); a download or integrity
  * failure rejects so the caller can tell the user.
  */
@@ -204,14 +206,20 @@ async function prepareReleaseUpdate({
   log(`Desktop release ${manifest.commit.slice(0, 7)}; installed ${info.commit || 'unknown'}.`);
   if (sameBuild(manifest.commit, info.commit)) return { action: 'none' };
   const entry = manifest.files[asset.name];
+  if (!entry) {
+    log(`The desktop release does not list ${asset.name} yet; starting the installed build.`);
+    return {
+      action: 'none',
+      notice: 'A new version is out. The one for this computer follows.',
+    };
+  }
   if (
-    !entry ||
     !/^[0-9a-f]{64}$/.test(String(entry.sha256 || '')) ||
     !Number.isSafeInteger(entry.size) ||
     entry.size <= 0 ||
     entry.size > MAX_ASSET_BYTES
   ) {
-    log(`The desktop release does not list ${asset.name}; starting the installed build.`);
+    log(`The desktop release lists no usable ${asset.name}; starting the installed build.`);
     return { action: 'none' };
   }
   const commit = manifest.commit;

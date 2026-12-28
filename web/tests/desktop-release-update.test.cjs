@@ -207,18 +207,26 @@ it('does nothing when this is already the published build', async t => {
   assert.equal(fixture.seen.length, 1, 'only the manifest is read');
 });
 
-it('keeps the installed build when the release is offline, unpublished, malformed or lacks this platform', async t => {
-  for (const [options, message] of [
+it('keeps the installed build when the release is offline, unpublished, malformed or lacks this platform, and says when that one follows', async t => {
+  for (const [options, message, notice] of [
     [{ offline: true }, /Could not check the desktop release \(getaddrinfo ENOTFOUND/],
     [{ manifestStatus: 404 }, /no update manifest yet/],
     [{ manifest: { schema: 'other', commit: COMMIT, files: {} } }, /unexpected format/],
     [
       { files: { 'Threatlint-mac-x64.zip': Buffer.from('mac only') } },
-      /does not list Threatlint-windows-x64\.zip/,
+      /does not list Threatlint-windows-x64\.zip yet/,
+      'A new version is out. The one for this computer follows.',
+    ],
+    [
+      {
+        files: { 'Threatlint-windows-x64.zip': Buffer.from('no size') },
+        overrides: { 'Threatlint-windows-x64.zip': { size: 0 } },
+      },
+      /lists no usable Threatlint-windows-x64\.zip/,
     ],
   ]) {
     const fixture = run(t, options);
-    assert.deepEqual(await fixture.result, { action: 'none' });
+    assert.deepEqual(await fixture.result, { action: 'none', ...(notice && { notice }) });
     assert.match(fixture.logs.join('\n'), message);
   }
 });

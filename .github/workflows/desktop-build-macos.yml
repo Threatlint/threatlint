@@ -1,8 +1,8 @@
 name: Desktop app build on macOS
 # The Mac part of desktop-build.yml for pull requests, in a run of its own: when GitHub finds no free
 # Mac it cancels the job, and cancelled-checks.yml then removes this run and leaves the results for
-# Windows and Linux. On main desktop-build.yml builds the Mac app itself, and desktop-release.yml
-# publishes nothing without it.
+# Windows and Linux. On main desktop-build.yml builds the Mac app itself, and desktop-release-mac.yml
+# publishes it.
 on:
   pull_request:
     paths:

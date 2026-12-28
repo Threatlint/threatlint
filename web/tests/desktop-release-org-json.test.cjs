@@ -2,8 +2,8 @@
 
 /**
  * Feature: a release always carries the team library's project, and the values cannot leak or misfire
- * (web/scripts/write-bundled-org.cjs and check-bundled-org.cjs, and their steps in .github/workflows/desktop-release.yml and
- * desktop-build.yml).
+ * (web/scripts/write-bundled-org.cjs and check-bundled-org.cjs, and their steps in .github/workflows/desktop-installers.yml,
+ * which desktop-release.yml and desktop-release-mac.yml call, and desktop-build.yml).
  *
  * Every push to main publishes desktop-latest, which every self-updating install takes at its next
  * launch, so a bundled org.json reaches everyone, and the app requires a sign-in, which needs it. The
@@ -112,7 +112,13 @@ function assertRefused(result, line, values) {
 
 describe('Feature: the release workflows run the org.json step where the plan places it', () => {
   for (const [name, job, before, after, command] of [
-    ['desktop-release.yml', 'build', 'Icons and build stamp', CHECK_STEP, `${COMMAND} --require`],
+    [
+      'desktop-installers.yml',
+      'build',
+      'Icons and build stamp',
+      CHECK_STEP,
+      `${COMMAND} --require`,
+    ],
     ['desktop-build.yml', 'build', 'Unit tests', 'Package (unsigned)', COMMAND],
   ]) {
     it(`Scenario: Given ${name} when its ${job} job is read then the step runs exactly ${command} in web/, after ${before} and before ${after}`, () => {
@@ -145,12 +151,12 @@ describe('Feature: the release workflows run the org.json step where the plan pl
       const { text } = workflow(name);
       assert.doesNotMatch(text, /vars\.THREATLINT_SUPABASE_PUBLISHABLE_KEY/);
       assert.doesNotMatch(text, /secrets\.THREATLINT_SUPABASE_(?:URL|SIGN_IN)\b/);
-      assert.equal(text.match(/THREATLINT_SUPABASE_PUBLISHABLE_KEY/g).length, 1);
+      assert.equal(text.match(/secrets\.THREATLINT_SUPABASE_PUBLISHABLE_KEY/g).length, 1);
     });
   }
 
-  it('Scenario: Given desktop-release.yml when its build job is read then the project is asked before anything is packaged, and may be for members only by a variable', () => {
-    const { steps, index } = stepsOf('desktop-release.yml', 'build');
+  it('Scenario: Given desktop-installers.yml when its build job is read then the project is asked before anything is packaged, and may be for members only by a variable', () => {
+    const { steps, index } = stepsOf('desktop-installers.yml', 'build');
     const { name, run: command, env, ...rest } = steps[index + 1];
     assert.deepEqual([name, command], [CHECK_STEP, 'node scripts/check-bundled-org.cjs']);
     assert.deepEqual(env, { MEMBERS_ONLY: '${{ vars.THREATLINT_SUPABASE_MEMBERS_ONLY }}' });
@@ -160,7 +166,7 @@ describe('Feature: the release workflows run the org.json step where the plan pl
 
   it('Scenario: Given the steps that stamp or package a published project when their env is read then the build is never taken for a company’s', () => {
     for (const [name, step] of [
-      ['desktop-release.yml', 'Icons and build stamp'],
+      ['desktop-installers.yml', 'Icons and build stamp'],
       ['desktop-build.yml', 'Package (unsigned)'],
     ]) {
       const { env } = stepsOf(name, 'build').steps.find(item => item.name === step);
@@ -175,13 +181,21 @@ describe('Feature: the release workflows run the org.json step where the plan pl
     assert.equal(step.if, "github.event_name != 'pull_request'");
   });
 
-  it('Scenario: Given desktop-release.yml when its jobs are read then both build and publish run only on main of this repository, so a dispatch from a branch publishes nothing', () => {
-    const { parsed } = workflow('desktop-release.yml');
-    assert.deepEqual(Object.keys(parsed.on).sort(), ['push', 'workflow_dispatch']);
-    assert.deepEqual(parsed.on.push.branches, ['main']);
-    for (const job of ['build', 'publish']) assert.equal(parsed.jobs[job].if, FROM_MAIN, job);
+  it('Scenario: Given the release workflows when their jobs are read then all run only on main of this repository, so a dispatch from a branch publishes nothing, and only the key is handed on', () => {
+    const release = workflow('desktop-release.yml').parsed;
+    assert.deepEqual(Object.keys(release.on).sort(), ['push', 'workflow_dispatch']);
+    assert.deepEqual(release.on.push.branches, ['main']);
+    const mac = workflow('desktop-release-mac.yml').parsed;
+    const { parsed: called } = workflow('desktop-installers.yml');
+    assert.deepEqual(Object.keys(called.on), ['workflow_call']);
+    for (const { jobs } of [release, mac, called])
+      for (const [name, job] of Object.entries(jobs)) assert.ok(job.if.startsWith(FROM_MAIN), name);
+    for (const { jobs } of [release, mac])
+      assert.deepEqual(jobs.installers.secrets, {
+        THREATLINT_SUPABASE_PUBLISHABLE_KEY: ENV.SUPABASE_KEY,
+      });
     // The step itself has no condition of its own: the job's main check covers it.
-    assert.equal(stepsOf('desktop-release.yml', 'build').step.if, undefined);
+    assert.equal(stepsOf('desktop-installers.yml', 'build').step.if, undefined);
   });
 });
 

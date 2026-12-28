@@ -116,9 +116,9 @@ These still count:
 - A job that ran out of time, because the change itself may make it hang.
 - **Security gate**, **Semgrep source scan** and **Only dev merges into main**, which `main` requires.
   A cancelled one has found nothing out, so run it again.
-- Runs of `main`, and the [desktop release](../.github/workflows/desktop-release.yml), which
-  publishes nothing until the apps for macOS, Windows and Linux are built. Runs of `dev` are treated
-  like those of a pull request, because the pull request from `dev` into `main` shows them.
+- Runs of `main`, and the [desktop release](#the-desktop-release-of-the-threatlint-repository). Runs
+  of `dev` are treated like those of a pull request, because the pull request from `dev` into `main`
+  shows them.
 
 On a pull request the Mac app is built by a
 [workflow of its own](../.github/workflows/desktop-build-macos.yml), so the results for Windows and
@@ -128,6 +128,35 @@ Linux stay when no Mac was free. The macOS tests wait only a minute for one:
 A new workflow that runs for pull requests has to be added to the list in `cancelled-checks.yml`,
 which works only once it is on the default branch. `tests/test_ci_github_workflows_invariants.py`
 checks the list.
+
+### The desktop release of the Threatlint repository
+
+[Desktop release](../.github/workflows/desktop-release.yml) builds the apps for Windows and Linux from
+each push to `main` that changes them, and publishes them on `desktop-latest` once both are built and
+the [security gate](#the-security-gate-of-the-threatlint-repository) has passed. It does not wait for a
+Mac. [Desktop release for macOS](../.github/workflows/desktop-release-mac.yml) looks twice an hour,
+and at once when you start it by hand on `main`:
+
+- When the release lacks its macOS files, it builds them from the commit that the release names, but
+  only if a **Desktop release** run of `main` has succeeded for that commit. When nothing is missing,
+  it ends after a few seconds and asks for no Mac.
+- GitHub ends a job for which it finds no Mac after about 15 minutes. The next look asks again.
+- When a newer release was published meanwhile, the files are dropped, and the next run builds those of
+  the newer one.
+- A build that fails on a Mac leaves a failed run, and the files for Windows and Linux stay published.
+  After three such failures for one release it stops. Repair the cause, or start **Desktop release for
+  macOS** on `main` to try again.
+- A publishing job that breaks off can leave the release without `desktop-latest.json`. Installed apps then
+  start as they are, and the macOS workflow fails until you start **Desktop release** again.
+
+Until the macOS files are there, the release keeps the earlier ones, so the download links work. Its notes
+say which commit each platform is from, and `SHA256SUMS.txt` covers all files. `desktop-latest.json`, which
+installed apps read, lists only files of the commit that it names: an app would otherwise install the same
+older build at every start. Both workflows build and publish through
+[Desktop installers](../.github/workflows/desktop-installers.yml), one publishing job at a time.
+
+GitHub turns off scheduled workflows of a public repository after 60 days without activity. Turn this one
+on again on the **Actions** page.
 
 ### The security gate of the Threatlint repository
 

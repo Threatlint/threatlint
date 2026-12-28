@@ -515,8 +515,9 @@ else {
         },
       });
       log(`PATH adopted for tools (${process.env.PATH.split(path.delimiter).length} entries).`);
+      let update;
       if (app.isPackaged) {
-        await updateOnLaunch(buildInfo(), splash, log).catch(error => {
+        update = await updateOnLaunch(buildInfo(), splash, log).catch(error => {
           log(`Update failed: ${error.stack || error.message}`);
           dialog.showErrorBox(
             'Threatlint could not update',
@@ -524,7 +525,7 @@ else {
           );
         });
       }
-      splash.status('Starting workbench…', buildInfo().commit);
+      splash.status('Starting workbench…', update?.notice || buildInfo().commit);
       // A fresh build must never render assets the previous build left in the HTTP cache.
       await clearAssetCaches(session.defaultSession);
       log('Cleared HTTP, JavaScript, service worker, CacheStorage, and shader caches.');

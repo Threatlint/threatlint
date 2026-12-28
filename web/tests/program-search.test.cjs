@@ -279,6 +279,7 @@ const ENTRY_POINTS = Object.freeze([
   'web/scripts/video-narration.cjs',
   'web/scripts/write-bundled-org.cjs',
   'teams-app/bot.js',
+  '.github/scripts/desktop-release.cjs',
   '.github/scripts/main-release-notes.cjs',
 ]);
 const NOT_ENTRY_POINTS = Object.freeze({

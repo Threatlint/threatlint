@@ -78,6 +78,8 @@ async function startMain(
     packaged = false,
     env = {},
     updateError = null,
+    // What updateOnLaunch resolves to when it does not fail.
+    update = true,
     platform = 'linux',
     listenError = null,
     // What the login shell answers adoptUserPath on macOS and Linux; '' is a failed or timed-out probe.
@@ -152,6 +154,7 @@ async function startMain(
     menus: [],
     serverOnce: [],
     splashCloses: 0,
+    statuses: [],
     extendPath: [],
     safeStorage: [],
     messageBoxes: [],
@@ -350,7 +353,7 @@ async function startMain(
           painted: splashPainted.then(() => {
             state.events.push('splashPainted');
           }),
-          status: () => {},
+          status: (...shown) => state.statuses.push(shown),
           close: () => {
             state.splashCloses += 1;
           },
@@ -360,7 +363,7 @@ async function startMain(
         state.events.push('update');
         state.updateInfo = info;
         if (state.updateError) throw state.updateError;
-        return true;
+        return update;
       },
     },
     './user-path.cjs': {
@@ -875,6 +878,22 @@ describe('Feature: desktop Workbench boot order', () => {
       assert.deepEqual(shown, ['Threatlint could not update']);
       assert.match(fixture.state.errors[0].message, /^The update download does not match/);
       assert.deepEqual(fixture.state.loaded, [ORIGIN]);
+    },
+  );
+
+  it(
+    'Scenario: Given a release whose build for this computer follows when the app starts' +
+      ' then the splash says so in place of the installed commit',
+    async t => {
+      const notice = 'The one for this computer follows.';
+      for (const [update, detail] of [
+        [true, 'abc1234'],
+        [{ notice }, notice],
+      ]) {
+        const { state } = await startMain(t, { packaged: true, update });
+        await state.run();
+        assert.deepEqual(state.statuses[0], ['Starting workbench…', detail]);
+      }
     },
   );
 });

@@ -247,7 +247,7 @@ async function updateFromRelease(info, splash, log, bundle, stageDir) {
     log,
     status: splash.status,
   });
-  if (result.action === 'none') return true;
+  if (result.action === 'none') return result.notice ? { notice: result.notice } : true;
   splash.status('Restarting…', result.commit.slice(0, 7));
   if (result.action === 'replace-file') replaceAppImage(result.file, result.target, log);
   else await swapAndRelaunch(result.staged, bundle, log);
@@ -255,7 +255,8 @@ async function updateFromRelease(info, splash, log, bundle, stageDir) {
 }
 
 /**
- * Resolves to true when the app is current (or cannot update) and startup should continue;
+ * Resolves to true when the app is current (or cannot update) and startup should continue, or to { notice }
+ * when it continues with something to tell the user;
  * never resolves when an update was installed, because the process exits to relaunch.
  */
 async function updateOnLaunch(info, splash, log) {
