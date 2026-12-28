@@ -837,19 +837,28 @@ describe('Feature: the edges of the organization routes', () => {
     assert.deepEqual(names, ['First']);
   });
 
-  it('Scenario: Given a gateway that still has organizations of Auth0, when it starts with the switch, then it says why it does not', t => {
+  it('Scenario: Given a gateway that still has organizations of Auth0, when it starts with the switch, then it says why it does not until they are set aside', async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-switch-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-    const start = () =>
+    const start = companies =>
       createWebApp({
-        ...{ directory, origin: 'http://127.0.0.1:4100', mode: 'process', workers: {} },
+        ...{ directory, origin: 'http://127.0.0.1:4100', mode: 'process', companies },
+        ...{ workers: { close: async () => {} }, supabaseUsers: false, log: () => {} },
         auth0: { domain: 'tenant.auth0.test', clientId: 'c', audience: 'https://a.example/api' },
-        companies: [{ slug: 'acme', name: 'Acme', auth0OrganizationId: 'org_Acme123' }],
         webOrganizations: {
           config: { url: 'https://p.example', key: 'k', host: 'p.example', database: {} },
         },
       });
-    for (let again = 0; again < 2; again++)
-      assert.throws(start, { message: /still has organizations of Auth0/ });
+    const refused = { message: /still has organizations of Auth0/ };
+    const seeded = [{ slug: 'acme', name: 'Acme', auth0OrganizationId: 'org_Acme123' }];
+    for (let again = 0; again < 2; again++) assert.throws(() => start(seeded), refused);
+    // docs/web-app.md, "Set organizations aside": no seeds, and the saved list has another name.
+    const list = path.join(directory, 'organizations.json');
+    const beta = { slug: 'beta', name: 'Beta', organizationId: 'org_Beta123' };
+    fs.writeFileSync(list, JSON.stringify({ version: 1, companies: [beta] }));
+    assert.throws(() => start([]), refused);
+    fs.renameSync(list, `${list}.auth0`);
+    await start([]).close();
+    assert.equal(fs.existsSync(list), false);
   });
 });

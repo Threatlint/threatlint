@@ -82,7 +82,7 @@ Personal profiles use the verified issuer and subject (`iss` + `sub`), which map
 
 ## Company sign-in
 
-Users first sign in with a configured provider. With organization management enabled, Threatlint looks up the verified identity's Auth0 memberships, including memberships added before the person's first Threatlint visit. It opens a single organization automatically, offers a choice when there are several, and offers organization creation when there are none, with the hint "Expecting an invitation? Open the link in your email." A person who opens an [invitation link](#invite-members) skips this choice: after sign-in, Threatlint accepts the invitation and opens that organization. A personal profile remains available. Choosing an organization starts a second organization-scoped Auth0 authorization; the initial personal cookie alone cannot enter it. This section and the next describe organizations in Auth0, which is the default; [Organizations in Supabase](#organizations-in-supabase-trial) works differently.
+Users first sign in with a configured provider. With organization management enabled, Threatlint looks up the verified identity's Auth0 memberships, including memberships added before the person's first Threatlint visit. It opens a single organization automatically, offers a choice when there are several, and offers organization creation when there are none, with the hint "Expecting an invitation? Open the link in your email." A person who opens an [invitation link](#invite-members) skips this choice: after sign-in, Threatlint accepts the invitation and opens that organization. A personal profile remains available. Choosing an organization starts a second organization-scoped Auth0 authorization; the initial personal cookie alone cannot enter it. This section and the next describe organizations in Auth0, which is the default; [Organizations in Supabase](#organizations-in-supabase) works differently.
 
 Existing company entry points remain available at `https://app.threatlint.dev/c/<slug>/login`. Administrators may seed their names through a service-owned JSON registry and set `THREATLINT_COMPANIES_FILE` to its absolute path. Start with `web/companies.example.json` and replace the example organization IDs with real IDs from the configured tenant:
 
@@ -144,16 +144,21 @@ Each new organization is saved there before its creation completes, and at every
 
 There are no password-creation commands, local password endpoints or development authentication bypasses. Old `accounts.json` files from the earlier local-account implementation are ignored. Their profile files are retained, but federated sign-in creates its own profile; legacy data is not automatically associated by matching email. Any future migration must explicitly prove the destination identity and preserve the source data.
 
-### Organizations in Supabase (trial)
+### Organizations in Supabase
 
 The web app can use the organizations of the desktop app: one list, in the team library's Supabase project, with the same members, roles, invitations and [access through a GitHub organization](shared-library.md). `THREATLINT_WEB_ORGANIZATIONS` chooses where the gateway takes its organizations from: `auth0` (the default) or `supabase`.
 
-> **This is a trial.** Connections and reports on the web are still separate from those of the desktop app, and nobody can be invited by email. Do not turn it on for a site that people use, and try it with a Supabase project made for the trial.
+> Connections and reports on the web are still separate from those of the desktop app, and nobody can be invited by email. An administrator adds people by GitHub username or connects a GitHub organization.
 
-To try it:
+To turn it on:
 
 1. Prepare the project up to [migration 0010](../deploy/supabase/README.md#organizations-in-the-web-app-migration-0010) and [connect the web gateway](../deploy/supabase/README.md#connect-the-web-gateway).
-2. Set `THREATLINT_WEB_ORGANIZATIONS=supabase`, `THREATLINT_ORGANIZATIONS_DATABASE_URL` (the connection string of the login `threatlint_gateway`), `THREATLINT_SUPABASE_URL` and `THREATLINT_SUPABASE_PUBLISHABLE_KEY` on the gateway, and restart it. A missing or wrong setting stops the start with a message that names it and never its value.
+2. [Count the organizations](#count-the-organizations) that the gateway has now. If there are any, it does not start with these settings: [set them aside](#set-organizations-aside) first, if nobody needs them any more.
+3. Set `THREATLINT_SUPABASE_CREATE_USERS=0`. With `1`, the gateway sends the secret key to the project of `THREATLINT_SUPABASE_URL` when somebody signs in with GitHub, and does not start without that key. When `THREATLINT_SUPABASE_SECRET_KEY` and the encryption keys (the previous ones too) belong to another project, such as one that the gateway used for [invitations by email](#invitations-and-organizations-in-supabase), keep a copy that only root can read and set them to nothing. Nothing here needs them.
+4. In the same edit, set `THREATLINT_WEB_ORGANIZATIONS=supabase`, `THREATLINT_ORGANIZATIONS_DATABASE_URL` (the connection string of the login `threatlint_gateway`), `THREATLINT_SUPABASE_URL` and `THREATLINT_SUPABASE_PUBLISHABLE_KEY` on the gateway.
+5. Only now restart the gateway. A missing or wrong setting stops the start with a message that names it and never its value.
+
+To go back, stop the gateway first. If you set organizations aside, [put them back](#set-organizations-aside): without their list the gateway starts all the same, without them, and can write a new list. Then set `THREATLINT_WEB_ORGANIZATIONS=auth0` and put back every other setting that you changed, above all a URL and a secret key that belong together: with `auth0` the gateway sends the key to that URL at every start. Start the gateway. Whoever had an organization open signs in again.
 
 The connection string is a secret: with it, somebody can act as any member of every organization. The gateway takes it out of its environment at the start and gives it to no profile worker.
 
@@ -172,7 +177,7 @@ What is different from organizations in Auth0:
 - **Signing in opens the personal workspace.** An organization is opened after that. The gateway then asks the project and, for a member, replaces the browser session by one with that organization, which lives no longer than the one before. The old cookie stops working.
 - **`/c/<slug>/` serves only the organization that the session has open.** Every other address goes to the login page, whether there is such an organization or not.
 - **The project alone decides who may do what.** `THREATLINT_ADMIN_SUBJECTS`, the roles claim, the companies file, the Auth0 Management settings and roles saved on the gateway have no effect in organizations. The routes `/auth/organizations`, `/auth/invitations` and `/api/access/` (but `GET /api/access`) answer 409 with code `organizations_moved`, and whoever may not use them by role still gets 403.
-- **The gateway does not start while it still has organizations of Auth0.** They cannot be moved yet, and their people would lose them without a word. [Count them](#count-the-organizations) first.
+- **The gateway does not start while it still has organizations of Auth0.** They cannot be moved, and their people would lose them without a word. [Count them](#count-the-organizations) first. If nobody needs them any more, [set them aside](#set-organizations-aside).
 
 What the project says of a member holds within seconds. The gateway asks again after 3 seconds and counts an answer for at most 9:
 
@@ -362,6 +367,23 @@ sudo systemd-run --quiet --pipe --wait --uid=threatlint-web --gid=threatlint-web
 ```
 
 The output holds numbers and dates only: no person, email address or organization name. Add `--names` to show each organization's web address (`/c/<slug>/`). A line that starts with `CHECK:` names something to look at, such as an organization without an administrator who signs in with GitHub. The numbers are what this gateway saved, not checked against Auth0 or Supabase: an organization or a member removed only there still counts. Organizations this gateway never saw, people who never opened the organization, and open invitations are not counted.
+
+### Set organizations aside
+
+A gateway with [organizations in Supabase](#organizations-in-supabase) does not start while it has organizations of Auth0. Ask their members first. If nobody needs them any more, take them out of its list. This deletes nothing, and you can put them back.
+
+While they are set aside, nobody can open the workspaces that people have in them. That includes reports that never reached the shared library, which the count does not show: it copies them only from a Workbench that runs. Personal workspaces are not touched.
+
+These steps are for a gateway that keeps its state in files. With [PostgreSQL](#postgresql) the list is in the database, and only organizations of `THREATLINT_COMPANIES_FILE` can be set aside so far.
+
+1. Copy the gateway's environment file to a folder that only root can read. The way back needs its lines.
+2. Stop the gateway. While it runs, it can write the list again.
+3. In `THREATLINT_WEB_STATE_DIR`, rename `organizations.json`, for example to `organizations.json.auth0`. If there is none, all organizations come from the file of `THREATLINT_COMPANIES_FILE`, and the next step is enough. Leave every other file as it is, `identities.json` above all: it says which workspace is whose.
+4. Set `THREATLINT_COMPANIES_FILE` to nothing, together with the settings of [Organizations in Supabase](#organizations-in-supabase).
+5. Count again. It must say 0. A line like `CHECK: 2 saved member list(s) belong to no organization in the list` is right then: they are those of the organizations that were set aside.
+6. Start the gateway.
+
+To put them back, stop the gateway, rename the file back, put back the settings that you changed, and start it. Take only those lines from the copy, not the whole file: an update of the server may have changed others since. If there is a new `organizations.json` by then, give it another name first: the gateway wrote it while it ran with `auth0`, and finds the organizations in it again when their members sign in. Keep the organizations in Auth0, and the Supabase project of their invitations, for as long as you may want to go back.
 
 ## Shared findings and reports
 

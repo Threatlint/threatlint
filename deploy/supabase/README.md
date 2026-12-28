@@ -408,7 +408,7 @@ commit;
 
 ### Members of a GitHub organization (migration 0008)
 
-With this, an organization in Threatlint can be connected to one GitHub organization. Everybody who is a member there gets in when they sign in to the desktop app, without an invitation, as an administrator unless the person who connects it chooses a lower role. Somebody who leaves the GitHub organization loses the access again. The web app keeps its own organizations by default. As [a trial](../../docs/web-app.md#organizations-in-supabase-trial) it can use these, with [migration 0010](#organizations-in-the-web-app-migration-0010).
+With this, an organization in Threatlint can be connected to one GitHub organization. Everybody who is a member there gets in when they sign in to the desktop app, without an invitation, as an administrator unless the person who connects it chooses a lower role. Somebody who leaves the GitHub organization loses the access again. The web app keeps its own organizations by default. It can [use these instead](../../docs/web-app.md#organizations-in-supabase), with [migration 0010](#organizations-in-the-web-app-migration-0010).
 
 It has three parts: migration 0008, a GitHub App that you register once for the whole project, and the Edge Function `threatlint-github`, which holds the App's private key. Only the function for the web app ([migration 0010](#organizations-in-the-web-app-migration-0010)) can read that key too, once you deploy it. The App can read who is a member of an organization that installed it, and nothing else: no code, no repository. It is neither the OAuth App of [GitHub sign-in](#9-github-sign-in-in-the-desktop-releases) nor the App that connects repositories ([docs/github-app.md](../../docs/github-app.md)); do not reuse either.
 
@@ -528,7 +528,7 @@ order by m.id desc;
 
 ### Organizations in the web app (migration 0010)
 
-Migration 0010 is the database's part of using these organizations in the web app too: one list of organizations for both apps. The web app uses it only as [a trial](../../docs/web-app.md#organizations-in-supabase-trial), so there is no need to apply it unless you want to try that. It changes nothing for the desktop app.
+Migration 0010 is the database's part of using these organizations in the web app too: one list of organizations for both apps. Apply it if your web app [uses these organizations](../../docs/web-app.md#organizations-in-supabase); nothing else needs it. It changes nothing for the desktop app.
 
 It adds what the web gateway may ask: what somebody's access to an organization is at this moment, the connection with a GitHub organization, and **tickets**. The web app has no Supabase sign-in of a person, so the [function of 0008](#members-of-a-github-organization-migration-0008) could not know who asks. A ticket of the database tells it: good once, for a minute, for one person and one action. The migration also lets the role `threatlint_gateway` call the functions for invitations by email, so that a gateway needs no secret key of the project for them.
 
@@ -554,7 +554,7 @@ It adds what the web gateway may ask: what somebody's access to an organization 
 
 `--no-verify-jwt` is right for this function only: its callers have a ticket and no JWT of Supabase. The function refuses whatever comes without a valid ticket before it asks GitHub anything. Never use the option for `threatlint-github` or `threatlint-credentials`.
 
-The repository's tests run the function against a GitHub, a database and a sign-in service in memory. It has not been deployed to a real project yet. That is to be tried on a throwaway project before a release of the web app uses it.
+The repository's tests run the function against a GitHub, a database and a sign-in service in memory, so try it once in your project: connect a GitHub organization made for that, let a second account that is a member of it sign in to the web app, and take that account out of the GitHub organization again.
 
 **Turn it off.** Delete the function in the Dashboard (**Edge Functions → threatlint-github-web**). The desktop app and the connections do not notice. Leave the migration applied.
 
@@ -649,11 +649,11 @@ The migration creates the Postgres role `threatlint_gateway` without a login. A 
 
    Download the certificate in the Dashboard's database settings (**SSL Configuration**) and put it on the gateway's server. Do not leave `sslmode=verify-full` out: without it, somebody between the two could pose as the database. The string is a secret. Keep it only in the gateway server's environment.
 
-4. Set the string as `THREATLINT_ORGANIZATIONS_DATABASE_URL`, with `THREATLINT_WEB_ORGANIZATIONS=supabase`, as in [Organizations in Supabase](../../docs/web-app.md#organizations-in-supabase-trial). This is a trial: do not do it with a project that people use.
+4. Set the string as `THREATLINT_ORGANIZATIONS_DATABASE_URL`, with `THREATLINT_WEB_ORGANIZATIONS=supabase`, as in [Organizations in Supabase](../../docs/web-app.md#organizations-in-supabase).
 
 Whoever has this string can act in every organization as any of its members, so treat a leak as an emergency. **To cut the gateway off**, also when its server is no longer yours, do all of this:
 
-1. If the gateway also had the project's secret key (`THREATLINT_SUPABASE_SECRET_KEY`), replace that first: it can do more than this role, and the other steps do not touch it. Create a new secret key in Project Settings → API Keys, then delete the old one. If it was the older `service_role` key, turn the legacy keys off there. Afterwards check that the project's Edge Functions still answer, and deploy them again if not.
+1. If the gateway also had the project's secret key (`THREATLINT_SUPABASE_SECRET_KEY`), replace that first: it can do more than this role, and the other steps do not touch it. A gateway may have, or keep in a copy of its settings, the key of another project, the one of its invitations by email: then do steps 2 and 3 first, and replace the key in that project, not in this one. Create a new secret key in Project Settings → API Keys, then delete the old one. If it was the older `service_role` key, turn the legacy keys off there. Afterwards check that the project's Edge Functions still answer, and deploy them again if not.
 
 2. Refuse new connections of the role:
 
@@ -674,8 +674,8 @@ Whoever has this string can act in every organization as any of its members, so 
    ```
 
 4. Set a new password (step 1 of the setup above) before you ever allow the login again.
-5. If it was the server and not only the string, replace every other secret in its environment too: the secrets of Auth0 and of the mail service, and the password of the gateway's own database if it has one. Rotate `THREATLINT_SUPABASE_ENCRYPTION_KEY` only as in [step 7](#7-keys-backups-and-limits), with the old key as a previous one: what it sealed cannot be read without it. Whoever had this key could read the invited email addresses and names, so find out whether you have to report that.
-6. Look at what was changed since: `threatlint_private.events` lists it ([Limits and organizations](#limits-and-organizations)), and `public.threatlint_invitation_events` does for the invitations by email. A change made with a stolen login has the name of the member it was made for, so ask the administrators about members added, roles changed, and GitHub organizations connected or disconnected. Revoke the invitations nobody made.
+5. If it was the server and not only the string, replace every other secret in its environment, and in every copy of its settings on that server, too: the secrets of Auth0 and of the mail service, and the password of the gateway's own database if it has one. Rotate `THREATLINT_SUPABASE_ENCRYPTION_KEY` only as in [step 7](#7-keys-backups-and-limits), with the old key as a previous one: what it sealed cannot be read without it. Whoever had this key could read the invited email addresses and names, so find out whether you have to report that.
+6. Look at what was changed since: `threatlint_private.events` lists it ([Limits and organizations](#limits-and-organizations)), and `public.threatlint_invitation_events` does for the invitations by email (in the project of those invitations, if that is another one). A change made with a stolen login has the name of the member it was made for, so ask the administrators about members added, roles changed, and GitHub organizations connected or disconnected. Revoke the invitations nobody made.
 
 To change the password without a leak, set a new one, update the gateway, then restart it.
 
