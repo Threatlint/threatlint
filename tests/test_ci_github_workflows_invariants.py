@@ -550,6 +550,8 @@ def test_given_the_pr_chat_when_it_checks_out_code_then_it_never_takes_the_pull_
 
 
 RELEASE = "desktop-release.yml"
+MAC_RELEASE = "desktop-release-mac.yml"
+INSTALLERS = "desktop-installers.yml"
 RELEASE_FROM_MAIN = "github.repository_id == '1437248528' && github.ref == 'refs/heads/main'"
 REQUIRED_INSTALLERS = [
     "Threatlint-mac-arm64.dmg",
@@ -567,32 +569,81 @@ REQUIRED_INSTALLERS = [
 ]
 
 
-def test_given_the_desktop_release_when_read_then_publish_waits_for_every_platform():
-    text = read(RELEASE)
-    build = jobs(text)["build"]
-    publish = jobs(text)["publish"]
+def test_given_the_desktop_release_when_read_then_windows_and_linux_wait_for_the_gate_and_no_mac():
+    release, mac = jobs(read(RELEASE)), jobs(read(MAC_RELEASE))
+    called = jobs(read(INSTALLERS))
 
-    assert re.search(r"(?m)^      fail-fast: false$", build)
-    assert sorted(re.findall(r"(?m)^          - os: (\S+)$", build)) == [
-        "macos-latest",
-        "ubuntu-latest",
-        "windows-latest",
-    ]
-    assert value(build, "needs", 4) == "gate"
-    assert value(publish, "needs", 4) == "build"
-    # The main-branch check only: no always(), failure() or cancelled() runs it after a failed build.
-    assert value(publish, "if", 4) == RELEASE_FROM_MAIN
-    assert mapping(value(text, "concurrency", 0))["cancel-in-progress"] == "false"
+    assert value(release["installers"], "needs", 4) == "gate"
+    assert mapping(value(release["installers"], "with", 4)) == {
+        "systems": '\'["windows-latest", "ubuntu-latest"]\'',
+        "commit": "${{ github.sha }}",
+    }
+    # The one build without a gate of its own takes its commit from the look, which asks for the
+    # release's run (web/tests/desktop-release-publish.test.cjs), and may only join that release.
+    assert value(mac["installers"], "needs", 4) == "look"
+    assert mapping(value(mac["installers"], "with", 4)) == {
+        "systems": "'[\"macos-latest\"]'",
+        "commit": "${{ needs.look.outputs.commit }}",
+        "follows": "true",
+    }
+    for caller in (release, mac):
+        assert value(caller["installers"], "uses", 4) == f"./.github/workflows/{INSTALLERS}"
+    (checkout,) = _checkouts(called["build"])
+    assert value(checkout, "ref", 10) == "${{ inputs.commit }}"
+    assert value(called["publish"], "needs", 4) == "build"
 
 
 def test_given_the_desktop_release_when_read_then_only_main_of_this_repository_publishes():
-    text = read(RELEASE)
+    release, mac, called = read(RELEASE), read(MAC_RELEASE), read(INSTALLERS)
 
     # workflow_dispatch runs from any branch; every self-updating install takes what is published.
-    assert {"push", "workflow_dispatch"} <= set(triggers(text))
-    assert re.search(r"(?m)^    branches: \[main\]$", text)
-    for name in ("gate", "build", "publish"):
-        assert value(jobs(text)[name], "if", 4) == RELEASE_FROM_MAIN, name
+    assert triggers(release) == {"push", "workflow_dispatch"}
+    assert re.search(r"(?m)^    branches: \[main\]$", release)
+    assert triggers(called) == {"workflow_call"}
+    # No always(), failure() or cancelled() runs a job after a failed build.
+    found = {
+        (name, job): value(text, "if", 4)
+        for name, workflow in ((RELEASE, release), (MAC_RELEASE, mac), (INSTALLERS, called))
+        for job, text in jobs(workflow).items()
+    }
+    missing = f"{RELEASE_FROM_MAIN} && needs.look.outputs.commit != ''"
+    assert found.pop((MAC_RELEASE, "installers")) == missing
+    assert set(found.values()) == {RELEASE_FROM_MAIN}
+
+
+def test_given_the_desktop_release_when_read_then_only_the_publishing_job_can_write():
+    release, mac, called = (jobs(read(name)) for name in (RELEASE, MAC_RELEASE, INSTALLERS))
+
+    assert mapping(value(read(INSTALLERS), "permissions", 0)) == {"contents": "read"}
+    assert value(called["build"], "permissions", 4) is None
+    assert _permissions(mac["look"]) == {"actions": "read", "contents": "read"}
+    for job in (release["installers"], mac["installers"], called["publish"]):
+        assert _permissions(job) == {"actions": "read", "contents": "write"}
+    for job in [*mac.values(), *called.values()]:
+        for checkout in _checkouts(job):
+            assert value(checkout, "persist-credentials", 10) == "false"
+        for action in re.findall(r"uses: ([^.\s]\S*)", job):
+            assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", action), action
+        for step in steps(job):
+            assert "${{" not in (value(step, "run", 8) or "")
+
+
+def test_given_the_mac_release_when_read_then_it_comes_by_itself_and_holds_up_no_other_release():
+    mac = read(MAC_RELEASE)
+
+    # GitHub matches the name: line of the workflow it waits for.
+    waits = mapping(value(value(mac, "on", 0), "workflow_run", 0))
+    assert waits == {"workflows": f"[{value(read(RELEASE), 'name', 0)}]", "types": "[completed]"}
+    assert triggers(mac) == {"workflow_run", "schedule", "workflow_dispatch"}
+    # A queue for a Mac is in a group of its own; publishing is in one for both, never cancelled.
+    groups = [
+        mapping(value(read(RELEASE), "concurrency", 0)),
+        mapping(value(mac, "concurrency", 0)),
+        mapping(value(jobs(read(INSTALLERS))["publish"], "concurrency", 4)),
+    ]
+    assert len({group["group"] for group in groups}) == 3
+    assert all("${{" not in group["group"] for group in groups)
+    assert {group["cancel-in-progress"] for group in groups} == {"false"}
 
 
 DEV_TO_MAIN = "dev-to-main.yml"
@@ -982,7 +1033,7 @@ ORG_JSON_ENV = {
     "name,before,after,condition,command",
     [
         (
-            RELEASE,
+            INSTALLERS,
             "Icons and build stamp",
             "Check the sign-in of the team library project",
             None,
@@ -1013,44 +1064,7 @@ def test_given_a_desktop_build_when_read_then_the_team_library_project_comes_onl
     assert value(step, "working-directory", 8) == "web"
     assert mapping(value(step, "env", 8)) == ORG_JSON_ENV
     assert value(step, "if", 8) == condition
-    assert read(name).count("THREATLINT_SUPABASE_PUBLISHABLE_KEY") == 1
-
-
-def _release_check(tmp_path, present, empty=()):
-    downloads = tmp_path / "downloads" / "desktop-installers-fixture"
-    downloads.mkdir(parents=True)
-    for name in present:
-        (downloads / name).write_bytes(b"" if name in empty else b"synthetic installer")
-    step = step_named(read(RELEASE), "publish", "Check the files the site")
-    env = shell_env(tmp_path, SHA="b" * 40)
-    return run_shell(value(step, "run", 8), tmp_path, env)
-
-
-@POSIX_SHELL
-@pytest.mark.parametrize("missing", REQUIRED_INSTALLERS)
-def test_given_one_installer_missing_when_the_release_is_checked_then_nothing_is_published(
-    tmp_path, missing
-):
-    present = [name for name in REQUIRED_INSTALLERS if name != missing]
-
-    result = _release_check(tmp_path, present)
-
-    assert result.returncode == 1
-    expected = f"::error::{missing} was not built; not publishing a partial release"
-    assert expected in result.stdout
-    assert not (tmp_path / "dist" / "SHA256SUMS.txt").exists()
-    assert not (tmp_path / "dist" / "desktop-latest.json").exists()
-
-
-@POSIX_SHELL
-def test_given_an_empty_installer_when_the_release_is_checked_then_it_counts_as_missing(tmp_path):
-    empty = "Threatlint-linux-arm64.deb"
-
-    result = _release_check(tmp_path, REQUIRED_INSTALLERS, empty=(empty,))
-
-    assert result.returncode == 1
-    assert f"::error::{empty} was not built" in result.stdout
-    assert not (tmp_path / "dist" / "desktop-latest.json").exists()
+    assert read(name).count("secrets.THREATLINT_SUPABASE_PUBLISHABLE_KEY") == 1
 
 
 # Every call is logged, and the names on the release are noted after each change. As the real gh does,
@@ -1062,6 +1076,10 @@ cd_release() { cd "$FAKE_RELEASE" || exit 1; }
 snapshot() { printf '%s\n' "$(ls "$FAKE_RELEASE" | tr '\n' ' ')" >> "$FAKE_SNAPSHOTS"; }
 case "$*" in
   "release view desktop-latest --repo fixture/repo") exit "$FAKE_VIEW_STATUS" ;;
+  "api repos/fixture/repo/releases/tags/desktop-latest")
+    [ "$FAKE_VIEW_STATUS" = 0 ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    cat "$FAKE_RELEASE_JSON" ;;
+  "api -H Accept: application/octet-stream "*) cat "$FAKE_MANIFEST" ;;
   *"--json assets"*apiUrl*) cd_release; for name in *; do echo "$name $(cat "$name")"; done ;;
   *"--json assets"*) cd_release; ls ;;
   "release upload "*)
@@ -1084,37 +1102,95 @@ exit $status
 """
 
 
-def _publish(tmp_path, release_exists=True):
+MAC_FILES = [name for name in REQUIRED_INSTALLERS if name.startswith("Threatlint-mac-")]
+FIRST_FILES = [name for name in REQUIRED_INSTALLERS if name not in MAC_FILES]
+RELEASE_META = ["SHA256SUMS.txt", "desktop-latest.json"]
+NEEDS_NODE = pytest.mark.skipif(
+    os.name == "nt" or not BASH or not shutil.which("node"),
+    reason="Runs real workflow shell and its Node script, as the Linux runners have them",
+)
+
+
+def _publish(tmp_path, built, listed=REQUIRED_INSTALLERS, release_exists=True):
+    """Runs the publish job's own steps over a release whose manifest lists the files in listed."""
+    follows = built == MAC_FILES
     dist = tmp_path / "dist"
     dist.mkdir()
-    for name in [*REQUIRED_INSTALLERS, "SHA256SUMS.txt", "desktop-latest.json"]:
+    for name in built:
         (dist / name).write_text("synthetic\n", encoding="utf-8")
     # The release is a folder with one file per asset, which holds the asset's API address.
     release = tmp_path / "release"
     release.mkdir()
-    for name in [*REQUIRED_INSTALLERS, "desktop-latest.json", "Threatlint-old.zip"]:
+    live = [*REQUIRED_INSTALLERS, *RELEASE_META, "Threatlint-old.zip"]
+    for name in live:
         (release / name).write_text(f"api/old-{name}\n", encoding="utf-8")
-    fakes = fake_bin(tmp_path, "gh", FAKE_RELEASE_GH)
-    step = step_named(read(RELEASE), "publish", "Publish desktop-latest")
+    entry = {"sha256": "d" * 64, "size": 9}
+    assets = [
+        {"name": name, "url": f"api/old-{name}", "size": 9, "digest": "sha256:" + "d" * 64}
+        for name in live
+    ]
+    (tmp_path / "release.json").write_text(json.dumps({"assets": assets}), encoding="utf-8")
+    commit, earlier = "c" * 40, "a" * 40
+    first = commit if follows else earlier
+    manifest = {
+        "commit": first,
+        "builtFrom": {
+            "mac": first if set(MAC_FILES) <= set(listed) else earlier,
+            "windows": first,
+            "linux": first,
+        },
+        "files": dict.fromkeys(listed, entry),
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     env = shell_env(
         tmp_path,
-        fakes,
+        fake_bin(tmp_path, "gh", FAKE_RELEASE_GH),
         FAKE_GH_LOG=(tmp_path / "gh.log").as_posix(),
+        FAKE_MANIFEST=(tmp_path / "manifest.json").as_posix(),
         FAKE_RELEASE=release.as_posix(),
+        FAKE_RELEASE_JSON=(tmp_path / "release.json").as_posix(),
         FAKE_SNAPSHOTS=(tmp_path / "snapshots.log").as_posix(),
         FAKE_VIEW_STATUS="0" if release_exists else "1",
         GH_TOKEN="synthetic-token",
+        GITHUB_OUTPUT=(tmp_path / "output").as_posix(),
+        GITHUB_REPOSITORY="fixture/repo",
         REPO="fixture/repo",
-        SHA="c" * 40,
+        COMMIT=commit,
+        SYSTEMS='["macos-latest"]' if follows else '["windows-latest", "ubuntu-latest"]',
+        FOLLOWS="true" if follows else "false",
     )
+    describe = step_named(read(INSTALLERS), "publish", "Check the files the site")
+    script = value(describe, "run", 8).replace(".github", (ROOT / ".github").as_posix())
+    result = run_shell(script, tmp_path, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    outputs = dict(
+        line.split("=", 1)
+        for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines()
+    )
+    assert outputs["publish"] == "true"
+    step = step_named(read(INSTALLERS), "publish", "Publish desktop-latest")
+    assert value(step, "if", 8) == "steps.describe.outputs.publish == 'true'"
+    assert mapping(value(step, "env", 8))["REPLACES"] == "${{ steps.describe.outputs.replaces }}"
+    env["REPLACES"] = outputs["replaces"]
     result = run_shell(value(step, "run", 8), tmp_path, env)
     assert result.returncode == 0, result.stderr
     return (tmp_path / "gh.log").read_text(encoding="utf-8").splitlines()
 
 
-@POSIX_SHELL
-def test_given_an_existing_release_when_published_then_a_live_manifest_never_lacks_a_file(tmp_path):
-    calls = _publish(tmp_path)
+@NEEDS_NODE
+@pytest.mark.parametrize(
+    "built,listed",
+    [
+        (FIRST_FILES, REQUIRED_INSTALLERS),
+        (MAC_FILES, FIRST_FILES),
+        (MAC_FILES, REQUIRED_INSTALLERS),
+    ],
+    ids=["first", "mac-follows", "mac-run-started-again"],
+)
+def test_given_an_existing_release_when_published_then_a_live_manifest_never_lacks_a_file(
+    tmp_path, built, listed
+):
+    calls = _publish(tmp_path, built, listed)
 
     snapshots = [
         set(line.split())
@@ -1122,30 +1198,38 @@ def test_given_an_existing_release_when_published_then_a_live_manifest_never_lac
     ]
     # An app that reads the manifest downloads a file it names; each one must be there.
     live = [names for names in snapshots if "desktop-latest.json" in names]
-    assert live and all(names >= set(REQUIRED_INSTALLERS) for names in live)
+    assert live and all(names >= set(listed) for names in live)
+    # Files that it does not list yet take it away from the others only while it is replaced itself.
+    assert set(built) & set(listed) or len(snapshots) - len(live) == 1
     # The download links of the site miss at most the one file that is being renamed.
     assert all(len(set(REQUIRED_INSTALLERS) - names) <= 1 for names in snapshots)
     # Everything is uploaded before the first live file goes.
     changes = [index for index, call in enumerate(calls) if call.startswith("api -X DELETE")]
     uploads = [index for index, call in enumerate(calls) if call.startswith("release upload")]
     assert max(uploads) < min(changes)
+    # The files of the other platforms stay, and one that no platform produces any more goes.
     release = (tmp_path / "release").iterdir()
     published = {path.name: path.read_text(encoding="utf-8") for path in release}
+    new = [*built, *RELEASE_META]
     assert published == {
-        name: f"api/new-next-{name}\n"
-        for name in [*REQUIRED_INSTALLERS, "SHA256SUMS.txt", "desktop-latest.json"]
+        name: f"api/new-next-{name}\n" if name in new else f"api/old-{name}\n"
+        for name in [*REQUIRED_INSTALLERS, *RELEASE_META]
     }
+    manifest = json.loads((tmp_path / "dist" / "desktop-latest.json").read_text(encoding="utf-8"))
+    assert set(manifest["files"]) == set(
+        FIRST_FILES if built == FIRST_FILES else REQUIRED_INSTALLERS
+    )
 
 
-@POSIX_SHELL
+@NEEDS_NODE
 def test_given_no_release_when_published_then_one_create_call_carries_every_file(tmp_path):
-    calls = _publish(tmp_path, release_exists=False)
+    calls = _publish(tmp_path, FIRST_FILES, release_exists=False)
 
     creates = [call for call in calls if call.startswith("release create")]
     assert len(creates) == 1
     assert creates[0].startswith("release create desktop-latest dist/")
     assert f"--repo fixture/repo --target {'c' * 40}" in creates[0]
-    for name in [*REQUIRED_INSTALLERS, "SHA256SUMS.txt", "desktop-latest.json"]:
+    for name in [*FIRST_FILES, *RELEASE_META]:
         assert f" dist/{name} " in creates[0]
     assert not [call for call in calls if call.startswith("release upload")]
 
@@ -1365,7 +1449,7 @@ def _code(text):
 
 @pytest.mark.parametrize(
     "name,job_name",
-    [("tests.yml", "test"), ("desktop-build.yml", "build"), (RELEASE, "build")],
+    [("tests.yml", "test"), ("desktop-build.yml", "build"), (INSTALLERS, "build")],
 )
 def test_given_a_cross_platform_job_when_read_then_its_systems_run_without_fail_fast(
     name, job_name
@@ -1374,8 +1458,6 @@ def test_given_a_cross_platform_job_when_read_then_its_systems_run_without_fail_
     strategy = value(job, "strategy", 4)
 
     assert mapping(strategy)["fail-fast"] == "false"
-    systems = re.findall(r"(ubuntu|macos|windows)-latest", strategy)
-    # Only a Mac builds the Mac app. The suites on macOS are optional: see tests-macos.yml.
     if name == "desktop-build.yml":
         # A pull request builds the Mac app in a run of its own: see desktop-build-macos.yml.
         assert flat(value(value(strategy, "matrix", 0), "os", 0)) == (
@@ -1383,9 +1465,14 @@ def test_given_a_cross_platform_job_when_read_then_its_systems_run_without_fail_
             '&& \'["windows-latest", "ubuntu-latest"]\' '
             '|| \'["macos-latest", "windows-latest", "ubuntu-latest"]\') }}'
         )
+    elif name == INSTALLERS:
+        assert value(value(strategy, "matrix", 0), "os", 0) == "${{ fromJSON(inputs.systems) }}"
     else:
-        builds_the_app = [] if name == "tests.yml" else ["macos"]
-        assert sorted(systems) == [*builds_the_app, "ubuntu", "windows"]
+        # The suites on macOS are optional: see tests-macos.yml.
+        assert sorted(re.findall(r"(ubuntu|macos|windows)-latest", strategy)) == [
+            "ubuntu",
+            "windows",
+        ]
     if name == "tests.yml":
         assert value(job, "uses", 4) == SUITE
         assert value(jobs(read("test-suite.yml"))["suite"], "runs-on", 4) == "${{ inputs.os }}"

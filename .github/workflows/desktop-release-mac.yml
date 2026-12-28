@@ -1,0 +1,64 @@
+name: Desktop release for macOS
+
+# Adds the macOS files to the desktop release that desktop-release.yml published without them, as soon
+# as GitHub has a free Mac. GitHub ends a job for which it finds no machine after about 15 minutes, so
+# the first job looks again twice an hour. It asks for no Mac when nothing is missing.
+#
+# Only the commit that desktop-latest names is built, and only when a Desktop release run of main,
+# with its security gate, has succeeded for it. When a newer release comes meanwhile, the files are
+# dropped and the next run builds those of the newer one.
+#
+# After three builds of a release that failed on a Mac it stops: start this workflow by hand to try again.
+on:
+  workflow_run:
+    workflows: [Desktop release]
+    types: [completed]
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Not the group of desktop-release.yml: a newer release must not wait for a Mac.
+concurrency:
+  group: desktop-release-mac
+  cancel-in-progress: false
+
+jobs:
+  look:
+    if: github.repository_id == '1437248528' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      # Empty when there is nothing to build.
+      commit: ${{ steps.look.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Look whether the release lacks its macOS files
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/desktop-release.cjs look
+
+  installers:
+    needs: look
+    if: github.repository_id == '1437248528' && github.ref == 'refs/heads/main' && needs.look.outputs.commit != ''
+    permissions:
+      actions: read
+      contents: write
+    uses: ./.github/workflows/desktop-installers.yml
+    with:
+      systems: '["macos-latest"]'
+      commit: ${{ needs.look.outputs.commit }}
+      follows: true
+    secrets:
+      THREATLINT_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.THREATLINT_SUPABASE_PUBLISHABLE_KEY }}

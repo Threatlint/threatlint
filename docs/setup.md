@@ -48,7 +48,7 @@ The desktop app is an [Electron](https://www.electronjs.org/) app, so it runs on
 | Ubuntu or Debian (x64) | [Threatlint-linux-x64.deb](https://github.com/Threatlint/threatlint/releases/download/desktop-latest/Threatlint-linux-x64.deb) |
 | Linux on Arm (arm64) | [AppImage](https://github.com/Threatlint/threatlint/releases/download/desktop-latest/Threatlint-linux-arm64.AppImage) or [.deb](https://github.com/Threatlint/threatlint/releases/download/desktop-latest/Threatlint-linux-arm64.deb) |
 
-All files, plus `SHA256SUMS.txt` for checking a download, are on the [latest desktop release](https://github.com/Threatlint/threatlint/releases/tag/desktop-latest). A new build is published automatically whenever the app changes.
+All files, plus `SHA256SUMS.txt` for checking a download, are on the [latest desktop release](https://github.com/Threatlint/threatlint/releases/tag/desktop-latest). A new build is published automatically whenever the app changes. The macOS files can follow later than the others; until then the release has the previous ones, and its notes say which build each platform has.
 
 **Not sure which one you need?**
 - **Mac:** Apple menu → **About This Mac**. "Chip: Apple M…" means Apple Silicon; "Processor: Intel" means Intel.
@@ -95,6 +95,7 @@ Then open **Threatlint** from your applications menu.
 
 Threatlint checks the [latest desktop release](https://github.com/Threatlint/threatlint/releases/tag/desktop-latest) each time it starts. When a newer build is published, it downloads the file for your computer, checks it against the release's SHA-256 checksums, installs it beside the current copy and restarts. Nothing else is needed: no Git, Node.js or npm.
 
+- **"A new version is out. The one for this computer follows."** The new build is published for other computers and not yet for yours, most often on a Mac. The installed version starts, and a later start installs the new one.
 - **AppImage** replaces itself the same way.
 - **Ubuntu or Debian (.deb):** update through the package manager. Download the new `.deb` and run `sudo apt install ./Threatlint-linux-x64.deb`.
 - **Offline, or behind a proxy that blocks GitHub:** the installed version starts and the check runs again next time. To use an internal mirror of the release files, set `THREATLINT_UPDATE_URL` to its `https://` address.
