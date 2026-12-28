@@ -1,11 +1,11 @@
 'use strict';
 
 /**
- * The contract of 0004 to 0012 as the desktop's clients meet it over HTTP, as one list of cases that
+ * The contract of 0004 to 0013 as the desktop's clients meet it over HTTP, as one list of cases that
  * runs against two projects: the one in memory (helpers/supabase-orgs-fake.cjs with
  * helpers/supabase-orgs-data-fake.cjs, helpers/supabase-orgs-decisions-fake.cjs,
- * helpers/supabase-orgs-github-fake.cjs, helpers/supabase-orgs-web-model-fake.cjs and
- * helpers/supabase-orgs-library-fake.cjs), always, and PostgreSQL with the real migrations behind
+ * helpers/supabase-orgs-github-fake.cjs, helpers/supabase-orgs-web-model-fake.cjs,
+ * helpers/supabase-orgs-confirmations-fake.cjs and helpers/supabase-orgs-library-fake.cjs), always, and PostgreSQL with the real migrations behind
  * helpers/supabase-pg.cjs, when there is a database. The fakes are what the other organization tests
  * trust; this list keeps them honest.
  *
@@ -30,7 +30,8 @@
  *                             secret key: { status, body }, noted unless told otherwise
  *   linkOf(org)               the id of its live link to a GitHub organization
  *   time(ago), later(ms)      now, or ago ms before it, as the project writes it; what is known of
- *                             GitHub becomes ms older, as if that time had passed
+ *                             GitHub, and every request for a confirmation, becomes ms older, as if
+ *                             that time had passed
  *   snapshot()                { <table>: '<rows> <digest>' } of every table there is, files included
  *   events()                  the audit trail, oldest first
  *   settings(changes), suspend(org, on), quotas(org, { reports, bytes }), age(ms, name)
@@ -56,6 +57,7 @@ const {
   createOrganizationRepository,
 } = require('../../lib/shared-library/organization-repository.cjs');
 const { reportArgument, UPLOAD_TYPES } = require('../../lib/shared-library/repository-rows.cjs');
+const { ORGANIZATION_PROVIDERS } = require('../../lib/organization-data/integration-providers.cjs');
 const {
   OCTOCAT,
   ALICE_GITHUB,
@@ -68,6 +70,7 @@ const { startOrganizationsLibrary } = require('./supabase-orgs-library-fake.cjs'
 const {
   supabaseProject,
   addIdentity,
+  ageConfirmations,
   asGateway,
   postgrestStatus,
   SKIP,
@@ -322,7 +325,10 @@ async function memorySide(t) {
     linkOf: async org =>
       rowsOf(project.github.links).find(row => row.org_id === org.id && row.ended_at === null).id,
     time: async ago => project.time(ago),
-    later: async ms => project.github.age(ms),
+    later: async ms => {
+      project.github.age(ms);
+      project.ageConfirmations(ms);
+    },
     events: async () => project.events.map(({ id: _id, at: _at, ...event }) => event),
     snapshot: async () => {
       const reports = rowsOf(project.reports);
@@ -338,6 +344,8 @@ async function memorySide(t) {
         permissions: project.webModelPermissions,
         tickets: rowsOf(project.webModelTickets),
         confirmed: project.confirmedRoles.map(({ grant, ...row }) => [grant.id, row]),
+        requests: rowsOf(project.confirmationRequests),
+        answers: [...project.confirmationAnswers],
         decisions: project.decisions,
         links: rowsOf(project.github.links),
         checks: rowsOf(project.github.checks),
@@ -369,6 +377,8 @@ async function memorySide(t) {
       permissions: project.webModelPermissions.length,
       tickets: project.webModelTickets.size,
       confirmed: project.confirmedRoles.length,
+      requests: project.confirmationRequests.size,
+      answers: project.confirmationAnswers.size,
       decisions: project.decisions.length,
       links: project.github.links.size,
       checks: project.github.checks.size,
@@ -497,6 +507,7 @@ async function postgresSide(t) {
             .join(', ')}`,
           [ms],
         );
+      await ageConfirmations(db, ms);
     },
     events: async () =>
       (
@@ -531,6 +542,8 @@ async function postgresSide(t) {
           (SELECT count(*) FROM threatlint_private.web_model_permissions) AS permissions,
           (SELECT count(*) FROM threatlint_private.web_model_tickets) AS tickets,
           (SELECT count(*) FROM threatlint_private.confirmed_roles) AS confirmed,
+          (SELECT count(*) FROM threatlint_private.confirmation_requests) AS requests,
+          (SELECT count(*) FROM threatlint_private.confirmation_answers) AS answers,
           (SELECT count(*) FROM threatlint_private.finding_decisions) AS decisions,
           (SELECT count(*) FROM threatlint_private.github_links) AS links,
           (SELECT count(*) FROM threatlint_private.github_checks) AS checks,
@@ -693,6 +706,12 @@ const WEB_MODEL_CALLS = Object.freeze({
   unconfirmed_members: {},
   confirm_member: { p_github_id: 583231 },
 });
+/** The functions of 0013 that the web gateway has too. The page's three take no organization. */
+const CONFIRMATION_CALLS = Object.freeze({
+  request_confirmation: { p_kind: 'allow_web_model', p_values: {} },
+  confirmation_state: { p_request: 'bbbbbbbb-0000-4000-8000-00000000000b' },
+  decline_confirmation: { p_request: 'bbbbbbbb-0000-4000-8000-00000000000b' },
+});
 /** Evidence as threatlint_record_decision takes it: verified, unless a case says otherwise. */
 const evidence = (more = {}) => ({
   ...{ path: 'src/pay.js', line: 12, reference: '', quote: 'authorize(user)', kind: 'code' },
@@ -729,6 +748,7 @@ const EVERY_CALL = Object.freeze({
   ...DATA_CALLS,
   ...MODEL_CALLS,
   ...WEB_MODEL_CALLS,
+  ...CONFIRMATION_CALLS,
   ...DECISION_CALLS,
   ...GITHUB_CALLS,
 });
@@ -736,7 +756,7 @@ const ADMINISTRATORS_ONLY = [
   ...['delete_organization', 'add_member', 'invite', 'revoke_invitation', 'set_role'],
   ...['remove_member', 'save_integration', 'remove_integration', 'set_default_integration'],
   ...['set_setting', 'received_secrets', 'set_github_role', 'unlink_github', 'github_caller'],
-  ...['set_organization_model', 'set_web_model', 'confirm_member'],
+  ...['set_organization_model', 'set_web_model', 'confirm_member', 'request_confirmation'],
 ];
 // ── The cases: people, organizations, members and invitations ────────────────
 
@@ -2428,6 +2448,7 @@ const ANTHROPIC = Object.freeze({
   fields: { model: 'claude-model', effort: 'high' },
 });
 const OTHER = 'dddddddd-0000-4000-8000-00000000000d';
+const NEW = 'eeeeeeee-0000-4000-8000-00000000000e';
 
 given(
   'connections to model services, when an administrator chooses one, another and none, then every member reads the same choice, each change is one event, and a choice from an older one is refused with who changed it',
@@ -2606,7 +2627,7 @@ given(
 
 /** threatlint_gw_<name> with the web gateway's login, for the person: { status, body }. */
 async function throughGateway(side, person, name, args) {
-  const types = { p_github_id: 'bigint' };
+  const types = { p_github_id: 'bigint', p_values: 'jsonb', p_fresh_at: 'timestamptz' };
   const listed = Object.keys(args).map((key, n) => `${key} => $${n + 2}::${types[key] ?? 'text'}`);
   const text = `SELECT public.threatlint_gw_${name}(${['p_actor => $1::bigint', ...listed].join(', ')}) AS result`;
   try {
@@ -2816,6 +2837,644 @@ given(
     await answered(BOB_GITHUB, false);
     await answered(BOB_GITHUB, true);
     assert.deepEqual(await waiting(), [octocat]);
+  },
+);
+
+// ── The cases: requests for a confirmation ───────────────────────────────────
+
+const ASKS = Object.freeze({
+  ...{ typed: [], required: [], offered: [], needsSecret: false, choosesModel: false },
+});
+/** What an app sends for a connection that is to be saved. */
+const savingOf = (integration, revision, { provider, name, enabled, isDefault, fields }) => ({
+  ...{ integration, revision: String(revision), provider, name },
+  ...{ enabled: String(enabled), isDefault: String(isDefault) },
+  ...Object.fromEntries(Object.entries(fields).map(([field, value]) => [`field.${field}`, value])),
+});
+const GHE = Object.freeze({
+  ...{ provider: 'github-enterprise-cloud', enabled: true, isDefault: false },
+  fields: { baseUrl: 'https://api.acme.ghe.com' },
+});
+const removing = p_integration => ({
+  ...{ p_kind: 'remove_connection', p_values: { integration: p_integration } },
+});
+
+/** Acme with two model services and Jira, the first of them its model; asking and answering there. */
+async function configuredWith(side) {
+  const { alice, acme, octocat } = await acmeWith(side);
+  const place = { p_org: acme.id };
+  const save = (p_integration, connection, p_revision = 0, p_secrets = { apiKey: SEALED }) =>
+    alice.ask('save_integration', {
+      ...{ ...place, p_integration, p_revision, p_secrets },
+      p_connection: connection,
+    });
+  await save(CONNECTION, ANTHROPIC);
+  await save(OTHER, { ...ANTHROPIC, name: 'Other' });
+  const { model } = await alice.ask('set_organization_model', {
+    ...{ ...place, p_integration: CONNECTION, p_from: null },
+  });
+  const request = (p_kind, p_values) =>
+    alice.rpc('request_confirmation', { ...place, p_kind, p_values });
+  return {
+    ...{ alice, acme, octocat, place, save, choice: model.id, request },
+    async ask(kind, values) {
+      const answer = await request(kind, values);
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      return answer.body.id;
+    },
+    read: p_request => alice.ask('confirmation', { p_request }),
+    confirm: (p_request, p_choices = {}, p_secrets = {}) =>
+      alice.rpc('confirm', { p_request, p_choices, p_secrets }),
+    connection: async id =>
+      (await alice.ask('integrations', place)).integrations.find(row => row.id === id),
+    chosen: async () => (await alice.ask('organization_model', place)).model?.integration ?? null,
+    isOnWeb: async () => (await alice.ask('web_model', place)).allowed,
+  };
+}
+
+given(
+  'requests of every form, when an administrator asks, looks and takes one back, then only what fits its kind is kept, for whoever asked, 15 minutes long and 20 at a time',
+  async side => {
+    const { alice, acme, octocat } = await acmeWith(side);
+    const place = { p_org: acme.id };
+    const kind = 'allow_web_model';
+    const ask = (p_kind, p_values = {}, actor = alice) =>
+      actor.rpc('request_confirmation', { ...place, p_kind, p_values });
+    const fresh = savingOf(CONNECTION, 0, ANTHROPIC);
+    const { name: _name, ...nameless } = fresh;
+    const member = { member: OCTOCAT.githubId, role: 'analyst' };
+    for (const [asked, values] of [
+      ['nothing', {}],
+      [null, {}],
+      [kind, null],
+      [kind, 7],
+      [kind, { more: 'x' }],
+      ['save_connection', { ...fresh, provider: 'nobody' }],
+      ['save_connection', { ...fresh, 'field.apiKey': 'typed' }],
+      ['save_connection', { ...fresh, apiKey: 'typed' }],
+      ['save_connection', { ...fresh, choice: '1' }],
+      ['save_connection', { ...fresh, enabled: true }],
+      ['save_connection', { ...fresh, enabled: 'yes' }],
+      ['save_connection', { ...fresh, revision: '-1' }],
+      ['save_connection', { ...fresh, integration: 'x' }],
+      ['save_connection', nameless],
+      ...['', ' x', 'x'.repeat(201), 'two\nlines', 'two\u2028lines', 'a\u202eb'].map(name => [
+        ...['save_connection', { ...fresh, name }],
+      ]),
+      ...['', 'High', 'max!', 'high. Enter it below'].map(effort => [
+        ...['save_connection', { ...fresh, 'field.effort': effort }],
+      ]),
+      ...['', 'model a', '-a', 'x'.repeat(201), 'a\n'].map(model => [
+        ...['save_connection', { ...fresh, 'field.model': model }],
+      ]),
+      // A longer text than the service needs.
+      ['save_connection', { ...savingOf(CONNECTION, 0, JIRA), 'field.username': 'x'.repeat(301) }],
+      [
+        'save_connection',
+        { ...savingOf(CONNECTION, 0, JIRA), 'field.triageQuery': 'x'.repeat(1001) },
+      ],
+      // The page asks for the address, so nothing on it may say where that is.
+      ...[
+        ['https://gate.example/acme', { name: 'The address is HTTPS://gate.example/acme' }],
+        ['https://gate.example/acme', { name: 'Gate.Example' }],
+        ['https://gate.example:8443', { 'field.model': 'gate.example/x' }],
+        ['HTTPS://[2001:db8::1]/acme', { name: 'At [2001:db8::1]' }],
+        ...[
+          'gate\u3002example',
+          'gate\u034f.example',
+          '\uff47ate.example',
+          'gate.ex\u3164ample',
+        ].map(name => ['https://gate.example', { name }]),
+        // Only as a browser writes it, so that its host has one spelling.
+        ...['https://g%61te.example', 'https://g\u00e4te.example', 'gate.example'].map(url => [
+          url,
+          {},
+        ]),
+        // Its host is one word, so that the page finds it in a text.
+        ...['https://a!b.example', 'https://a@gate.example', 'https://gate.example\\x'].map(url => [
+          url,
+          {},
+        ]),
+      ].map(([baseUrl, more]) => [
+        ...['save_connection', { ...fresh, 'field.baseUrl': baseUrl, ...more }],
+      ]),
+      // It takes the web address of a GHE.com for its API too.
+      ...['https://acme.ghe.com', 'Acme.GHE.com', 'https://api.acme.ghe.com'].map(name => [
+        ...['save_connection', savingOf(CONNECTION, 0, { ...GHE, name })],
+      ]),
+      ['remove_connection', {}],
+      ['remove_connection', { integration: `${CONNECTION}\n` }],
+      ['confirm_member', { ...member, member: '0' }],
+      ['confirm_member', { member: member.member }],
+    ])
+      refused(await ask(asked, values), 'invalid');
+    for (const each of ['remove_connection', 'default_connection', 'choose_model'])
+      refused(await ask(each, { integration: CONNECTION }), 'not_found');
+    refused(await ask('save_connection', { ...fresh, revision: '1' }), 'conflict');
+    for (const right of [
+      { ...fresh, 'field.baseUrl': 'HTTPS://[2001:db8::1]/acme' },
+      { ...fresh, 'field.baseUrl': 'https://gate_way.example:8443?x=1' },
+      savingOf(CONNECTION, 0, { ...GHE, name: 'Acme on GHE.com' }),
+    ]) {
+      const { status, body } = await ask('save_connection', right);
+      assert.equal(status, 200, `${right['field.baseUrl']}: ${body.message}`);
+      await alice.ask('decline_confirmation', { ...place, p_request: body.id });
+    }
+
+    const { until, ...entry } = (await ask('save_connection', fresh)).body;
+    assert.match(until, TIME);
+    assert.deepEqual(entry, { id: entry.id, kind: 'save_connection', state: 'waiting' });
+    const about = (name, p_request, actor = alice) => actor.rpc(name, { ...place, p_request });
+    const stateOf = async id => (await about('confirmation_state', id)).body;
+    assert.deepEqual(await stateOf(entry.id), { ...entry, until });
+    const { onWeb, state } = await alice.ask('confirmation', { p_request: entry.id });
+    assert.deepEqual([onWeb, state], [Boolean(side.web), 'waiting']);
+    // Nobody else's, and of no other organization.
+    for (const name of ['confirmation_state', 'decline_confirmation']) {
+      refused(await about(name, entry.id, octocat), 'not_found');
+      refused(await about(name, HERE), 'not_found');
+    }
+    refused(await octocat.rpc('confirmation', { p_request: entry.id }), 'not_found');
+    const beta = await create(alice, 'Beta');
+    refused(
+      await alice.rpc('confirmation_state', { p_org: beta.id, p_request: entry.id }),
+      'not_found',
+    );
+
+    for (let n = 0; n < 2; n++)
+      assert.equal((await about('decline_confirmation', entry.id)).body.state, 'declined');
+    const asked = [];
+    for (let n = 0; n < 20; n++) asked.push((await ask(kind)).body.id);
+    refused(await ask(kind), 'limit');
+    await about('decline_confirmation', asked[0]);
+    asked.push((await ask(kind)).body.id);
+    refused(await ask(kind), 'limit');
+    await side.later(15 * MINUTE);
+    assert.equal((await ask('choose_model')).status, 200);
+    assert.equal((await stateOf(asked[1])).state, 'expired');
+    assert.equal((await about('decline_confirmation', asked[1])).body.state, 'expired');
+    refused(await alice.rpc('confirm', { p_request: asked[1] }), 'conflict');
+    await side.suspend(acme);
+    assert.equal((await ask(kind)).status, 200);
+  },
+  { web: true },
+);
+
+given(
+  'a gateway that has asked as often as it may in a day, when people who are signed in ask, then they have a share of their own, and a removal is never refused for the day',
+  async side => {
+    const { alice, acme } = await acmeWith(side);
+    const place = { p_org: acme.id };
+    await alice.ask('save_integration', {
+      ...{ ...place, p_integration: CONNECTION, p_revision: 0, p_connection: ANTHROPIC },
+      p_secrets: { apiKey: SEALED },
+    });
+    await alice.ask('set_organization_model', {
+      ...{ ...place, p_integration: CONNECTION, p_from: null },
+    });
+    await side.settings({ config_changes_per_org_per_day: 2 });
+    const forged = () =>
+      throughGateway(side, ALICE_GITHUB, 'request_confirmation', {
+        ...{ ...place, p_kind: 'allow_web_model', p_values: {} },
+      });
+    for (const status of [200, 200, 400]) assert.equal((await forged()).status, status);
+    const ask = (p_kind, p_values = {}) =>
+      alice.rpc('request_confirmation', { ...place, p_kind, p_values });
+    for (let n = 0; n < 2; n++) assert.equal((await ask('allow_web_model')).status, 200);
+    refused(await ask('allow_web_model'), 'limit');
+    refused(await ask('choose_model', { integration: CONNECTION }), 'limit');
+    // Those that were taken back count too, so that this keeps no rows without an end.
+    for (let n = 0; n < 9; n++)
+      for (const values of [{ p_kind: 'choose_model', p_values: {} }, removing(CONNECTION)]) {
+        const { status, body } = await alice.rpc('request_confirmation', { ...place, ...values });
+        assert.equal(status, 200, JSON.stringify(body));
+        await alice.ask('decline_confirmation', { ...place, p_request: body.id });
+      }
+    refused(await ask('remove_connection', { integration: CONNECTION }), 'limit');
+    await side.later(15 * MINUTE);
+    const { body } = await ask('remove_connection', { integration: CONNECTION });
+    const { state } = await alice.ask('confirm', { p_request: body.id });
+    assert.equal(state, 'confirmed');
+    // The model went with it. To choose none again withdraws nothing, and could be confirmed for ever.
+    refused(await ask('choose_model'), 'limit');
+  },
+);
+
+given(
+  'saved connections with a model ID and an address that no request may bring, when they stay as they are, then the rest can be changed, and the page may choose any model that can be read',
+  async side => {
+    const { ask, save, confirm, request, connection } = await configuredWith(side);
+    const model = 'claude opus [eu]~\u00e9';
+    const spaced = { ...ANTHROPIC, name: 'Gateway', fields: { model } };
+    await save(NEW, spaced);
+    const isOff = await ask('save_connection', savingOf(NEW, 1, { ...spaced, enabled: false }));
+    assert.equal((await confirm(isOff)).status, 200);
+    assert.deepEqual((await connection(NEW)).fields, { model });
+    const other = { ...spaced, fields: { model: `${model}x` } };
+    refused(await request('save_connection', savingOf(NEW, 2, other)), 'invalid');
+    const open = await ask('save_connection', savingOf(NEW, 2, { ...spaced, fields: {} }));
+    for (const wrong of ['', ' x', 'a\u202eb', 'two\nlines', 'x'.repeat(201)])
+      refused(await confirm(open, { model: wrong }), 'invalid');
+    assert.equal((await confirm(open, { model: other.fields.model })).status, 200);
+    assert.deepEqual((await connection(NEW)).fields, other.fields);
+
+    // SonarQube and its repositories on one host, or on one whose name is in the other's.
+    for (const [baseUrl, repositoryUrl] of [
+      ['https://build.acme.example:9000', 'https://build.acme.example/team/repo'],
+      ['https://sonar.example.com', 'https://git.sonar.example.com/team/repo'],
+    ]) {
+      const sonar = { provider: 'sonarqube', name: 'Sonar', enabled: true, isDefault: false };
+      const id = crypto.randomUUID();
+      const fields = { baseUrl, repositoryUrl };
+      await save(id, { ...sonar, fields }, 0, { token: SEALED });
+      for (const changed of [
+        { ...fields, repositoryUrl: `${repositoryUrl}-2` },
+        { ...fields, baseUrl: `${baseUrl}/sonar` },
+      ])
+        await ask('save_connection', savingOf(id, 1, { ...sonar, fields: changed }));
+      const named = { ...sonar, name: new URL(baseUrl).hostname, fields };
+      named.fields = { ...fields, baseUrl: `${baseUrl}/sonar` };
+      refused(await request('save_connection', savingOf(id, 1, named)), 'invalid');
+    }
+  },
+  { web: true },
+);
+
+given(
+  'every choice of every service, when a save with it is asked for, then the project knows it, and no choice of another service',
+  async side => {
+    const { alice, acme } = await acmeWith(side);
+    const choices = ORGANIZATION_PROVIDERS.flatMap(({ id, fields }) =>
+      fields.filter(field => field.options).map(field => ({ id, ...field })),
+    );
+    const all = new Set(choices.flatMap(({ options }) => options.map(({ value }) => value)));
+    for (const { id: provider, name, options } of choices)
+      for (const value of all) {
+        const connection = { ...ANTHROPIC, provider, fields: { [name]: value } };
+        const { status, body } = await alice.rpc('request_confirmation', {
+          ...{ p_org: acme.id, p_kind: 'save_connection' },
+          p_values: savingOf(CONNECTION, 0, connection),
+        });
+        const isChoice = value !== '' && options.some(option => option.value === value);
+        assert.equal(status, isChoice ? 200 : 400, `${provider} ${name} ${value}: ${body.message}`);
+        if (isChoice)
+          await alice.ask('decline_confirmation', { p_org: acme.id, p_request: body.id });
+      }
+  },
+);
+
+given(
+  'an administrator who asks and takes back again and again, when the organization has asked as often as it may in a day, then no more is kept for anybody until a day has passed',
+  async side => {
+    const { alice, acme, octocat } = await acmeWith(side);
+    const place = { p_org: acme.id };
+    const role = { p_github_id: Number(OCTOCAT.githubId), p_role: 'administrator' };
+    await alice.ask('set_role', { ...place, ...role });
+    await alice.ask('confirm_member', { ...place, ...role });
+    await side.settings({ config_changes_per_org_per_day: 3 });
+    const ask = actor =>
+      actor.rpc('request_confirmation', { ...place, p_kind: 'allow_web_model', p_values: {} });
+    for (const actor of [alice, octocat, alice]) {
+      const { status, body } = await ask(actor);
+      assert.equal(status, 200, JSON.stringify(body));
+      await actor.ask('decline_confirmation', { ...place, p_request: body.id });
+    }
+    for (const actor of [alice, octocat]) refused(await ask(actor), 'limit');
+    await side.later(24 * 60 * MINUTE);
+    assert.equal((await ask(octocat)).status, 200);
+  },
+);
+
+given(
+  'one request of each kind, when the page reads it, then it says who, where, what it was and will be, and what has to be typed and ticked',
+  async side => {
+    const { alice, acme, octocat, place, save, choice, ask, read, confirm } =
+      await configuredWith(side);
+    await save(HERE, JIRA, 0, { token: SEALED });
+    await alice.ask('set_web_model', { ...place, p_choice: choice });
+    // The gateway may say any username of anybody. The page names who signed in.
+    await throughGateway(side, ALICE_GITHUB, 'sync_person', {
+      ...{ p_login: 'somebody-else', p_name: 'Somebody', p_fresh_at: await side.time() },
+    });
+    const saved = {
+      ...{ provider: 'claude', name: 'Anthropic', enabled: true, isDefault: false },
+      ...{ fields: ANTHROPIC.fields, before: null, savedSecrets: ['apiKey'] },
+    };
+    const first = { ...saved, id: CONNECTION, isModel: true };
+    const other = { ...saved, id: OTHER, name: 'Other', isModel: false };
+    const moved = { ...ANTHROPIC, fields: { baseUrl: 'https://models.example.com/v1' } };
+    const before = { name: 'Anthropic', enabled: true, isDefault: false, fields: saved.fields };
+    const webOnly = { offered: ['allowWeb'] };
+    const table = [
+      ['remove_connection', { integration: OTHER }, other, {}],
+      ['default_connection', { integration: OTHER }, other, { required: ['makeDefault'] }],
+      [
+        ...['choose_model', { integration: OTHER }, other],
+        { required: ['useForOrganization'], ...webOnly },
+      ],
+      ['choose_model', { integration: CONNECTION }, first, { required: ['useForOrganization'] }],
+      ['choose_model', {}, null, {}],
+      ['allow_web_model', {}, first, { required: ['allowWeb'] }],
+      [
+        'confirm_member',
+        { member: OCTOCAT.githubId, role: 'analyst' },
+        null,
+        { typed: ['member'] },
+      ],
+      [
+        ...['save_connection', savingOf(CONNECTION, 1, { ...ANTHROPIC, name: 'Renamed' })],
+        { ...first, name: 'Renamed', before },
+        {},
+        { required: ['replaceSecret', 'useForOrganization'], ...webOnly },
+      ],
+      [
+        ...['save_connection', savingOf(CONNECTION, 1, moved)],
+        { ...first, ...moved, before },
+        {
+          ...{ typed: ['baseUrl'], required: ['useForOrganization'], ...webOnly },
+          ...{ needsSecret: true, choosesModel: true },
+        },
+        {
+          ...{ typed: ['baseUrl'], required: ['useForOrganization'], ...webOnly },
+          choosesModel: true,
+        },
+      ],
+      [
+        ...['save_connection', savingOf(NEW, 0, { ...moved, isDefault: true })],
+        { ...saved, ...moved, id: NEW, isDefault: true, savedSecrets: [], isModel: false },
+        {
+          ...{ typed: ['baseUrl'], choosesModel: true },
+          offered: ['makeDefault', 'useForOrganization', 'allowWeb'],
+        },
+      ],
+      [
+        ...['save_connection', savingOf(OTHER, 1, { ...ANTHROPIC, enabled: false })],
+        { ...other, name: 'Anthropic', enabled: false, before: { ...before, name: 'Other' } },
+        {},
+        { required: ['replaceSecret'] },
+      ],
+      [
+        'save_connection',
+        savingOf(HERE, 1, { ...JIRA, fields: { ...JIRA.fields, project: 'OPS' } }),
+        {
+          ...{ id: HERE, ...JIRA, fields: { ...JIRA.fields, project: 'OPS' } },
+          before: { name: 'Jira', enabled: true, isDefault: false, fields: JIRA.fields },
+          ...{ savedSecrets: ['token'], isModel: false },
+        },
+        null,
+      ],
+    ];
+    const alicesRef = { githubId: 1000001, login: 'alice-acme' };
+    for (const [kind, values, connection, savedSecret, newSecret = savedSecret] of table) {
+      const said = await read(await ask(kind, values));
+      assert.deepEqual(said.connection, connection, kind);
+      if (savedSecret)
+        assert.deepEqual(
+          said.asks,
+          { savedSecret: { ...ASKS, ...savedSecret }, newSecret: { ...ASKS, ...newSecret } },
+          kind,
+        );
+      assert.deepEqual(
+        [said.kind, said.onWeb, said.person, said.organization.name, said.organization.members],
+        [kind, false, alicesRef, 'Acme', 2],
+      );
+      assert.deepEqual(
+        [said.organization.first, said.organization.others, said.organization.createdBy],
+        [true, [], alicesRef],
+      );
+      assert.deepEqual([said.answered, said.changed], [null, false]);
+      assert.deepEqual(said.model, {
+        ...{ integration: CONNECTION, provider: 'claude', name: 'Anthropic' },
+        ...{ fields: ANTHROPIC.fields, allowedOnWeb: true },
+      });
+      if (kind !== 'confirm_member') assert.equal(said.member, null);
+      else {
+        const { addedAt, ...member } = said.member;
+        assert.match(addedAt, TIME);
+        assert.deepEqual(member, { role: 'analyst', since: null, addedBy: alicesRef });
+      }
+    }
+    await side.settings({ orgs_per_creator_per_day: 10 });
+    // Other organizations, the earliest first, also one that she is not in any more and one that was
+    // deleted, but none that she never accepted. The first confirmation.
+    for (const name of ['A c ME', 'Gone', 'Beta', 'Acme']) {
+      const other = await create(octocat, name);
+      await join(side, octocat, other, ALICE_GITHUB, 'viewer', { accept: name !== 'Acme' });
+      if (name === 'A c ME') await removeMember(octocat, other, ALICE_GITHUB);
+      if (name === 'Gone') await octocat.ask('delete_organization', { p_org: other.id });
+      if (name === 'Acme') await alice.ask('decline_organization', { p_org: other.id });
+    }
+    const ending = await ask('remove_connection', { integration: HERE });
+    assert.equal((await confirm(ending)).status, 200);
+    const { at, ...answered } = (await read(ending)).answered;
+    assert.match(at, TIME);
+    assert.deepEqual(answered, { connection: 'Jira' });
+    const later = (await read(await ask('allow_web_model', {}))).organization;
+    const [, { deletedAt }] = later.others;
+    assert.match(deletedAt, TIME);
+    assert.deepEqual(
+      [later.first, later.others],
+      [
+        false,
+        [
+          { name: 'A c ME', deletedAt: null },
+          { name: 'Gone', deletedAt },
+          { name: 'Beta', deletedAt: null },
+        ],
+      ],
+    );
+    await removeMember(alice, acme, OCTOCAT);
+    const gone = await ask('confirm_member', { member: OCTOCAT.githubId, role: 'analyst' });
+    assert.equal((await read(gone)).member, null);
+  },
+);
+
+given(
+  'requests of each kind, when they are confirmed with something missing, wrong or not asked for, and then rightly, then the first change nothing and the last do exactly what was asked, once',
+  async side => {
+    const it = await configuredWith(side);
+    const { alice, octocat, place, ask, confirm, connection, chosen, isOnWeb } = it;
+    const key = { apiKey: `${SEALED.slice(0, -4)}AAA=` };
+    /** Each wrong answer is refused and leaves nothing; the right one is confirmed. */
+    async function answered(kind, values, wrong, ...right) {
+      const id = await ask(kind, values);
+      const kept = await side.snapshot();
+      for (const each of wrong) refused(await confirm(id, ...each), 'invalid');
+      refused(await octocat.rpc('confirm', { p_request: id }), 'not_found');
+      assert.deepEqual(await side.snapshot(), kept, kind);
+      const { status, body } = await confirm(id, ...right);
+      assert.deepEqual([status, body.state], [200, 'confirmed'], JSON.stringify(body));
+      const done = await side.snapshot();
+      assert.deepEqual((await confirm(id)).body, body, 'again changes nothing');
+      assert.deepEqual(await side.snapshot(), done);
+    }
+    const use = { useForOrganization: true };
+    const web = { allowWeb: true };
+
+    await answered(
+      ...['allow_web_model', {}],
+      [[], [{ allowWeb: false }], [{ allowWeb: 'true' }], [{ ...web, ...use }], [web, key], [[]]],
+      web,
+    );
+    assert.equal(await isOnWeb(), true);
+    await answered('default_connection', { integration: OTHER }, [[]], { makeDefault: true });
+    assert.equal((await connection(OTHER)).isDefault, true);
+
+    // Renamed: nothing is asked for, and the permission stays. A new key ends it, unless it is ticked.
+    const renamed = { ...ANTHROPIC, name: 'Renamed' };
+    await answered('save_connection', savingOf(CONNECTION, 1, renamed), [
+      ...[[{ replaceSecret: true }], [{ typed: { baseUrl: 'x' } }], [{ model: 'm' }], [use]],
+    ]);
+    assert.deepEqual([(await connection(CONNECTION)).name, await isOnWeb()], ['Renamed', true]);
+    const replaced = { replaceSecret: true, ...use };
+    await answered(
+      ...['save_connection', savingOf(CONNECTION, 2, renamed)],
+      [[{}, key], [{ replaceSecret: true }, key], [use, key], [replaced], [replaced, []]],
+      ...[replaced, key],
+    );
+    assert.deepEqual([await chosen(), await isOnWeb()], [CONNECTION, false]);
+
+    // At another address: typed whole, with the key again. The model is chosen on the page.
+    const baseUrl = 'https://models.example.com/v1';
+    const moved = { ...ANTHROPIC, fields: { baseUrl } };
+    const typed = { typed: { baseUrl }, model: 'new-model', ...use };
+    await answered(
+      ...['save_connection', savingOf(CONNECTION, 3, moved)],
+      [
+        ...[
+          [{ ...typed, typed: undefined }, key],
+          [{ ...typed, typed: { baseUrl: `${baseUrl}/` } }, key],
+        ],
+        ...[
+          [{ ...typed, typed: { baseUrl, project: 'x' } }, key],
+          [typed],
+          [{ typed: { baseUrl } }, key],
+        ],
+        ...[[{ ...typed, model: 7 }, key]],
+      ],
+      ...[{ ...typed, ...web }, key],
+    );
+    assert.deepEqual((await connection(CONNECTION)).fields, { baseUrl, model: 'new-model' });
+    assert.deepEqual([await chosen(), await isOnWeb()], [CONNECTION, true]);
+
+    // New: all of it or nothing. Without the ticks it is saved, and no more.
+    const added = savingOf(NEW, 0, { ...ANTHROPIC, name: 'New', isDefault: true });
+    await answered(
+      ...['save_connection', added],
+      [[web, key], [{ ...use, ...web }], [{ replaceSecret: true }, key]],
+      ...[{}, key],
+    );
+    assert.deepEqual([(await connection(NEW)).isDefault, await chosen()], [false, CONNECTION]);
+    await answered(
+      ...['choose_model', { integration: NEW }],
+      [[], [web], [{ ...use, makeDefault: true }]],
+      { ...use, ...web },
+    );
+    assert.deepEqual([await chosen(), await isOnWeb()], [NEW, true]);
+    await answered('choose_model', {}, [[use], [web]]);
+    assert.equal(await chosen(), null);
+    await answered('remove_connection', { integration: NEW }, [[{ makeDefault: true }]]);
+    assert.equal(await connection(NEW), undefined);
+
+    await throughGateway(side, ALICE_GITHUB, 'set_role', {
+      ...{ ...place, p_github_id: 583231, p_role: 'administrator' },
+    });
+    const member = { member: OCTOCAT.githubId, role: 'administrator' };
+    refused(
+      await octocat.rpc('request_confirmation', { ...place, ...removing(OTHER) }),
+      'forbidden',
+    );
+    await answered(
+      ...['confirm_member', member],
+      [[], [{ typed: { member: '1000004' } }], [{ typed: { member: 583231 } }]],
+      { typed: { member: member.member } },
+    );
+    assert.deepEqual((await alice.ask('unconfirmed_members', place)).people, []);
+    await octocat.ask('request_confirmation', { ...place, ...removing(OTHER) });
+  },
+);
+
+given(
+  'waiting requests, when the connection, the choice, the role or the person changes first, then none is confirmed any more, and the saved key is given only for the address it is saved for',
+  async side => {
+    const { alice, acme, octocat, place, save, choice, ask, read, confirm, chosen } =
+      await configuredWith(side);
+    const renamed = savingOf(CONNECTION, 1, { ...ANTHROPIC, name: 'Renamed' });
+    const moved = { ...ANTHROPIC, fields: { baseUrl: 'https://models.example.com' } };
+    const secretsOf = p_request => alice.rpc('confirmation_secrets', { p_request });
+    const saving = await ask('save_connection', renamed);
+    const opened = (await secretsOf(saving)).body;
+    assert.deepEqual(
+      [opened.id, opened.secrets, opened.fields],
+      [CONNECTION, { apiKey: SEALED }, ANTHROPIC.fields],
+    );
+    assert.deepEqual((await alice.ask('received_secrets', place)).people, []);
+    for (const [kind, values] of [
+      ['save_connection', savingOf(CONNECTION, 1, moved)],
+      ['save_connection', savingOf(NEW, 0, ANTHROPIC)],
+      ['remove_connection', { integration: CONNECTION }],
+    ])
+      refused(await secretsOf(await ask(kind, values)), 'invalid');
+    refused(await octocat.rpc('confirmation_secrets', { p_request: saving }), 'not_found');
+
+    const role = await ask('confirm_member', { member: OCTOCAT.githubId, role: 'viewer' });
+    refused(await confirm(role, { typed: { member: OCTOCAT.githubId } }), 'conflict');
+    // The page says the role that is confirmed, or nothing, however the gateway changes the member's.
+    const raising = await ask('confirm_member', {
+      ...{ member: OCTOCAT.githubId, role: 'administrator' },
+    });
+    for (const [p_role, said] of [
+      [null, undefined],
+      ['administrator', 'administrator'],
+      ['analyst', undefined],
+    ]) {
+      if (p_role)
+        await throughGateway(side, ALICE_GITHUB, 'set_role', {
+          ...{ ...place, p_github_id: 583231, p_role },
+        });
+      assert.equal((await read(raising)).member?.role, said, `now ${p_role ?? 'analyst'}`);
+    }
+    const removal = await ask('remove_connection', { integration: OTHER });
+    const standard = await ask('default_connection', { integration: OTHER });
+    await save(OTHER, { ...ANTHROPIC, name: 'Meanwhile' }, 1, {});
+    // The page knows it before it asks for anything.
+    assert.deepEqual([(await read(removal)).changed, (await read(saving)).changed], [true, false]);
+    refused(await confirm(removal), 'conflict');
+    refused(await confirm(standard, { makeDefault: true }), 'conflict');
+    // The model gets another key or address: what the page showed is not what would be allowed.
+    const showing = await ask('allow_web_model', {});
+    await save(CONNECTION, { ...ANTHROPIC, name: 'Meanwhile' }, 1, { apiKey: SEALED });
+    refused(await confirm(showing, { allowWeb: true }), 'conflict');
+    const allowing = await ask('allow_web_model', {});
+    const choosing = await ask('choose_model', { integration: OTHER });
+    await alice.ask('set_organization_model', { ...place, p_integration: OTHER, p_from: choice });
+    refused(await confirm(allowing, { allowWeb: true }), 'conflict');
+    refused(await confirm(choosing, { useForOrganization: true }), 'conflict');
+    refused(await confirm(saving), 'conflict');
+    assert.equal(await chosen(), OTHER);
+    const last = await ask('remove_connection', { integration: OTHER });
+    await alice.ask('remove_integration', { ...place, p_integration: OTHER });
+    refused(await confirm(last), 'conflict');
+
+    await alice.ask('decline_confirmation', { ...place, p_request: saving });
+    assert.equal((await confirm(saving)).body.state, 'declined');
+    refused(await secretsOf(saving), 'invalid');
+    const waiting = await ask('remove_connection', { integration: CONNECTION });
+    await side.suspend(acme);
+    refused(
+      await confirm(await ask('default_connection', { integration: CONNECTION }), {
+        makeDefault: true,
+      }),
+      'suspended',
+    );
+    assert.equal((await confirm(waiting)).body.state, 'confirmed');
+    // Made lower and higher again, her role is not a confirmed one any more.
+    const late = await ask('allow_web_model', {});
+    await side.quietly(acme, OCTOCAT, 'administrator');
+    for (const role of ['analyst', 'administrator']) {
+      await side.quietly(acme, ALICE_GITHUB, role);
+      refused(await confirm(late, { allowWeb: true }), 'forbidden');
+    }
   },
 );
 

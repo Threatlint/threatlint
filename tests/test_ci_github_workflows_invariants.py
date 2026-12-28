@@ -1024,6 +1024,7 @@ ORG_JSON_ENV = {
     "SIGN_IN": "${{ vars.THREATLINT_SUPABASE_SIGN_IN }}",
     "SUPABASE_URL": "${{ vars.THREATLINT_SUPABASE_URL }}",
     "SUPABASE_KEY": "${{ secrets.THREATLINT_SUPABASE_PUBLISHABLE_KEY }}",
+    "CONFIRM_URL": "${{ vars.THREATLINT_CONFIRM_URL }}",
 }
 
 
@@ -1512,6 +1513,25 @@ def test_given_the_web_image_when_a_newer_push_comes_then_only_main_finishes_the
 
     assert concurrency["group"].endswith("${{ github.ref }}")
     assert concurrency["cancel-in-progress"] == "${{ github.ref != 'refs/heads/main' }}"
+
+
+CONFIRM_PAGE = "confirm-page.yml"
+
+
+def test_given_no_confirmation_page_when_its_check_runs_then_it_only_says_that_nothing_was_checked():
+    text = read(CONFIRM_PAGE)
+    (job,) = jobs(text).values()
+    notice, *checks = steps(job)
+
+    assert mapping(value(text, "permissions", 0)) == {"contents": "read"}
+    assert "CONFIRM_URL: ${{ vars.THREATLINT_CONFIRM_URL }}" in job
+    assert "if: env.CONFIRM_URL == ''" in notice
+    assert 'run: echo "::notice::' in notice
+    assert len(checks) == 3
+    assert all("if: env.CONFIRM_URL != ''" in step for step in checks)
+    # The page is built from main, so it is compared with main.
+    assert "ref: main" in checks[0]
+    assert 'run: node web/scripts/confirm-page.cjs --check "$CONFIRM_URL"' in checks[-1]
 
 
 OPTIONAL_MAC = "tests-macos.yml"

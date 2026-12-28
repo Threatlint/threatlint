@@ -641,6 +641,13 @@ const URL_SINKS = [
     "$('codex-verification-url').href = url",
     "the kernel's checkedHttpsUrl, after the server's auth.openai.com allowlist",
   ],
+  [
+    'confirmation.js',
+    "window.open('', '_blank')",
+    'an empty tab, which gets the address of the confirmation page',
+  ],
+  ['confirmation.js', "window.open(link, '_blank', 'noopener')", "the kernel's checkedHttpsUrl"],
+  ['confirmation.js', 'tab.location.replace(link)', "the kernel's checkedHttpsUrl"],
   ['finding-intelligence.js', 'link.href = url', BLOB],
   [
     'fpreview-run.js',
@@ -930,7 +937,7 @@ const WEB_QUESTIONS = {
   'insights.js': { count: 1, why: OFFER },
   'management-github-access.js': { count: 1, why: TRANSPORT },
   'management-integrations.js': { count: 2, why: OFFER },
-  'management-members.js': { count: 3, why: OFFER },
+  'management-members.js': { count: 2, why: OFFER },
   'management.js': { count: 1, why: TRANSPORT },
   'model-settings.js': { count: 7, why: OFFER },
   'organization-decisions.js': { count: 1, why: OFFER },

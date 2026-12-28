@@ -133,11 +133,11 @@ The endpoints below name other errors only where they help you act. Most errors 
 | [Integrations](#integrations) | 13 |
 | [Issue tracking](#issue-tracking) | 8 |
 | [Team library](#team-library) | 12 |
-| [Organizations](#organizations) | 8 |
+| [Organizations](#organizations) | 10 |
 | [Organization members](#organization-members) | 12 |
 | [Organization decisions](#organization-decisions) | 3 |
 | [Access](#access) | 1 |
-| [Hosted web app](#hosted-web-app) | 16 |
+| [Hosted web app](#hosted-web-app) | 23 |
 
 ## Configuration
 
@@ -361,7 +361,7 @@ Every member can read it. It holds no key.
 
 Reviews and conversations use this model when you send `organization` as the `provider`.
 
-On the hosted web app it can be used only while an administrator allows it, which is done in the desktop app: see `web`.
+On the hosted web app it can be used only while an administrator allows it, which is done in Settings → Integrations: see `web`.
 
 | Status | Answer |
 | --- | --- |
@@ -4181,6 +4181,8 @@ Use POST /api/management/connections/connect to have it tested first.
 
 Changes settings and needs the administrator role. While an organization is open an unknown field is refused, and a connection may be saved without its secret.
 
+With an organization open and a confirmation page, a token, password or key in the request is refused with 400: it is entered on that page only.
+
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
 | `organization` | query | string | No | Desktop only: the id of the open organization. Required for a change while an organization is open; leave it out when none is open. A mismatch is refused. |
@@ -4240,7 +4242,7 @@ Changes settings and needs the administrator role. While an organization is open
 
 | Status | Answer |
 | --- | --- |
-| 200 | `connection` (the saved one) and `connections` (all). While an organization is open, the same answer as GET /api/management/connections. |
+| 200 | `connection` (the saved one) and `connections` (all). While an organization is open, the same answer as GET /api/management/connections. Or `confirmation` alone, when the team library has a confirmation page: nothing has changed until you confirm it there. |
 | 400 | A field is missing or invalid, or a changed destination or account needs the secret again. |
 | 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection to edit does not exist. |
@@ -4256,6 +4258,8 @@ Tests a connection with its provider and saves it only when the test succeeds.
 This is the usual way for a script to add a connection.
 
 Contacts the provider, and AWS when a Parameter Store reference is used. A failed test saves nothing. While an organization is open it only saves, without a test, exactly as POST /api/management/connections does.
+
+With an organization open and a confirmation page, a token, password or key in the request is refused with 400: it is entered on that page only.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -4328,7 +4332,7 @@ Contacts the provider, and AWS when a Parameter Store reference is used. A faile
 
 | Status | Answer |
 | --- | --- |
-| 200 | `connection` (the saved one) and `connections` (all). While an organization is open, the same answer as GET /api/management/connections. |
+| 200 | `connection` (the saved one) and `connections` (all). While an organization is open, the same answer as GET /api/management/connections. Or `confirmation` alone, when the team library has a confirmation page: nothing has changed until you confirm it there. |
 | 400 | A field is missing or invalid, a changed destination or account needs the secret again, both a secret and its Parameter Store reference are sent, Microsoft Entra refuses the sign-in, or the server is on a private network that is not allowed. |
 | 403 | The provider refuses the credential. With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection to edit does not exist. |
@@ -4395,7 +4399,7 @@ The earlier default of that provider is cleared.
 
 | Status | Answer |
 | --- | --- |
-| 200 | `connection` and `connections`. While an organization is open, the same answer as GET /api/management/connections. |
+| 200 | `connection` and `connections`. While an organization is open, the same answer as GET /api/management/connections. Or `confirmation` alone, when the team library has a confirmation page: nothing has changed until you confirm it there. |
 | 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection does not exist. |
 | 409 | The connection is turned off or is the ServiceNow source. With an organization open: `organization_changed`: `organization` does not name the open one. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. |
@@ -4418,7 +4422,7 @@ Erases the saved secrets of the connection at once; there is no confirm field an
 
 | Status | Answer |
 | --- | --- |
-| 200 | `ok` and `connections`. While an organization is open, the same answer as GET /api/management/connections. |
+| 200 | `ok` and `connections`. While an organization is open, the same answer as GET /api/management/connections. Or `confirmation` alone, when the team library has a confirmation page: nothing has changed until you confirm it there. |
 | 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection does not exist. |
 | 409 | The connection has tracked findings or ticket operations: turn it off instead. `organization_changed`: `organization` does not name the open one. |
@@ -4514,7 +4518,7 @@ Changes the model for every member who did not choose their own. The connection 
 
 | Status | Answer |
 | --- | --- |
-| 200 | The same answer as GET /api/management/connections: `organization`, `organizationModel`, `webModel`, `connections` and `providers`. |
+| 200 | The same answer as GET /api/management/connections: `organization`, `organizationModel`, `webModel`, `connections` and `providers`. Or `confirmation` alone, when the team library has a confirmation page: nothing has changed until you confirm it there. |
 | 400 | `invalid`: the connection is not a model service, is turned off, or has no model or API key. |
 | 403 | `forbidden` or `not_member`: the team library refuses it. `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | `not_found`: the connection is no longer there. |
@@ -4529,7 +4533,7 @@ Allows the web app to use the model of the open organization, or ends that.
 
 Applies to every member. The server of the web app then receives the key of this model for each review or conversation. Choosing another model ends it.
 
-Only a confirmed administrator can allow it, and only here: the web app can end it, never allow it. Exists only on a desktop Workbench with a team library.
+Only a confirmed administrator can allow it. Ending it is never asked on the confirmation page. Exists only on a desktop Workbench with a team library.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -4546,7 +4550,7 @@ Only a confirmed administrator can allow it, and only here: the web app can end 
 
 | Status | Answer |
 | --- | --- |
-| 200 | The same answer as GET /api/management/connections: `organization`, `organizationModel`, `webModel`, `connections` and `providers`. |
+| 200 | The same answer as GET /api/management/connections: `organization`, `organizationModel`, `webModel`, `connections` and `providers`. Or `confirmation` alone, when the team library has a confirmation page: nothing has changed until you confirm it there. |
 | 400 | `allowed` is not true or false, or `from` is missing. |
 | 403 | `forbidden` or `not_member`: the team library refuses it. `not_confirmed`: another administrator has to confirm your role first. |
 | 409 | `organization_changed`: `organization` does not name the open one. `changed_meanwhile`: another model was chosen first. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended; ending it still works. `limit`: it was allowed too often today. `library_outdated`: the team library cannot allow this yet. |
@@ -5239,6 +5243,50 @@ Ends the access of every member. `name` is the confirmation.
 | 500 | `not_saved`: the change could not be saved on this computer. |
 | 503 | `library_unavailable`: the team library could not be reached. |
 
+### `GET /api/shared-library/confirmations/{id}`
+
+Tells how a request for the confirmation page stands.
+
+**Permission:** `read`.
+
+Ask it again while `state` is `waiting`. Only the person who made the request can read it.
+
+Reads from the team library. No endpoint confirms a request: you do that on the page, signed in there.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Id of the request, from `confirmation` in the answer to a change. |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | `id`, `kind`, `state`, `until` and `link`. `expired` is a request that nobody answered in time. |
+| 403 | `not_member`: you have no access to this organization. |
+| 404 | `not_found`: the request is not there, or somebody else made it. |
+| 409 | `organization_changed`: another organization is open, or none. `library_outdated`: the team library cannot keep requests yet. `no_confirmation_page`: no confirmation page is set up. `paused`: GitHub does not confirm now that you are a member. `shared_library_off`: no team library is configured. `not_signed_in`. |
+| 503 | `library_unavailable`: the team library could not be reached. |
+
+### `POST /api/shared-library/confirmations/{id}/decline`
+
+Takes back a request for the confirmation page.
+
+**Permission:** `manageSettings`.
+
+The change is then not made. A request that was answered or is too old stays as it is, and the answer says how it stands.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Id of the request, from `confirmation` in the answer to a change. |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | The same answer as GET /api/shared-library/confirmations/{id}. |
+| 403 | `not_member`: you have no access to this organization. |
+| 404 | `not_found`: the request is not there, or somebody else made it. |
+| 409 | `organization_changed`: another organization is open, or none. `library_outdated`: the team library cannot keep requests yet. `no_confirmation_page`: no confirmation page is set up. `paused`: GitHub does not confirm now that you are a member. `shared_library_off`: no team library is configured. `not_signed_in`. |
+| 503 | `library_unavailable`: the team library could not be reached. |
+
 ## Organization members
 
 The web app has these only with `THREATLINT_WEB_ORGANIZATIONS=supabase`. A step there can also answer: 401 when nobody is signed in, or with `access_ended` when your access to the open organization ended; 409 `profile_changed` when another step has changed the session, or `github_needed` without a GitHub sign-in; 429 after 100 steps in 15 minutes; and 503 `access_unknown` when your access cannot be checked now. A step that opens another organization, or none, answers with a new session cookie.
@@ -5435,7 +5483,7 @@ Confirms the role of a member of the open organization.
 
 **Permission:** `manageMembers`.
 
-A role that was given in the web app, or made higher, opens no saved key of the organization until an administrator confirms it. Ask the person first for the number of their GitHub account, and compare it. Only a confirmed administrator who was not added by GitHub can confirm somebody. Not available on the hosted web app.
+A role that was given in the web app, or made higher, opens no saved key of the organization until an administrator confirms it. Ask the person first for the number of their GitHub account, and compare it. Only a confirmed administrator who was not added by GitHub can confirm somebody. With a confirmation page you confirm it there, and this only asks for it; the hosted web app needs that page.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -5456,11 +5504,11 @@ A role that was given in the web app, or made higher, opens no saved key of the 
 
 | Status | Answer |
 | --- | --- |
-| 200 | The members as GET /api/shared-library/members answers them after the change. |
+| 200 | The members as GET /api/shared-library/members answers them after the change. Or `confirmation` alone, when the team library has a confirmation page: nothing has changed until you confirm it there. |
 | 400 | `invalid_member`, `invalid_role` or `invalid_organization`. |
 | 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your own role first. `not_lasting`: you are an administrator only through GitHub. `not_member`: you have no access to this organization. |
 | 404 | `not_found`: the member is no longer there. |
-| 409 | `changed_meanwhile`: the member has another role by now; `library_outdated`: the team library cannot confirm people yet; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
+| 409 | `changed_meanwhile`: the member has another role by now; `library_outdated`: the team library cannot confirm people yet; `no_confirmation_page`: the web app has no confirmation page; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
 | 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. |
 
@@ -5709,7 +5757,7 @@ These endpoints exist only in the web app.
 
 Ends the use of the organization's model on the web, for every member.
 
-Only an administrator can, also while the organization is suspended. A review that already has the key can finish. An administrator can allow it again in the desktop app only.
+Only an administrator can, also while the organization is suspended. A review that already has the key can finish. An administrator can allow it again on the confirmation page.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -5729,6 +5777,191 @@ Only an administrator can, also while the organization is suspended. A review th
 | 409 | `organization_changed`: another organization is open in this session, or none. `paused`: GitHub does not confirm now that you are a member. `library_outdated`: the team library is too old for this. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
 | 503 | `list_not_read`: it was ended and only the state could not be read again. `access_unknown` or `library_unavailable`: the team library could not be reached. |
+
+### `GET /api/shared-library/connections`
+
+Lists the model services of the open organization.
+
+Every member can read it. Saved keys are never returned.
+
+Reads from the team library.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `organization` | query | string | No | Id of the open organization, which is the default. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | `organization`, `organizationModel`, `webModel`, `connections` and `providers`, as GET /api/management/connections answers them on a computer with an organization open. |
+| 401 | Nobody is signed in. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. |
+
+### `POST /api/shared-library/connections/connect`
+
+Asks to add or change a model service of the open organization.
+
+Only an administrator can. You confirm it on the confirmation page: this only asks for it. The key is entered there too: one in this request is refused.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+| `provider` | body | string | **Yes** | A provider id from `providers` in GET /api/shared-library/connections. It cannot be changed on an existing connection. Values: `claude`, `bedrock`, `foundry`, `openai`, `gemini`, `grok`. |
+| `kind` | body | string | **Yes** | Values: `model`. |
+| `name` | body | string | **Yes** | 1 to 100 characters. Limits: at most 100 characters. |
+| `id` | body | string | No | Id of the connection to edit. Leave it out to add one. |
+| `enabled` | body | boolean | No | Default true; only false turns it off. Default: `true`. |
+| `isDefault` | body | boolean | No | Default false. Makes it the default of its provider; ignored when `enabled` is false. Default: `false`. |
+| `revision` | body | integer | No | The `revision` of the connection being edited. Default 0, for a new one. Default: `0`. |
+| `baseUrl` | body | string | No | HTTPS address of a gateway in place of the provider. Only for `claude`. Limits: at most 300 characters. |
+| `region` | body | string | No | Required for `bedrock`: AWS region. Limits: at most 200 characters. |
+| `resource` | body | string | No | Required for `foundry`: resource name. Limits: at most 200 characters. |
+| `model` | body | string | No | For a model service: the ID of the model it runs. For `foundry`, the deployment name. Limits: at most 200 characters. |
+| `effort` | body | string | No | For a model service: the effort level. The levels depend on the model; empty means the default. Values: ``, `low`, `medium`, `high`, `xhigh`, `max`. |
+| `useForOrganization` | body | boolean | No | Says that the model is meant for the organization, so that `organizationModelFrom` is checked. You choose it on the confirmation page. Default: `false`. |
+| `organizationModelFrom` | body | integer or null | No | With `useForOrganization`: the `id` of the `organizationModel` you started from, or null when there was none. Default: `null`. |
+
+```json
+{
+  "provider": "claude",
+  "kind": "model",
+  "name": "Anthropic key",
+  "enabled": true,
+  "model": "claude-opus-5-6"
+}
+```
+
+| Status | Answer |
+| --- | --- |
+| 200 | `confirmation` alone. Nothing has changed until you confirm it on the page. |
+| 400 | A field is missing or not valid, or the request has a key. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. |
+
+### `POST /api/shared-library/connections/organization-model`
+
+Asks to choose the model that the open organization reviews with, or none.
+
+Only an administrator can. You confirm it on the confirmation page: this only asks for it.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+| `integration` | body | string or null | **Yes** | Id of the connection, or null to choose none. |
+| `from` | body | integer or null | No | The `id` of the `organizationModel` you started from, so that a change by someone else is noticed. Null when there was none. Default: `null`. |
+
+```json
+{
+  "integration": "6f1c2a52-6f0e-4b5e-9d0c-0d8f6b1f2a10",
+  "from": null
+}
+```
+
+| Status | Answer |
+| --- | --- |
+| 200 | `confirmation` alone. Nothing has changed until you confirm it on the page. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. |
+
+### `POST /api/shared-library/connections/web-model`
+
+Asks to allow the web app to use the model of the open organization, or ends that.
+
+Only an administrator can. To allow it you confirm it on the confirmation page: this only asks for it. Ending it needs no page and is done at once.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+| `allowed` | body | boolean | **Yes** | — |
+| `from` | body | integer or null | No | The `id` of the `organizationModel` that you allow, so that a change by someone else is noticed. Required to allow it. Default: `null`. |
+
+```json
+{
+  "allowed": true,
+  "from": 1
+}
+```
+
+| Status | Answer |
+| --- | --- |
+| 200 | To allow it, `confirmation` alone. After ending it, the same answer as GET /api/shared-library/connections. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. |
+
+### `GET /api/shared-library/connections/{id}/history`
+
+Lists who changed a model service of the open organization, and what they changed, newest first.
+
+Every member can read it. It reads from the team library.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Id of the connection. |
+| `organization` | query | string | No | Id of the open organization, which is the default. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | `id`, `name` and `entries` (each with `at`, `by`, `text` and `changes`, a list of `label`, `from`, `to`). |
+| 401 | Nobody is signed in. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `library_outdated`: the team library cannot keep connections yet. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. |
+
+### `POST /api/shared-library/connections/{id}/default`
+
+Asks to make a model service the default of its provider.
+
+Only an administrator can. You confirm it on the confirmation page: this only asks for it.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Id of the connection. |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | `confirmation` alone. Nothing has changed until you confirm it on the page. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. |
+
+### `DELETE /api/shared-library/connections/{id}`
+
+Asks to remove a model service of the open organization.
+
+Only an administrator can. You confirm it on the confirmation page: this only asks for it. Its saved key ends with it.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Id of the connection. |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | `confirmation` alone. Nothing has changed until you confirm it on the page. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. |
 
 ### `GET /auth/config`
 

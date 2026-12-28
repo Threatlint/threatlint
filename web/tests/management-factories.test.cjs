@@ -20,6 +20,8 @@ const {
 const { snapshot } = require('./helpers/dom-snapshot.cjs');
 const { parseCss } = require('./helpers/css-reader.cjs');
 const {
+  SHARED,
+  confirmationFor,
   indexDocument,
   loadManagementPage,
   managementScripts,
@@ -167,6 +169,7 @@ const envOf = globals => ({
   node: globals.window.ThreatlintKernel.el,
   checkedHttpsUrl: globals.window.ThreatlintKernel.checkedHttpsUrl,
   modelName: globals.window.ThreatlintKernel.modelName,
+  createConfirmation: confirmationFor(globals),
 });
 
 describe('Feature: management.js registers createManagement and freezes its namespace', () => {
@@ -436,8 +439,9 @@ describe('Feature: the Management parts are linted without browser globals', () 
  */
 function helpers(document) {
   const page = { document, window: {} };
-  loadPublicScript('ui-kernel.js', page);
+  for (const name of SHARED) loadPublicScript(name, page);
   const node = page.window.ThreatlintKernel.el;
+  const createConfirmation = organization => confirmationFor(page)({ organization });
   const button = (label, action, cls = 'button secondary small-button') => {
     const element = node('button', cls, label);
     element.type = 'button';
@@ -449,7 +453,7 @@ function helpers(document) {
     element.value = value;
     return element;
   };
-  return { node, button, option };
+  return { node, button, option, createConfirmation };
 }
 
 /** The namespace the page scripts register, read from a page whose profile never gets ready. */
@@ -474,8 +478,7 @@ function loadWithout(missing, page) {
     console: { error: (...items) => errors.push(items.join(' ')) },
     ...page,
   });
-  loadPublicScript('ui-kernel.js', context);
-  for (const name of managementScripts()) {
+  for (const name of [...SHARED, ...managementScripts()]) {
     if (!missing.includes(name)) loadPublicScript(name, context);
   }
   return errors;
@@ -631,8 +634,7 @@ function loadWithThrowing(name, failure, page) {
     console: { error: (...items) => errors.push(items.join(' ')) },
     ...page,
   });
-  loadPublicScript('ui-kernel.js', context);
-  for (const script of managementScripts()) {
+  for (const script of [...SHARED, ...managementScripts()]) {
     if (script === 'management.js') {
       context.window.ThreatlintManagement[name] = () => {
         throw failure;

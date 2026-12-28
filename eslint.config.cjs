@@ -94,7 +94,7 @@ module.exports = [
   {
     // Node CommonJS: web/lib, web/tests, web/scripts, web/desktop and the other tool folders.
     files: SCOPE,
-    ignores: ['web/public/**'],
+    ignores: ['web/public/**', 'web/confirm/**'],
     processor: existingExceptions,
     languageOptions: {
       ecmaVersion: 'latest',
@@ -104,8 +104,9 @@ module.exports = [
     rules: RULES,
   },
   {
-    // Classic browser scripts that share state through window.Threatlint* globals.
-    files: ['web/public/**/*.js'],
+    // Classic browser scripts that share state through window.Threatlint* globals: the pages of the
+    // Workbench, and the confirmation page, which has a host of its own.
+    files: ['web/public/**/*.js', 'web/confirm/*.js'],
     processor: existingExceptions,
     languageOptions: {
       ecmaVersion: 'latest',

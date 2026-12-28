@@ -207,6 +207,24 @@ function get(url, headers = {}) {
 }
 
 /**
+ * The browser in a sign-in at project, the stub or one of supabase-pg.cjs: the start link of the
+ * Workbench, the authorize URL as outcome, and the way back.
+ */
+async function browse(project, startLink, outcome, { headers = {} } = {}) {
+  const result = { start: await get(startLink) };
+  if (result.start.status !== 302) return result;
+  result.authorize = await project.authorize(result.start.location, outcome);
+  if (result.authorize.status !== 302) return result;
+  result.callback = await get(result.authorize.location, {
+    'Sec-Fetch-Site': 'cross-site',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Dest': 'document',
+    ...headers,
+  });
+  return result;
+}
+
+/**
  * Starts the stub; t.after closes it. Options: github (settings), syncMe (mode), members (user ids
  * of 0001 members, default ALICE_GITHUB's), user (the account /authorize signs in by default).
  */
@@ -240,6 +258,8 @@ async function startSupabaseAuthStub(
     expiresIn,
     calls: [],
     authorizations: [],
+    /** The project's Redirect URLs, each a whole address. */
+    redirectUrls: new Set(),
     codes: new Map(),
     tokens: new Map(),
     refreshTokens: new Map(),
@@ -351,7 +371,8 @@ async function startSupabaseAuthStub(
     const outcome = stub.next || { user: stub.user };
     stub.next = null;
     // GoTrue accepts an IP-literal loopback redirect without an allow-list entry.
-    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(record.redirectTo || ''))
+    const isLoopback = /^http:\/\/127\.0\.0\.1:\d+\//.test(record.redirectTo || '');
+    if (!isLoopback && !stub.redirectUrls.has(record.redirectTo))
       return { status: 302, headers: { location: 'https://threatlint.example/' }, body: null };
     const back = outcome.error
       ? new URLSearchParams(ERROR_QUERIES[outcome.error])
@@ -529,19 +550,8 @@ async function startSupabaseAuthStub(
    * The browser leg of a sign-in: the start link, the authorize URL as outcome ({ user } or
    * { error }), then the callback with a browser's headers. Answers { start, authorize?, callback? }.
    */
-  stub.browse = async (startLink, outcome = { user: stub.user }, { headers = {} } = {}) => {
-    const result = { start: await get(startLink) };
-    if (result.start.status !== 302) return result;
-    result.authorize = await stub.authorize(result.start.location, outcome);
-    if (result.authorize.status !== 302) return result;
-    result.callback = await get(result.authorize.location, {
-      'Sec-Fetch-Site': 'cross-site',
-      'Sec-Fetch-Mode': 'navigate',
-      'Sec-Fetch-Dest': 'document',
-      ...headers,
-    });
-    return result;
-  };
+  stub.browse = (startLink, outcome = { user: stub.user }, options) =>
+    browse(stub, startLink, outcome, options);
 
   stub.close = () =>
     new Promise(resolve => {
@@ -555,6 +565,7 @@ async function startSupabaseAuthStub(
 
 module.exports = {
   startSupabaseAuthStub,
+  browse,
   githubIdentity,
   emailIdentity,
   challengeOf,

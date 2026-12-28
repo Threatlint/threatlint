@@ -126,6 +126,7 @@ function createSharedLibrary({
 } = {}) {
   if (!storageDir || env.THREATLINT_PROFILE_WORKER === '1' || !config || config.error) return null;
   const options = integrations?.sharedLibrary || {};
+  const { confirmUrl = null } = config;
   let parts = null,
     started = false,
     closed = false,
@@ -208,6 +209,7 @@ function createSharedLibrary({
       lookup: createGitHubLookup(
         typeof lookupFetch === 'function' ? { fetchImpl: lookupFetch } : {},
       ),
+      page: confirmUrl,
       now,
       log,
     });
@@ -225,6 +227,7 @@ function createSharedLibrary({
       client,
       organizations,
       network,
+      page: confirmUrl,
       log,
     });
     parts = {
@@ -448,6 +451,10 @@ function createSharedLibrary({
       listModels: async (org, form) => build().configuration.listModels(org, form),
       list: async org => build().configuration.list(org),
       use: async (org, id, purpose) => build().configuration.use(org, id, purpose),
+    },
+    confirmations: {
+      state: async (org, id) => build().configuration.confirmations.state(org, id),
+      decline: async (org, id) => build().configuration.confirmations.decline(org, id),
     },
   };
   api.connections = createOrganizationConnections({

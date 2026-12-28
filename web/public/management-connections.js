@@ -15,7 +15,8 @@
 // is never sent.
 // With an organization open the same cards and dialog are for its connections
 // (management-organization.js): nothing is tested before it is saved, and who may not change them
-// sees them. The model of a model service is management-models.js.
+// sees them. Where they are confirmed on the confirmation page (organization.confirmedOn()), the dialog
+// asks for no secret: that is typed there. The model of a model service is management-models.js.
 (window.ThreatlintManagement ||= {}).createConnections = function createConnections({
   $,
   idOf,
@@ -41,6 +42,7 @@
   wireSecretSource,
   organization,
   models,
+  change,
 }) {
   // What a descriptor without a secrets list means: one token (the server fills the same).
   const DEFAULT_SECRETS = Object.freeze([{ name: 'token', label: 'API token', format: 'token' }]);
@@ -59,7 +61,7 @@
     records: 'Records',
     model: 'Model service',
   });
-  const { mayChange, placed } = organization;
+  const { mayChange, confirmedOn } = organization;
   /** Whether the open organization can keep a secret; a computer always can. */
   const savesSecrets = () => state.organization?.savesSecrets !== false;
   const NAME = /^[A-Za-z][A-Za-z0-9]{0,50}$/;
@@ -159,14 +161,10 @@
     const setDefault = button('Set default', async b => {
       b.disabled = true;
       try {
-        const result = await api(
-          placed(`${path}/connections/${encodeURIComponent(connection.id)}/default`),
-          { method: 'POST', body: {} },
-        );
-        if (Array.isArray(result.connections)) {
-          organization.take(result);
-          renderConnections();
-        } else await loadConnections();
+        await change(`${path}/connections/${encodeURIComponent(connection.id)}/default`, {
+          method: 'POST',
+          body: {},
+        });
         if (focusLost()) providerControl(connection.provider)?.focus();
         toast(
           `${connection.name} is now the default ${providerFor(connection.provider)?.label || connection.provider} connection.`,
@@ -184,13 +182,13 @@
         const question = state.organization
           ? `Remove ${connection.name} from ${state.organization.name}? Its saved secrets are deleted, for every member.`
           : `Remove ${connection.name}? Connections with tracked findings must be disabled instead to preserve history.`;
-        if (!confirm([question, models.losing(connection)].filter(Boolean).join(' '))) return;
+        const text = [question, models.losing(connection)].filter(Boolean).join(' ');
+        if (!confirmedOn() && !confirm(text)) return;
         b.disabled = true;
         try {
-          await api(placed(`${path}/connections/${encodeURIComponent(connection.id)}`), {
+          await change(`${path}/connections/${encodeURIComponent(connection.id)}`, {
             method: 'DELETE',
           });
-          await loadConnections();
           if (focusLost()) providerControl(connection.provider)?.focus();
           toast('Connection removed.');
         } catch (error) {
@@ -257,7 +255,9 @@
     $('management-connection-enabled').checked = connection?.enabled !== false;
     $('management-connection-default').checked = connection?.isDefault === true;
     $('management-save-connection').textContent = state.organization
-      ? 'Save'
+      ? confirmedOn()
+        ? 'Continue'
+        : 'Save'
       : connection
         ? 'Save and reconnect'
         : 'Connect';
@@ -283,9 +283,16 @@
       : `Connect ${provider.label}`;
     $('management-connection-default-label').textContent =
       `Use as the default ${provider.label} connection`;
-    $('management-connection-auth-note').textContent =
+    const scopeNote =
       provider.authNote ||
       (models.isModel(provider) ? '' : 'Use a token scoped to this project or repository.');
+    $('management-connection-auth-note').textContent = [
+      confirmedOn() &&
+        `${confirmedOn()} opens next. ${connection ? 'You confirm there, and can replace what is saved' : `You enter ${secretsInWords(provider)} there, and confirm`}.`,
+      scopeNote,
+    ]
+      .filter(Boolean)
+      .join(' ');
     renderConnectionFields(provider, connection);
     renderSecrets(provider, connection);
     applyConditions();
@@ -354,6 +361,11 @@
       NAME.test(secret?.name),
     );
   }
+  /** The secrets that the confirmation page asks for. */
+  const secretsInWords = provider =>
+    `the ${secretsOf(provider)
+      .map(({ label, name }) => label || name)
+      .join(' or ')}`;
   function nounOf(secret) {
     return SECRET_NOUNS[secret.name] || String(secret.label || secret.name).toLowerCase();
   }
@@ -380,7 +392,7 @@
    * Each starts empty, since a saved secret is never sent to this page.
    */
   function renderSecrets(provider, connection) {
-    currentSecrets = secretsOf(provider);
+    currentSecrets = confirmedOn() ? [] : secretsOf(provider);
     const token = currentSecrets.find(secret => secret.name === 'token');
     const row = $('management-connection-token-row');
     row.hidden = !token;
@@ -593,14 +605,9 @@
       Object.assign(payload, models.values());
       if (!models.agreed(payload)) return;
       // On a computer the server tests the connection first and saves it only when the test passes.
-      const result = await api(placed(`${path}/connections/connect`), {
-        method: 'POST',
-        body: payload,
-      });
+      await change(`${path}/connections/connect`, { method: 'POST', body: payload });
       clearSecrets();
       $('management-connection-dialog').close();
-      if (Array.isArray(result.connections)) organization.take(result);
-      renderConnections();
       fillTrackerFilters();
       document.dispatchEvent(
         new CustomEvent('threatlint:integration-connected', {

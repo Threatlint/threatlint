@@ -86,6 +86,7 @@ jobs:
               tests/web-entrypoints.test.cjs
           - part: end to end and documents
             files: >-
+              tests/confirmation-e2e.test.cjs
               tests/documents-postgres.test.cjs
               tests/organization-count.test.cjs
               tests/shared-library-e2e.test.cjs
@@ -98,6 +99,7 @@ jobs:
               tests/shared-library-org-github-rls.test.cjs
               tests/shared-library-org-model-rls.test.cjs
               tests/shared-library-org-web-model-rls.test.cjs
+              tests/shared-library-org-confirmations-rls.test.cjs
     services:
       postgres:
         image: postgres:17.6

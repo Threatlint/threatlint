@@ -37,11 +37,13 @@ const ENV = {
   generalModel: 'THREATLINT_GENERAL_MODEL',
   repoStore: 'THREATLINT_REPO_STORE',
   // The team's shared report library (shared-library/config.cjs): a Supabase project URL, its
-  // publishable key and how members sign in to it (email or github). Never in SETTINGS, so a setup
-  // link can neither point the Workbench at another project nor change how it signs in.
+  // publishable key, how members sign in to it (email or github) and the address of its confirmation
+  // page. Never in SETTINGS, so a setup link can neither point the Workbench at another project or page
+  // nor change how it signs in.
   supabaseUrl: 'THREATLINT_SUPABASE_URL',
   supabasePublishableKey: 'THREATLINT_SUPABASE_PUBLISHABLE_KEY',
   supabaseSignIn: 'THREATLINT_SUPABASE_SIGN_IN',
+  supabaseConfirmUrl: 'THREATLINT_CONFIRM_URL',
 };
 
 function orgPath() {

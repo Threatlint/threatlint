@@ -8,14 +8,16 @@
  *   registerOrganizationRoutes(app, …)   before the account routes and the session gate:
  *     /auth/organizations, /auth/invitations   409 organizations_moved: those were Auth0's
  *     /api/shared-library/…   the status and the steps of ../routes/shared-status.cjs,
- *       shared-organizations.cjs, shared-members.cjs and shared-github-access.cjs. They need a session,
+ *       shared-organizations.cjs, shared-members.cjs, shared-github-access.cjs, shared-connections.cjs and
+ *       shared-confirmations.cjs. They need a session,
  *       and no membership: who is paused or suspended must still see that, and open another organization.
  *       The project checks the membership and the role in every call. Every other path below it is 404, so
  *       none reaches a worker. The answers about a GitHub organization also say how many places this
  *       server has. Connecting one needs the person's own fresh sign-in as well (provePerson() below)
  *     POST /api/shared-library/organizations/web-model/stop   { organization }: an administrator ends the
- *       use of the organization's model in the web app (organization-models.cjs). There is no route that
- *       allows it, and none that confirms a member: only the desktop app has those
+ *       use of the organization's model in the web app (organization-models.cjs)
+ *     No route here confirms anything. To confirm a member, to allow the model and to change a connection
+ *     make a request, which the person confirms on the confirmation page (organization-connections.cjs)
  *   registerOrganizationAccess(app, { access, models })   after the gate: GET /api/access, 409 for all below
  *     it, and GET /api/organization-model for a person with an organization
  *
@@ -36,6 +38,8 @@ const { registerSharedStatusRoutes } = require('../routes/shared-status.cjs');
 const { registerSharedOrganizationRoutes } = require('../routes/shared-organizations.cjs');
 const { registerSharedMemberRoutes } = require('../routes/shared-members.cjs');
 const { registerSharedGithubAccessRoutes } = require('../routes/shared-github-access.cjs');
+const { registerSharedConfirmationRoutes } = require('../routes/shared-confirmations.cjs');
+const { addConnectionRoutes } = require('../routes/shared-connections.cjs');
 const { routeSteps } = require('../shared-library/route-step.cjs');
 const { profileChanged } = require('./live-sessions.cjs');
 const { pausedAccess } = require('./membership.cjs');
@@ -44,7 +48,7 @@ const SHARED = '/api/shared-library';
 /** By part of the shared modules; the reads take no turn. */
 const STEPS = {
   organizations: ['create', 'accept', 'decline', 'open', 'leave', 'delete', 'notNow'],
-  members: ['add', 'invite', 'revoke', 'setRole', 'remove'],
+  members: ['add', 'invite', 'revoke', 'setRole', 'confirm', 'remove'],
   githubAccess: ['connect', 'setRole', 'disconnect'],
 };
 const READS = { organizations: ['refresh'], members: ['list', 'find'], githubAccess: ['read'] };
@@ -74,6 +78,7 @@ function registerOrganizationRoutes(
     live,
     membership,
     models,
+    connections,
     sets,
     endSet,
     limit,
@@ -283,8 +288,19 @@ function registerOrganizationRoutes(
   app.post(`${SHARED}/github-access/connect`, auth0Router, provePerson);
   registerSharedStatusRoutes(app, { sharedFor });
   registerSharedOrganizationRoutes(app, { sharedFor, log });
-  registerSharedMemberRoutes(app, { sharedFor, log, confirms: false });
+  registerSharedMemberRoutes(app, { sharedFor, log });
   registerSharedGithubAccessRoutes(app, { sharedFor, log });
+  // These take no turn of the session: none of them changes which organization is open.
+  const serviceFor = req => connections.serviceFor(req.threatlintSession.user);
+  registerSharedConfirmationRoutes(app, { sharedFor: serviceFor, log });
+  const connectionRoutes = express.Router();
+  addConnectionRoutes(connectionRoutes, {
+    step: routeSteps(serviceFor, log),
+    openId: req => req.threatlintSession.user.company?.organizationId,
+    listsModels: false,
+    shown: configuration => configuration,
+  });
+  app.use(SHARED, connectionRoutes);
   app.post(
     `${SHARED}/organizations/web-model/stop`,
     routeSteps(

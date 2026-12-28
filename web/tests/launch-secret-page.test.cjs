@@ -748,6 +748,7 @@ const OTHER_SINKS = {
   'app.js': 3,
   'auth0-client.js': 2,
   'codex-login.js': 1,
+  'confirmation.js': 3,
   'finding-intelligence.js': 1,
   'fpreview-run.js': 2,
   'insights.js': 2,

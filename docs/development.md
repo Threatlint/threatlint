@@ -144,7 +144,8 @@ The desktop app and the web app must do the same. `web/tests/parity.test.cjs`
 runs both over one project in memory and compares what each function answers to
 an administrator, an analyst, a viewer and the administrator of a suspended
 organization. It also compares the services behind the routes, the MCP tools
-and the functions of the database. When it fails:
+and the functions of the database, and reads whether what is confirmed on the
+confirmation page is complete. When it fails:
 
 - **A route is without a line, or a line without a route.** Add, change or
   remove the function's line in `web/tests/helpers/app-functions.cjs`: whose
@@ -160,6 +161,14 @@ and the functions of the database. When it fails:
   difference too: let both apps say the same.
 - **A database function is without a grant.** Say in the migration, in a `grant`
   or `revoke` statement of its own, whether a signed-in person may call it.
+- **A kind of request is without words, a caller or a part.** What needs a
+  confirmation is a kind in `confirmation_kind()` of the migrations. Add its
+  words to `web/public/confirmation-words.js`, let the core in `web/lib/` ask for
+  it, and give it a part in `web/confirm/confirm.js` when it needs more than ticks.
+  Both apps then have it, so its database function needs no twin for the web app.
+- **A module takes a secret of an organization.** People type such a secret on
+  the confirmation page alone, because the web app's server must not see it. Ask
+  for it in `web/confirm/`.
 - **A difference is gone.** Take it out of `EXCEPTIONS` and lower `AT_MOST`.
 
 The header of the test says what it does not see, such as two answers of the
@@ -2220,6 +2229,12 @@ no browser global but
 `window` (the ESLint override for `web/public/management-*.js`):
 `management.js` passes it, by name, every page global and helper it uses.
 
+`confirmation.js` asks for what is confirmed on the
+[confirmation page](shared-library.md#confirm-a-change-on-its-own-page): it opens the link, waits with one
+dialog and says how it ended. `model-settings.js` and the Management parts use it, and `management.js`
+passes it on as `createConfirmation`. It and `confirmation-words.js`, which names each kind of request,
+load before them.
+
 - `management.js` registers `createManagement(env, parts)`. Its page entry
   reads and freezes `window.ThreatlintManagement` before its first await,
   so no later script can change the parts, and creates the page once,
@@ -2230,7 +2245,8 @@ no browser global but
   content.
 - `env` holds `document`, `window`, `location`, `confirm`, `FormData`,
   `CustomEvent`, `setTimeout` and `clearTimeout`, and the kernel's `el` (as
-  `node`) and `checkedHttpsUrl`, which the page entry binds. `fetch` stays
+  `node`) and `checkedHttpsUrl`, which the page entry binds, with
+  `createConfirmation` of `confirmation.js`. `fetch` stays
   global: requests go through `profile?.fetch || fetch`, with the profile
   read once after it is ready (listed in `CAPTURED_TRANSPORTS` in
   `web/tests/ui-kernel-architecture.test.cjs`).
@@ -2252,6 +2268,36 @@ no browser global but
 - Tests load the page with `loadManagementPage` from
   `web/tests/helpers/management.cjs`, which runs only the scripts index.html
   tags, so a test cannot pass on a file the page would not load.
+
+## The confirmation page
+
+`web/confirm/` is a static page on a host of its own, where an administrator
+[confirms a change](shared-library.md#confirm-a-change-on-its-own-page). It is not part of the
+Workbench: no server of this repository serves it, and it talks only to the library's project and to
+GitHub. It has no dependency, no inline script and no `innerHTML`, and its `_headers` allow nothing
+else.
+
+- `confirm.js` is the page. The request's id comes behind the `#` of its address, and the project's
+  database says what the request is and what has to be entered or ticked.
+- What the page asks somebody to type (an address, an account), it never shows first. What gives more
+  people or services access is a tick that starts empty. Keep both rules when you add a kind.
+- An address that has to be typed is left out of everything that was sent, however it is spelled
+  (`unsaid` in `confirmation-words.js`). The browser says which host a word is, from its letters as they
+  were written: `normalize()` and `toLowerCase()` read some of them in another way. What stays as it is
+  saved is shown whole.
+- Whoever asked wrote the names and values of a request, and may have taken over a server. Never put one
+  into a sentence, a title or a label: `valuesOf` in `confirmation-words.js` gives them as rows, and the
+  page draws each as data. The database takes only values that the app's form could send
+  (`confirmation_field_fits`): change it when a service gets another choice.
+- `web/public/confirmation-words.js` has the sentences for the page and the apps, and is copied into it.
+- `fields.js` is the table of the services, made by `node web/scripts/credential-bindings.cjs` from
+  the providers of the Workbench. Run that after a change of a provider.
+- `node web/scripts/confirm-page.cjs --out <folder>` builds it from `THREATLINT_SUPABASE_URL` and
+  `THREATLINT_SUPABASE_PUBLISHABLE_KEY`, and `--check <address>` compares the published one.
+
+`web/tests/confirm-page.test.cjs` runs the built files on a fake DOM against the project in memory,
+once with the real `threatlint-credentials-page`. `web/tests/confirmation-e2e.test.cjs` goes the whole
+way on PostgreSQL: from a route of the desktop app or the web app to the page, and back.
 
 ## Add a view
 

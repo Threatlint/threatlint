@@ -14,7 +14,9 @@
  *
  *   rpc(name, args)      a desktop function of the contract (threatlint_members): its twin for a gateway
  *                        (threatlint_gw_members) is called, with p_actor. Only those of FUNCTIONS, and only
- *                        with their arguments: a name or a value never becomes part of the SQL
+ *                        with their arguments: a name or a value never becomes part of the SQL. None of them
+ *                        changes a connection, or confirms anything: those are asked for with
+ *                        threatlint_request_confirmation, and the person confirms them on the confirmation page
  *   syncPerson({ login, name, freshAt })   in the place of threatlint_sync_me
  *   access(org)          what the person may do there right now (threatlint_gw_access). It has connections
  *                        and a short time limit of its own, so slow work never delays this answer. A
@@ -62,6 +64,7 @@ const TIMINGS = Object.freeze({
 const CONNECTIONS = Object.freeze({ work: 8, access: 2 });
 
 const ORG = Object.freeze({ p_org: 'text' });
+const REQUEST = Object.freeze({ p_org: 'text', p_request: 'uuid' });
 const MEMBER = Object.freeze({ p_org: 'text', p_github_id: 'bigint' });
 /** The functions threatlint_gw_* that this link calls, with their arguments after p_actor. */
 const FUNCTIONS = Object.freeze({
@@ -90,6 +93,11 @@ const FUNCTIONS = Object.freeze({
   end_web_model: ORG,
   web_model_ticket: ORG,
   unconfirmed_members: ORG,
+  integration_history: { p_org: 'text', p_integration: 'uuid' },
+  received_secrets: ORG,
+  request_confirmation: { p_org: 'text', p_kind: 'text', p_values: 'jsonb' },
+  confirmation_state: REQUEST,
+  decline_confirmation: REQUEST,
 });
 /** Functions of this link alone: no module asks for them by name. */
 const OWN = new Set(['sync_person', 'access', 'github_ticket', 'web_model_ticket']);

@@ -2,7 +2,7 @@
 
 /**
  * The one loader for the Management scripts, so every suite runs them as index.html does: the
- * kernel first, then each /management*.js tag of index.html in document order, all in one vm
+ * kernel and the confirmation of a change first, then each /management*.js tag of index.html in document order, all in one vm
  * context. A script on disk that index.html does not load is never run here, so a test cannot
  * pass on a file the page would not have.
  */
@@ -19,7 +19,8 @@ const {
 } = require('./dom.cjs');
 const { parseMarkup, walk } = require('./render-proof/markup.cjs');
 
-const KERNEL = 'ui-kernel.js';
+/** What the Management scripts use of the page, in the order of index.html. */
+const SHARED = Object.freeze(['ui-kernel.js', 'confirmation-words.js', 'confirmation.js']);
 
 /** The Management scripts index.html loads, in document order, as file names. */
 function managementScripts(html = publicSource('index.html')) {
@@ -29,15 +30,23 @@ function managementScripts(html = publicSource('index.html')) {
 }
 
 /**
- * Runs the kernel and the Management scripts into one page whose globals are `globals` (or an
- * existing vm context) and returns that context.
+ * Runs SHARED and the Management scripts into one page whose globals are `globals` (or an existing vm
+ * context) and returns that context.
  */
 function loadManagementPage(globals = {}) {
   const context = vm.isContext(globals) ? globals : vm.createContext(globals);
-  loadPublicScript(KERNEL, context);
-  for (const name of managementScripts()) loadPublicScript(name, context);
+  for (const name of [...SHARED, ...managementScripts()]) loadPublicScript(name, context);
   return context;
 }
+
+/** env.createConfirmation as the page entry of management.js builds it, for a page that loaded SHARED. */
+const confirmationFor =
+  ({ window, document }) =>
+  use =>
+    window.ThreatlintConfirmation.createConfirmation(
+      { document, window, setTimeout, clearTimeout },
+      use,
+    );
 
 class FormAwareElement extends FakeElement {
   get elements() {
@@ -151,7 +160,9 @@ function organizationPage({
   loadManagementPage({
     ...{ document, confirm, window, location: { replace: () => {} }, FormData: class {} },
     ...{ CustomEvent: DetailEvent, Event, URL, URLSearchParams, AbortController },
-    ...{ setTimeout, clearTimeout, console },
+    // A page that still waits for somebody when its test ends keeps no test run alive.
+    setTimeout: (...timer) => setTimeout(...timer).unref(),
+    ...{ clearTimeout, console },
   });
   const section = name =>
     document.dispatchEvent(
@@ -165,6 +176,8 @@ function organizationPage({
 }
 
 module.exports = {
+  SHARED,
+  confirmationFor,
   organizationPage,
   FormAwareElement,
   aggregateForm,

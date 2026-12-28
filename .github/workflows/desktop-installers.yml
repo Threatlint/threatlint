@@ -73,6 +73,7 @@ jobs:
           SIGN_IN: ${{ vars.THREATLINT_SUPABASE_SIGN_IN }}
           SUPABASE_URL: ${{ vars.THREATLINT_SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.THREATLINT_SUPABASE_PUBLISHABLE_KEY }}
+          CONFIRM_URL: ${{ vars.THREATLINT_CONFIRM_URL }}
         run: node scripts/write-bundled-org.cjs --require
       # Asks that project whether people can sign in to it, before anything is packaged: every
       # self-updating install takes the release, and nobody gets past the login page of a wrong one.

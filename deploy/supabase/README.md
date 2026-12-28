@@ -27,7 +27,7 @@ The first two create:
 | schema `threatlint_private` | Helper functions. Never add it to Exposed schemas. |
 | bucket `threatlint-reports` | Private. 32 MiB a file. Markdown, PDF and Word only. |
 
-A fourth migration, [migrations/0004_threatlint_organizations.sql](migrations/0004_threatlint_organizations.sql), applied after the first three (it does not need 0003), replaces this library with GitHub sign-in and organizations; once it is applied, 0001 and 0003 refuse to run again. Do not apply it to a project members use until a Threatlint release supports it: see [step 8](#8-organizations-migration-0004). A fifth, [migrations/0005_threatlint_organization_data.sql](migrations/0005_threatlint_organization_data.sql), adds the organizations' connections and settings to it: see [Connections and settings](#connections-and-settings-migration-0005). A sixth, [migrations/0006_threatlint_organization_decisions.sql](migrations/0006_threatlint_organization_decisions.sql), adds their triage decisions: see [Triage decisions](#triage-decisions-migration-0006). A seventh, [migrations/0007_threatlint_found_counts.sql](migrations/0007_threatlint_found_counts.sql), counts how often each finding was found: see [Found counts](#found-counts-migration-0007). An eighth, [migrations/0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql), lets the members of a GitHub organization into the Threatlint organization it is connected to: see [Members of a GitHub organization](#members-of-a-github-organization-migration-0008). A ninth, [migrations/0009_threatlint_organization_model.sql](migrations/0009_threatlint_organization_model.sql), lets an administrator choose the organization's model: see [The organization's model](#the-organizations-model-migration-0009). A tenth, [migrations/0010_threatlint_web_organizations.sql](migrations/0010_threatlint_web_organizations.sql), is for a web app that uses the same organizations: see [Organizations in the web app](#organizations-in-the-web-app-migration-0010). An eleventh, [migrations/0011_threatlint_web_model.sql](migrations/0011_threatlint_web_model.sql), lets an administrator allow such a web app to use the organization's model, and lets only confirmed people open saved keys: see [The organization's model in the web app](#the-organizations-model-in-the-web-app-migration-0011). A twelfth, [migrations/0012_threatlint_confirmed_configuration.sql](migrations/0012_threatlint_confirmed_configuration.sql), lets only confirmed administrators in the desktop app change connections and the model: see [Who may change connections and the model](#who-may-change-connections-and-the-model-migration-0012).
+A fourth migration, [migrations/0004_threatlint_organizations.sql](migrations/0004_threatlint_organizations.sql), applied after the first three (it does not need 0003), replaces this library with GitHub sign-in and organizations; once it is applied, 0001 and 0003 refuse to run again. Do not apply it to a project members use until a Threatlint release supports it: see [step 8](#8-organizations-migration-0004). A fifth, [migrations/0005_threatlint_organization_data.sql](migrations/0005_threatlint_organization_data.sql), adds the organizations' connections and settings to it: see [Connections and settings](#connections-and-settings-migration-0005). A sixth, [migrations/0006_threatlint_organization_decisions.sql](migrations/0006_threatlint_organization_decisions.sql), adds their triage decisions: see [Triage decisions](#triage-decisions-migration-0006). A seventh, [migrations/0007_threatlint_found_counts.sql](migrations/0007_threatlint_found_counts.sql), counts how often each finding was found: see [Found counts](#found-counts-migration-0007). An eighth, [migrations/0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql), lets the members of a GitHub organization into the Threatlint organization it is connected to: see [Members of a GitHub organization](#members-of-a-github-organization-migration-0008). A ninth, [migrations/0009_threatlint_organization_model.sql](migrations/0009_threatlint_organization_model.sql), lets an administrator choose the organization's model: see [The organization's model](#the-organizations-model-migration-0009). A tenth, [migrations/0010_threatlint_web_organizations.sql](migrations/0010_threatlint_web_organizations.sql), is for a web app that uses the same organizations: see [Organizations in the web app](#organizations-in-the-web-app-migration-0010). An eleventh, [migrations/0011_threatlint_web_model.sql](migrations/0011_threatlint_web_model.sql), lets an administrator allow such a web app to use the organization's model, and lets only confirmed people open saved keys: see [The organization's model in the web app](#the-organizations-model-in-the-web-app-migration-0011). A twelfth, [migrations/0012_threatlint_confirmed_configuration.sql](migrations/0012_threatlint_confirmed_configuration.sql), lets only confirmed administrators in the desktop app change connections and the model: see [Who may change connections and the model](#who-may-change-connections-and-the-model-migration-0012). A thirteenth, [migrations/0013_threatlint_confirmations.sql](migrations/0013_threatlint_confirmations.sql), lets both apps ask them for such a change on a page of its own: see [The confirmation page](#the-confirmation-page-migration-0013).
 
 ## 0. Before you start
 
@@ -41,7 +41,7 @@ Use a project for this library only, or one whose other users you trust with the
 | Providers | Authentication → Sign In / Providers | Only **Email** enabled; every unused provider off |
 | CAPTCHA | Authentication → Attack Protection | **Enable CAPTCHA protection** off (Threatlint cannot solve one) |
 | Email sender | Authentication → Emails → SMTP Settings | Custom SMTP for a team |
-| Site URL | Authentication → URL Configuration | The project's own address, and no Redirect URLs. Never the web app: [The Site URL](#the-site-url) |
+| Site URL | Authentication → URL Configuration | The project's own address, and no Redirect URLs but that of a [confirmation page](#the-confirmation-page-migration-0013). Never the web app: [The Site URL](#the-site-url) |
 
 The built-in email sender mails only the members of your Supabase organization's team, about 2 messages an hour. For any other address, set up custom SMTP and raise **Authentication → Rate Limits → emails sent per hour** to fit the team.
 
@@ -553,7 +553,7 @@ It adds what the web gateway may ask: what somebody's access to an organization 
 
    Both commands name the project and ask before they change anything: answer `y`, as Enter alone means no. Go on only when each has reported success.
 
-`--no-verify-jwt` is right for this function and for `threatlint-credentials-web` ([migration 0011](#the-organizations-model-in-the-web-app-migration-0011)) only: their callers have a ticket and no JWT of Supabase. This one refuses whatever comes without a valid ticket before it asks GitHub anything. Never use the option for `threatlint-github` or `threatlint-credentials`.
+`--no-verify-jwt` is right only for this function, for `threatlint-credentials-web` ([migration 0011](#the-organizations-model-in-the-web-app-migration-0011)) and for `threatlint-credentials-page` ([migration 0013](#the-confirmation-page-migration-0013)): the callers of the first two have a ticket and no JWT of Supabase, and the third answers a browser. This one refuses whatever comes without a valid ticket before it asks GitHub anything. Never use the option for `threatlint-github` or `threatlint-credentials`.
 
 The repository's tests run the function against a GitHub, a database and a sign-in service in memory, so try it once in your project: connect a GitHub organization made for that, let a second account that is a member of it sign in to the web app, and take that account out of the GitHub organization again.
 
@@ -620,7 +620,7 @@ A set of reviews that runs has the key already and keeps it in memory until it e
 
 Members' desktop apps send source code and findings where the organization's connections say. Until migration 0012, whoever had the web gateway's login could change these connections, in the name of any administrator or with an account that they made one. Then members' apps would send their work to an address or an account of that person. **Apply it to every project that has migration 0010.**
 
-Since 0012 only an administrator whose role is [confirmed](#the-organizations-model-in-the-web-app-migration-0011) changes connections, their default, the organization's model and settings, and only in the desktop app. That includes removing a connection. The web app changed none of these before either, so nobody misses anything there. Any administrator can still end the model on the web.
+Since 0012 only an administrator whose role is [confirmed](#the-organizations-model-in-the-web-app-migration-0011) changes connections, their default, the organization's model and settings, and only in the desktop app. That includes removing a connection. The web app changed none of these before either, so nobody misses anything there. Any administrator can still end the model on the web. With [migration 0013](#the-confirmation-page-migration-0013) the web app can ask for these changes, and the administrator confirms them on a page of its own.
 
 On a computer where somebody has not used the desktop app yet, it opens the organization that they opened last. Since 0012 only their own desktop app sets that, not the web app: otherwise the gateway's login could make it an organization of a stranger, with the same name and a model of the stranger.
 
@@ -680,6 +680,88 @@ order by e.id desc;
 4. Somebody had the gateway's login, or the account of an administrator. Cut the gateway off as in [Connect the web gateway](#connect-the-web-gateway), and look there at who was added.
 
 Leave the migration applied.
+
+### The confirmation page (migration 0013)
+
+Since [migration 0012](#who-may-change-connections-and-the-model-migration-0012) the web app cannot change an organization's connections or model, or confirm a member: its server only says who somebody is, and whoever breaks into it could say anything. With this step it can ask. Both apps then keep a request in the project, which holds for 15 minutes, and open the **confirmation page**: a small page on a host of its own, where the administrator signs in themselves, sees what the request does, and confirms it. A key is typed there and nowhere else, so neither app sees it while you type it, and it is saved encrypted. Afterwards the desktop apps of the members who can start work receive it for a review, and the web app's server does only when you tick that it may use it. So replace a key after a leak of that server, or when such a member leaves.
+
+You need the [credential service](#saved-tokens-the-credential-service) and migration 0012, with its query for changes from before. The steps can be done one at a time: until the last one, both apps work as before.
+
+**1. Publish the page.** It is a folder of files without a server, `web/confirm/`. Any host works that serves them from a **host name of its own**, over https, with the headers of the file `_headers`. Nothing else may be on that host, and the web app's server must have no way to change it. With Cloudflare Pages:
+
+- Turn on two-factor sign-in for the account first. Whoever can change this page, its DNS name or the branch it is built from can act as every administrator who signs in there.
+- Create a project from the repository, with `main` as the production branch, the build command `node web/scripts/confirm-page.cjs --out dist-confirm` and the output directory `dist-confirm`. It needs no package.
+- Set two build variables, both public: `THREATLINT_SUPABASE_URL` and `THREATLINT_SUPABASE_PUBLISHABLE_KEY`. The build refuses a secret key.
+- Add the host name there, then its CNAME record at your DNS provider. Look at the headers with `curl -sSI https://<host of the page>/`: `Content-Security-Policy` has to name your project.
+
+**2. Deploy the page's function**, `threatlint-credentials-page`. It uses the key of the credential service, which it finds in the project's secrets. Tell it where the page is, as an origin: no path, and no slash at the end. From the root of this repository:
+
+```sh
+supabase secrets set THREATLINT_CONFIRM_ORIGIN=https://<host of the page> --remote=<ref>
+supabase functions deploy threatlint-credentials-page --no-verify-jwt --remote=<ref> --workdir deploy --use-api
+```
+
+Both commands name the project and ask before they change anything: answer `y`, as Enter alone means no. `--no-verify-jwt` is right here, as for the two functions of the web app: a browser asks first whether it may, and has no sign-in in that question. The function answers only this one origin, and the database checks the person's sign-in on every call. The other functions need not be deployed again. Then ask it as the page does. It has to answer `204` with `Access-Control-Allow-Origin: https://<host of the page>`; with `403`, the origin is missing or not the same:
+
+```sh
+curl -sSi -X OPTIONS -H 'Origin: https://<host of the page>' -H 'Access-Control-Request-Method: POST' https://<ref>.supabase.co/functions/v1/threatlint-credentials-page
+```
+
+**3. Apply the migration.** Apply it after 0012, as the `postgres` role, the same way: paste [0013_threatlint_confirmations.sql](migrations/0013_threatlint_confirmations.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0013_threatlint_confirmations.sql`. Without 0012 it refuses and changes nothing, and so it does after 5 seconds when the project is too busy: apply it again. It adds three tables and replaces nothing. It ends with the same checks, and `schema_version` then has a row `0013`. You can apply it again at any time, and 0002 and 0006 to 0012 after it.
+
+**4. Let people sign in on the page.** Under **Authentication → URL Configuration → Redirect URLs** add exactly `https://<host of the page>/`, with the slash and without a `*`. Leave the Site URL as it is. Then check it as under [The Site URL](#the-site-url), with a third address. The three rows have to show the Site URL twice, and the page only for its own:
+
+```sh
+start='https://<ref>.supabase.co/auth/v1/authorize?provider=github&code_challenge_method=s256&code_challenge=check-of-the-site-url-check-of-the-site-url'
+for to in '' '&redirect_to=https://<host of the web app>/' '&redirect_to=https://<host of the page>/'; do
+  curl -sS -o /dev/null -w '%{http_code}\n' "$start$to"
+done
+```
+
+```sql
+select created_at, referrer from auth.flow_state order by created_at desc limit 3;
+```
+
+**5. Tell the apps.** Set `THREATLINT_CONFIRM_URL=https://<host of the page>/` in the web server's environment and update the server. For the desktop releases, set the repository variable of the same name before you build one. An organization's own configuration names it as `supabaseConfirmUrl`. **Put that into the Parameter Store parameter only when every Threatlint command line in use knows it**: an older one refuses a configuration with a name that it does not know.
+
+**6. Try it once**, with an organization and a key made for that, as the repository's tests run the function in Node and the migration on PostgreSQL, not on Supabase:
+
+- In the desktop app, add a model service to the organization. On the page, enter its key, choose a model, and tick that it is used for the reviews of everybody, but not that the web app may use it.
+- In the web app, choose **Allow it on the web** under **Settings → General**, and confirm that. Run a small review on the web, then one on the desktop.
+- In the desktop app, replace the key without the tick for the web app. The next review on the web has to be refused.
+- In the web app, confirm a member under **Settings → Access**. Cancel a request. Leave one for 15 minutes, and see that it is refused.
+
+**What it does not stop.** Somebody who has the web app's server can still show a page of their own that asks for a key, or ask for something else than the person clicked. So tell your administrators: type a key only on `<host of the page>`, read what the page says each time, and take an address or an account from your own notes or from the person, never from the web app.
+
+**Turn it off.** Take `THREATLINT_CONFIRM_URL` and `supabaseConfirmUrl` away again, and the Redirect URL. The desktop app then makes changes itself, as before, and the web app makes none. Leave the migration applied.
+
+**After a leak of the page's host**, or when somebody else could change the page, its DNS name or its branch:
+
+1. Remove the page from the Redirect URLs. From then on nobody can sign in there.
+2. End every sign-in, also those that have only begun. Everybody signs in again. An access token from before works until it expires, after an hour unless you changed that, so do this step and the next again after that time:
+
+   ```sql
+   delete from auth.flow_state;
+   delete from auth.sessions;
+   ```
+
+3. Such a page could do everything that the administrators who opened it can. This lists what was confirmed, the newest first. It only reads:
+
+   ```sql
+   select a.answered_at, o.slug, p.login as confirmed_by, r.kind,
+     case when r.on_web then 'web app' else 'desktop app' end as asked_in,
+     (select string_agg(v.name || ' = ' || v.value, ', ' order by v.name)
+       from threatlint_private.confirmation_request_values v where v.request_id = r.id) as what
+   from threatlint_private.confirmation_answers a
+     join threatlint_private.confirmation_requests r on r.id = a.request_id
+     join threatlint_private.organizations o on o.id = r.org_id
+     left join threatlint_private.people p on p.github_id = a.answered_by
+   where a.confirmed
+   order by a.answered_at desc;
+   ```
+
+   A sign-in from there needs no request to change something, so go through every change of that time as well: connections and models with the query of [migration 0012](#who-may-change-connections-and-the-model-migration-0012), and confirmed members with the last query of [Connect the web gateway](#connect-the-web-gateway), step 8.
+4. Count every key that was typed there in that time as leaked, and every saved key of the organizations of whoever signed in there: revoke each at its service and save a new one.
 
 ### Sign-in with GitHub only
 
@@ -753,7 +835,7 @@ The web app's server must never receive a Supabase sign-in: with one, it is that
 Set this in every project that a web app or its gateway uses, before you rely on [migration 0011](#the-organizations-model-in-the-web-app-migration-0011):
 
 1. **Authentication → URL Configuration → Site URL:** the project's own address, `https://<ref>.supabase.co`. Threatlint needs no page there. Only a sign-in that failed or took too long ends there, and the person starts again in the desktop app. Take another address only when all of this holds: neither the web app nor anything else on its server answers on that host, nobody but you can put pages there, and no page there sends a visitor on to another address. Another path or port on the web app's host is not enough.
-2. **Redirect URLs:** none. Remove the web app, `localhost`, `**` and every other entry. Threatlint's loopback address needs none.
+2. **Redirect URLs:** none, or only the address of the [confirmation page](#the-confirmation-page-migration-0013) once you have it. Remove the web app, `localhost`, `**` and every other entry. Threatlint's loopback address needs none.
 3. Check it, with GitHub sign-in on. This starts two sign-ins and finishes neither: one names no address, the other the web app's. Each has to print `302`:
 
    ```sh
@@ -902,7 +984,7 @@ The limits live in one row of `threatlint_private.settings`. The defaults: 200 r
 update threatlint_private.settings set members_per_org = 1000;
 ```
 
-Migration 0005 adds three to the same row: `integrations_per_org` (50 connections), `config_changes_per_org_per_day` (200 changes of connections and settings, and choices of the organization's model; with migration 0011 an organization can also allow its model on the web that many times a day) and `changes_per_group` (100,000 such changes in all, as each keeps a row). Migration 0006 adds `decisions_per_org_per_day` (5,000 triage decisions), and `changes_per_group` bounds all decisions of an organization too; one person may record a third of either. It also limits the room that decisions take, as none is ever deleted: `decision_bytes_per_org` (500 MiB), `decision_bytes_per_person` (100 MiB in all organizations together) and `decision_bytes_per_report` (48 MiB, of which one person may use a third). A usual decision counts 3 to 5 KiB: its bytes, and 512 for each row it may add, two for each finding. Nothing frees this room, so raise a limit when somebody who triages a lot reaches it. A decision that the first form of 0006 recorded, before these limits, counts nothing. Migration 0008 adds `github_links_per_project` (200 connected GitHub organizations), `github_links_per_person` (3 made by one person) and `daily_new_github_links` (20 new ones a day across the project, of which one person may make a third; those disconnected again count too).
+Migration 0005 adds three to the same row: `integrations_per_org` (50 connections), `config_changes_per_org_per_day` (200 changes of connections and settings, and choices of the organization's model; with migration 0011 an organization can also allow its model on the web that many times a day, and with 0013 ask for that many confirmations, in the web app and in the desktop app each) and `changes_per_group` (100,000 such changes in all, as each keeps a row). Migration 0006 adds `decisions_per_org_per_day` (5,000 triage decisions), and `changes_per_group` bounds all decisions of an organization too; one person may record a third of either. It also limits the room that decisions take, as none is ever deleted: `decision_bytes_per_org` (500 MiB), `decision_bytes_per_person` (100 MiB in all organizations together) and `decision_bytes_per_report` (48 MiB, of which one person may use a third). A usual decision counts 3 to 5 KiB: its bytes, and 512 for each row it may add, two for each finding. Nothing frees this room, so raise a limit when somebody who triages a lot reaches it. A decision that the first form of 0006 recorded, before these limits, counts nothing. Migration 0008 adds `github_links_per_project` (200 connected GitHub organizations), `github_links_per_person` (3 made by one person) and `daily_new_github_links` (20 new ones a day across the project, of which one person may make a third; those disconnected again count too).
 
 To stop people creating organizations, set `organizations_enabled = false`. Existing organizations keep working.
 
@@ -1043,5 +1125,6 @@ Only the publishable key belongs in the repository, and only as the Actions secr
 | "… one member may keep there" (migration 0004) | The texts of every version the member published in that organization, deleted reports included, reached their share, twice its byte quota (step 8, [Limits and organizations](#limits-and-organizations)): raise the organization's `byte_quota`, which raises every member's share, or redact the member's deleted reports there ([Deleted reports](#deleted-reports)). |
 | "… of this organization's reports …" (migration 0004) | The texts of every version of the organization's reports, deleted ones included, reached ten times its byte quota (step 8, [Limits and organizations](#limits-and-organizations)): raise the organization's `byte_quota`, or redact deleted reports there ([Deleted reports](#deleted-reports)). |
 | "… you already keep … reports across your organizations", "… this organization already holds … reports", "… would take your reports past …" or "… would take this organization past …" (migration 0004) | A quota on the current versions of live reports (step 8, [Limits and organizations](#limits-and-organizations)): members delete reports they no longer need, or you raise `person_report_quota` or `person_byte_quota` in `threatlint_private.settings`, or the organization's `report_quota` or `byte_quota`. The reports of an organization the person created and deleted keep counting toward their own quotas, and only raising those makes room for them. |
-| "Your access to … has to be confirmed first", or "Your role in … does not allow this" from an older release (migrations 0011 and 0012), also when an administrator changes a connection | The person's role was given in the web app, made higher, or given since 0010 was applied, or they were invited by username and signed in to the web app before the desktop app, and nobody has confirmed it: an administrator does that in the desktop app ([Confirm people](#the-organizations-model-in-the-web-app-migration-0011)). |
+| "Your access to … has to be confirmed first", or "Your role in … does not allow this" from an older release (migrations 0011 and 0012), also when an administrator changes a connection | The person's role was given in the web app, made higher, or given since 0010 was applied, or they were invited by username and signed in to the web app before the desktop app, and nobody has confirmed it: an administrator does that in the desktop app, or on the [confirmation page](#the-confirmation-page-migration-0013) once you have it ([Confirm people](#the-organizations-model-in-the-web-app-migration-0011)). |
+| "The library does not answer" on the [confirmation page](#the-confirmation-page-migration-0013), only when a key is saved or models are loaded | The browser was refused by `threatlint-credentials-page`: `THREATLINT_CONFIRM_ORIGIN` is missing or is not exactly the page's origin. Set it and check it as in step 2 there. |
 | "Verification failed: … is in the supabase_realtime publication" (migration 0004) | A table of 0002 or 0004 is in Realtime's publication: take it out (`alter publication supabase_realtime drop table <table>`) and apply 0004 again (step 8, [Apply it](#apply-it)). |

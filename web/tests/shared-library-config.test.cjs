@@ -15,6 +15,7 @@ const { describe, it, beforeEach, after } = require('node:test');
 const {
   sharedLibraryConfig,
   SIGN_IN_ENV,
+  CONFIRM_URL_ENV,
   PROJECT_HOST,
   PUBLISHABLE_KEY,
 } = require('../lib/shared-library/config.cjs');
@@ -28,6 +29,7 @@ const OWN_KEYS = [
   'THREATLINT_SUPABASE_PUBLISHABLE_KEY',
   'THREATLINT_SUPABASE_ALLOWED_HOSTS',
   'THREATLINT_SUPABASE_SIGN_IN',
+  'THREATLINT_CONFIRM_URL',
 ];
 const original = Object.fromEntries(OWN_KEYS.map(key => [key, process.env[key]]));
 const URL_VALUE = 'https://abcdefghijklmnopqrst.supabase.co';
@@ -133,6 +135,58 @@ describe('Feature: the shared library project is configured, off, or refused wit
     }
     // Without a project the method alone turns nothing on.
     assert.equal(sharedLibraryConfig({ THREATLINT_SUPABASE_SIGN_IN: 'github' }), null);
+  });
+
+  it('Scenario: Given the confirmation page in the environment, the home org.json or the bundled org.json when read then the first of them counts, the bundled one for its own project only, and a setup link cannot set it', () => {
+    const [environment, file, released] = ['env', 'home', 'bundled'].map(
+      name => `https://${name}.example.com/`,
+    );
+    assert.equal(ENV.supabaseConfirmUrl, CONFIRM_URL_ENV);
+    const { parseSetupCode } = require('../lib/org-config.cjs');
+    const code = Buffer.from(
+      JSON.stringify({
+        ...{ awsStartUrl: 'https://example.awsapps.com/start', awsSsoRegion: 'us-east-1' },
+        supabaseConfirmUrl: file,
+      }),
+    ).toString('base64url');
+    assert.equal(Object.hasOwn(parseSetupCode(code), 'supabaseConfirmUrl'), false);
+    const bundledFile = path.join(home, 'bundled-org.json');
+    const project = { supabaseUrl: URL_VALUE, supabasePublishableKey: KEY_VALUE };
+    const pageOf = env => sharedLibraryConfig(env).confirmUrl;
+    try {
+      fs.writeFileSync(
+        bundledFile,
+        JSON.stringify({ ...project, supabaseConfirmUrl: released.slice(0, -1) }),
+      );
+      process.env.THREATLINT_BUNDLED_ORG = bundledFile;
+      assert.equal(pageOf({}), released);
+      const own = pair('https://zzzzzzzzzzzzzzzzzzzz.supabase.co', KEY_VALUE);
+      assert.equal('confirmUrl' in sharedLibraryConfig(own), false);
+      fs.writeFileSync(
+        path.join(home, 'org.json'),
+        JSON.stringify({ ...project, supabaseConfirmUrl: file }),
+      );
+      assert.equal(pageOf({}), file);
+      assert.equal(pageOf({ [CONFIRM_URL_ENV]: environment }), environment);
+    } finally {
+      fs.rmSync(bundledFile, { force: true });
+    }
+  });
+
+  it('Scenario: Given a confirmation page that is not an https origin when read then the library is refused with the setting, and the value is not echoed', () => {
+    for (const value of [
+      ...['http://page.example.org', 'https://page.example.org/x', 'page.example.org'],
+      ...['https://page.example.org/?x=1', 'https://page.example.org/#x'],
+      ...['https://page.example.org?', 'https://someone@page.example.org/'],
+      ...['https://page.example.org\\@other.example', 'https://a.example https://b.example'],
+    ]) {
+      const { error, ...rest } = sharedLibraryConfig(
+        pair(URL_VALUE, KEY_VALUE, { [CONFIRM_URL_ENV]: value }),
+      );
+      assert.deepEqual(rest, {}, value);
+      assert.match(error, /^Check the confirmation page \(THREATLINT_CONFIRM_URL or/);
+      assert.equal(error.includes(value), false);
+    }
   });
 
   it('Scenario: Given the release check when it validates a project then the same host and key rules are exported', () => {

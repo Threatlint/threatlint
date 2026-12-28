@@ -2,8 +2,9 @@
 
 // Settings > General: which model runs the person's reviews. Two cards: the model the open
 // organization chose (GET /api/organization-model, which holds no secret) and the person's own,
-// with its setup. On the web the first runs only while an administrator of the organization allows it,
-// which is done in the desktop app; here it can only be ended. This module owns the person's model preferences and session keys (state.preferences,
+// with its setup. On the web the first runs only while an administrator of the organization allows it:
+// here on the confirmation page (confirmation.js), without that page in the desktop app. Ending it needs
+// neither. This module owns the person's model preferences and session keys (state.preferences,
 // state.credentials), says what every request names (runSettings) and how the pages call the model.
 // Nothing applies before its button is pressed, a typed key stays in page memory, and neither card
 // ever stands in for the other. app.js creates it before the workbench-*.js slices.
@@ -171,6 +172,14 @@
   // The answer of GET /api/organization-model, { error }, or null until the first one.
   let organizationStatus = null;
   let statusRead = 0;
+  // On the web, for an administrator who may allow that model: { organization, from }, the open
+  // organization as its connections answer it and the choice of its model that counts now. Else null.
+  let toAllow = null;
+  const confirmation = window.ThreatlintConfirmation.createConfirmation(env, {
+    api: (path, { body, ...options } = {}) =>
+      request(path, { ...options, ...(body ? { body: JSON.stringify(body) } : {}) }),
+    organization: () => toAllow?.organization ?? null,
+  });
   // While the setup of the own card is open: { family: whether the Claude question was answered }.
   let setup = null;
   let saving = false;
@@ -453,7 +462,9 @@
     return {
       title,
       lines: [
-        'Allow it in the Threatlint desktop app, in Settings → Integrations.',
+        confirmation.host()
+          ? `You confirm it on ${confirmation.host()}.`
+          : 'Allow it in the Threatlint desktop app, in Settings → Integrations.',
         `This server then receives ${name}’s ${service} key for each review, and does not save it.`,
       ],
     };
@@ -533,6 +544,8 @@
     const { allowed, canStop } = organizationStatus?.web || {};
     $('organization-model-stop').hidden = !(web && allowed && canStop);
     $('organization-model-stop').disabled = saving;
+    $('organization-model-allow').hidden = !(blocked() && confirmation.host());
+    $('organization-model-allow').disabled = saving;
     $('organization-model-retry').hidden = !organizationStatus?.error;
   }
   function renderOwn() {
@@ -588,6 +601,19 @@
     renderOrganization();
     renderOwn();
   }
+  /** What allowing the model needs, from the connections: null for who cannot, or when they are not read. */
+  async function readToAllow() {
+    const { web, organization: open } = organizationStatus;
+    if (!blocked() || !web || !open.canChange || viewer()) return null;
+    try {
+      const { organization: confirms, organizationModel } = await request(
+        '/api/shared-library/connections',
+      );
+      return organizationModel && { organization: confirms, from: organizationModel.id };
+    } catch {
+      return null;
+    }
+  }
   /** Reads the organization's model again. What an earlier answer said stays when the read fails. */
   async function loadOrganization() {
     if (!organization()) return;
@@ -602,12 +628,47 @@
     organizationStatus = answer;
     updateProviderDisplay();
     render();
+    const allowing = await readToAllow();
+    if (read !== statusRead) return;
+    toAllow = allowing;
+    render();
+  }
+
+  /** The error line is in the own card, which a suspended administrator does not have. */
+  function sayFailure({ message }) {
+    if ($('settings-form').hidden) toast(message, true);
+    else $('settings-error').textContent = message;
+  }
+  /** Asks for the use of the organization's model by the web app, which the person confirms on the page. */
+  async function allowOnWeb() {
+    if (saving || !toAllow) return;
+    const { name } = organization();
+    const { organization: confirms, from } = toAllow;
+    const place = `/api/shared-library/connections/web-model?organization=${encodeURIComponent(confirms.id)}`;
+    const body = JSON.stringify({ allowed: true, from });
+    // In the click itself, which may open a tab.
+    const confirmed = confirmation.follow(request(place, { method: 'POST', body }));
+    saving = true;
+    $('settings-error').textContent = '';
+    $('model-status').textContent = `Waiting for your answer on ${confirmation.host()}…`;
+    render();
+    const failure = await confirmed.then(
+      () => null,
+      error => error,
+    );
+    saving = false;
+    await loadOrganization();
+    $('model-status').textContent = failure ? '' : `The web app may use the model of ${name} now.`;
+    render();
+    if (failure) sayFailure(failure);
+    const allow = $('organization-model-allow');
+    (allow.hidden ? $('organization-model-card') : allow).focus();
   }
 
   /** Ends the use of the organization's model by the web app, for every member. */
   async function stopOnWeb() {
     const { id, name } = organization();
-    const question = `Stop using the model of ${name} on the web? This applies to every member, until an administrator allows it again in the desktop app. Reviews that already run can finish.`;
+    const question = `Stop using the model of ${name} on the web? This applies to every member, until an administrator allows it again. Reviews that already run can finish.`;
     if (saving || !window.confirm(question)) return;
     saving = true;
     $('settings-error').textContent = '';
@@ -634,9 +695,7 @@
     if (failure) {
       // The role may have changed, or it was stopped and only the answer is missing.
       await loadOrganization();
-      // The error line is in the own card, which a suspended administrator does not have.
-      if ($('settings-form').hidden) toast(failure.message, true);
-      else $('settings-error').textContent = failure.message;
+      sayFailure(failure);
     }
     const stop = $('organization-model-stop');
     (stop.hidden ? $('organization-model-card') : stop).focus();
@@ -1112,6 +1171,7 @@
     $('organization-model-change').addEventListener('click', () => showSettingsSection('models'));
     $('organization-model-own').addEventListener('click', useOwn);
     $('organization-model-stop').addEventListener('click', stopOnWeb);
+    $('organization-model-allow').addEventListener('click', allowOnWeb);
     $('organization-model-retry').addEventListener('click', loadOrganization);
     $('own-model-use').addEventListener('click', useOwn);
     $('own-model-change').addEventListener('click', openSetup);

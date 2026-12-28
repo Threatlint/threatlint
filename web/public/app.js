@@ -10,9 +10,10 @@
 // owns and receives.
 (createWorkbench => {
   // What boot() looks up before it creates anything, as [namespace, function it holds, file]: the
-  // kernel, which createWorkbench binds as its first statement, and the shell's modules, which
-  // index.html loads just before app.js.
+  // kernel, which createWorkbench binds as its first statement, the confirmation that model-settings.js
+  // uses, and the shell's modules, which index.html loads just before app.js.
   const KERNEL = ['ThreatlintKernel', 'el', 'ui-kernel.js'];
+  const CONFIRMATION = ['ThreatlintConfirmation', 'createConfirmation', 'confirmation.js'];
   const MODULES = [
     ['ThreatlintModelSettings', 'createModelSettings', 'model-settings.js'],
     [
@@ -41,7 +42,7 @@
     // A script that did not load (missing, blocked), or a module of another shape (its namespace
     // without its factory), stops the boot visibly, once, before anything runs. Without the kernel
     // this is only the shell's error: the scripts that read it as they load throw their own.
-    const missing = [KERNEL, ...MODULES]
+    const missing = [KERNEL, CONFIRMATION, ...MODULES]
       .filter(([namespace, name]) => typeof env.window[namespace]?.[name] !== 'function')
       .map(([, , file]) => file);
     if (missing.length) {

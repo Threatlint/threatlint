@@ -5,13 +5,15 @@
  * desktop app has one for its computer. A set works for one GitHub account number and one browser session
  * from its first use to its end, and nothing in a request can change that.
  *
- *   createModuleSets({ link, names, lookup, project, onAccessChanged, pausedText, now, timers, log, limits }) -> {
+ *   createModuleSets({ link, names, lookup, project, page, onAccessChanged, pausedText, now, timers, log,
+ *                      limits }) -> {
  *     setFor({ tokenHash, githubId, organization, isLive }) -> set
  *     end(tokenHash)     the browser session has ended: its set is closed, and what it knew is forgotten
  *     replace(tokenHash, next)   another browser session goes on for this one: what the person chose goes with it
  *     reset(tokenHash)   the set forgets which organization a step opened: the browser session did not change
  *     close() }
- *   link is createProjectLink()'s, names createGitHubNames()', lookup createGitHubLookup()'s.
+ *   link is createProjectLink()'s, names createGitHubNames()', lookup createGitHubLookup()'s. page is the
+ *   address of the confirmation page, or null: then nobody is confirmed here
  *   tokenHash, githubId, organization and isLive() come from the verified browser session.
  *   onAccessChanged(organization, tokenHash) is told of each change that may have ended somebody's access
  *   (../shared-library/access-changes.cjs), and in which session it was made
@@ -52,6 +54,7 @@ function createModuleSets({
   names,
   lookup,
   project,
+  page = null,
   onAccessChanged = async () => {},
   pausedText,
   now = Date.now,
@@ -80,7 +83,8 @@ function createModuleSets({
     const check = createGithubAccessCheck(common);
     const organizations = createOrganizations({ ...told, access: check, pausedText, timers });
     const members = createOrganizationMembers({
-      ...{ ...told, organizations, lookup: finds.forPerson(githubId), confirms: false },
+      ...{ ...told, organizations, lookup: finds.forPerson(githubId), page },
+      confirms: false,
     });
     const githubAccess = createGithubAccess({ ...told, organizations, check });
     const parts = [organizations, members, githubAccess];
@@ -153,7 +157,7 @@ function createModuleSets({
       }),
       members: Object.freeze(
         Object.fromEntries(
-          ['list', 'find', 'add', 'invite', 'revoke', 'setRole', 'remove'].map(name => [
+          ['list', 'find', 'add', 'invite', 'revoke', 'setRole', 'confirm', 'remove'].map(name => [
             name,
             answered(options => members[name](options)),
           ]),

@@ -36,6 +36,7 @@ const ENV = Object.freeze({
   SIGN_IN: '${{ vars.THREATLINT_SUPABASE_SIGN_IN }}',
   SUPABASE_URL: '${{ vars.THREATLINT_SUPABASE_URL }}',
   SUPABASE_KEY: '${{ secrets.THREATLINT_SUPABASE_PUBLISHABLE_KEY }}',
+  CONFIRM_URL: '${{ vars.THREATLINT_CONFIRM_URL }}',
 });
 const FROM_MAIN = "github.repository_id == '1437248528' && github.ref == 'refs/heads/main'";
 const URL_VALUE = 'https://abcdefghijklmnopqrst.supabase.co';
@@ -129,7 +130,7 @@ describe('Feature: the release workflows run the org.json step where the plan pl
       assert.ok(steps[index + 1].name.startsWith(after), steps[index + 1].name);
     });
 
-    it(`Scenario: Given ${name} when the step's env is read then it is exactly the sign-in and URL variables and the key secret`, () => {
+    it(`Scenario: Given ${name} when the step's env is read then it is exactly the sign-in and address variables and the key secret`, () => {
       const { step } = stepsOf(name, job);
       assert.deepEqual(step.env, ENV);
     });
@@ -328,6 +329,17 @@ describe('Feature: the script writes org.json only for a valid GitHub project', 
     });
     assert.equal(result.status, 1);
     assert.equal(result.written, null);
+  });
+
+  it('Scenario: Given a confirmation page when the step runs then org.json has it, and one that is no https origin fails without being repeated', () => {
+    const page = 'https://confirm.example.com';
+    const { status, written } = run(valid({ CONFIRM_URL: ` ${page} ` }));
+    assert.equal(status, 0);
+    assert.equal(JSON.parse(written).supabaseConfirmUrl, `${page}/`);
+    const values = valid({ CONFIRM_URL: `${page}/secret-path` });
+    const refused = run(values);
+    assertRefused(refused, MESSAGES.page, values);
+    assert.equal(refused.stdout.includes('secret-path'), false);
   });
 
   it('Scenario: Given github and a key that is not a publishable key when the step runs then it fails without echoing the key', () => {

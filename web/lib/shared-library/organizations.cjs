@@ -216,7 +216,7 @@ function organizationFailure(error, { step = '', name = null, login = null } = {
         );
       if (isNotConfirmed(error))
         return refusal(
-          `Your access to ${org} has to be confirmed first. An administrator of ${org} does that in the Threatlint desktop app, in Settings → Access.`,
+          `Your access to ${org} has to be confirmed first. Another administrator of ${org} does that in Settings → Access.`,
           403,
           'not_confirmed',
         );
