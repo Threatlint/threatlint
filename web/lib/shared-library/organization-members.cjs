@@ -12,12 +12,15 @@
  *   invite({ organization, login, role })   an invitation for whoever signs in with that username
  *   revoke({ organization, invitation })    an open invitation, or one bound but not accepted yet
  *   setRole({ organization, member, role }), remove({ organization, member })
+ *   confirm({ organization, member, role })  says that this person has the role that the page shows
  *   settle(), close()
  *
  * All but find() answer the members answer, read again after a change:
  *
- *   { organization: { id, name }, role, members: [member], invitations?: [invitation], notice? }
- *   member      { githubId, login, name, role, via, invitation, addedBy, addedAt, accepted, paused, you }
+ *   { organization: { id, name }, role, canConfirm, members: [member], invitations?: [invitation],
+ *     notice? }
+ *   member      { githubId, login, name, role, via, invitation, addedBy, addedAt, accepted, paused, you,
+ *                 confirmed }
  *   invitation  { id, login, role, invitedBy, createdAt, expiresAt }
  *
  * role is the caller's own as the project has it now, which may be newer than the status's.
@@ -28,6 +31,13 @@
  * the linked GitHub organization, github-access.cjs) or null. Adding such a member makes the membership
  * a lasting one with the chosen role, accepted already. paused is true for one whom GitHub does not
  * confirm now, so that they have no access; null when that is not told: to anyone but an administrator.
+ * confirmed is false for an accepted administrator or analyst whose role was given in the web app or made
+ * higher, and that no administrator has confirmed: they cannot use the saved keys until one does
+ * (deploy/supabase/organizations-contract.md §17). It is null where that is not told: for others to anyone
+ * but an administrator, for somebody who has not accepted, and in a project without migration 0011.
+ * canConfirm says whether the caller can: a confirmed administrator who was not added by GitHub, in the
+ * desktop app. The web app confirms nobody, as its server could then give itself every key: confirms is
+ * false there.
  *
  * Every call names its organization and is refused 409 organization_changed unless that one is open
  * here. It runs in the session's queue, so nothing is switched under it. Refusals are HttpErrors by
@@ -278,14 +288,15 @@ function endedNotice(row, before, after) {
 
 /**
  * session is createSharedSession's, client its Supabase client, organizations createOrganizations'
- * (active(), lostAccess() and pausedRefusal()), and lookup createGitHubLookup's. onAccessChanged is told
- * of every change (access-changes.cjs).
+ * (active(), lostAccess() and pausedRefusal()), and lookup createGitHubLookup's. confirms is false in the
+ * web app. onAccessChanged is told of every change (access-changes.cjs).
  */
 function createOrganizationMembers({
   session,
   client,
   organizations,
   lookup,
+  confirms = true,
   onAccessChanged = null,
   now = Date.now,
   log = message => console.error(message),
@@ -383,13 +394,41 @@ function createOrganizationMembers({
 
   const change = (turn, { send, shown, own }) => turn.change({ send, read: turn.list, shown, own });
 
-  const answerOf = ({ open }, { role, members, invitations }, notice = null) => ({
-    organization: { id: open.id, name: open.name },
-    role,
-    members,
-    ...(invitations ? { invitations } : {}),
-    ...(notice ? { notice } : {}),
-  });
+  /** The numbers of the members whose role waits to be confirmed, or null when that is not told. */
+  async function unconfirmed({ call }) {
+    try {
+      const { people } = await call('threatlint_unconfirmed_members');
+      return new Set(people.map(({ person }) => numberOf(person?.githubId)));
+    } catch (error) {
+      // The list itself is there. A project without 0011 confirms nobody, and needs nobody confirmed.
+      if (error?.code !== 'PGRST202') turns.sayFailed('reading whose role is not confirmed', error);
+      return null;
+    }
+  }
+
+  async function answerOf(turn, { role, members, invitations }, notice = null) {
+    const { open } = turn;
+    const waiting = await unconfirmed(turn);
+    const isTold = ({ accepted, githubId, you }) =>
+      waiting && accepted && githubId && (you || role === 'administrator');
+    const shown = members.map(row => ({
+      ...row,
+      confirmed: isTold(row) ? !waiting.has(row.githubId) : null,
+    }));
+    const own = shown.find(({ you }) => you);
+    return {
+      organization: { id: open.id, name: open.name },
+      role,
+      canConfirm:
+        confirms &&
+        role === 'administrator' &&
+        own?.confirmed === true &&
+        own.via !== 'github_organization',
+      members: shown,
+      ...(invitations ? { invitations } : {}),
+      ...(notice ? { notice } : {}),
+    };
+  }
 
   // ── The calls ─────────────────────────────────────────────────────────────────────────────────
 
@@ -604,6 +643,33 @@ function createOrganizationMembers({
     });
   }
 
+  /** The role is the one that the page showed: the project refuses when it is another one by now. */
+  async function confirm({ organization, member, role } = {}) {
+    const who = await requirePerson();
+    const org = requireOrganization(organization);
+    const { githubId } = requireMember(member);
+    if (!githubId) throw refusal('Choose a person who has accepted.', 400, 'invalid_member');
+    requireRole(role);
+    return run(who, org, { step: 'confirm' }, async turn => {
+      const after = await change(turn, {
+        send: () =>
+          turn
+            .call('threatlint_confirm_member', { p_github_id: Number(githubId), p_role: role })
+            .catch(error => {
+              if (error?.code !== 'PGRST202') throw error;
+              throw refusal(
+                'This library cannot confirm people yet. The library owner has to update it.',
+                409,
+                'library_outdated',
+              );
+            }),
+        // Saying it again changes nothing, so a lost answer is asked for again.
+        shown: () => false,
+      });
+      return answerOf(turn, after);
+    });
+  }
+
   // ── Life ──────────────────────────────────────────────────────────────────────────────────────
 
   // What one person found is dropped as soon as they are signed out or replaced.
@@ -617,7 +683,10 @@ function createOrganizationMembers({
     memory = null;
   }
 
-  return { list, find, add, invite, revoke, setRole, remove, settle: turns.settle, close };
+  return {
+    ...{ list, find, add, invite, revoke, setRole, confirm, remove },
+    ...{ settle: turns.settle, close },
+  };
 }
 
 module.exports = { createOrganizationMembers };

@@ -60,6 +60,7 @@ const bodies = organization => [
   ['revoke', { organization, invitation: INVITATION }],
   ['role', { organization, member: { githubId: BOB_GITHUB.githubId }, role: 'viewer' }],
   ['remove', { organization, member: { githubId: BOB_GITHUB.githubId } }],
+  ['confirm', { organization, member: { githubId: BOB_GITHUB.githubId }, role: 'analyst' }],
 ];
 
 /** GitHub: accounts by login, or { status }; calls are the logins asked for. */
@@ -285,7 +286,9 @@ describe('Feature: who is in the organization', () => {
     project.member(acme, BOB_GITHUB, 'viewer', { accepted: false });
     const id = project.invitation(acme, 'carol-beta', 'viewer');
     const body = done(await context.get(org));
-    assert.deepEqual(Object.keys(body), ['organization', 'role', 'members', 'invitations']);
+    assert.deepEqual(Object.keys(body), [
+      ...['organization', 'role', 'canConfirm', 'members', 'invitations'],
+    ]);
     assert.deepEqual(body.organization, { id: org, name: 'Acme' });
     assert.equal(body.role, 'administrator');
     const alice = { githubId: ALICE_GITHUB.githubId, login: ALICE_GITHUB.login };
@@ -305,6 +308,7 @@ describe('Feature: who is in the organization', () => {
           accepted: true,
           paused: false,
           you: false,
+          confirmed: true,
         },
         {
           githubId: OCTOCAT.githubId,
@@ -317,6 +321,7 @@ describe('Feature: who is in the organization', () => {
           accepted: true,
           paused: false,
           you: true,
+          confirmed: true,
         },
         {
           githubId: null,
@@ -329,6 +334,7 @@ describe('Feature: who is in the organization', () => {
           accepted: false,
           paused: false,
           you: false,
+          confirmed: null,
         },
       ],
     );
@@ -403,11 +409,109 @@ describe('Feature: who is in the organization', () => {
       accepted: true,
       paused: null,
       you: true,
+      confirmed: true,
     });
     assert.deepEqual([members[1].githubId, members[1].login, members[1].via], [null, null, null]);
     failNext(context, MEMBERS, { status: 200, body: { members: 'none' } });
     refused(await context.get(context.org), 503, 'library_unavailable');
   });
+});
+
+describe('Feature: an administrator confirms a role that was given in the web app', () => {
+  const CONFIRM = 'threatlint_confirm_member';
+  const UNCONFIRMED = 'threatlint_unconfirmed_members';
+  const confirmedIn = ({ members, canConfirm }) => [
+    canConfirm,
+    ...members.map(({ login, confirmed }) => [login, confirmed]),
+  ];
+  const [alice, octocat, bob] = [ALICE_GITHUB, OCTOCAT, BOB_GITHUB].map(({ login }) => login);
+  const withBob = async (t, role) => {
+    const context = await inAcme(t, role);
+    context.project.member(context.acme, BOB_GITHUB, 'analyst', { confirmed: false });
+    const { org: organization, post } = context;
+    const confirm = (role = 'analyst', member = { githubId: BOB_GITHUB.githubId }) =>
+      post('confirm', { organization, member, role });
+    return { ...context, confirm };
+  };
+
+  it('Scenario: Given an analyst whom nobody confirmed, when an administrator confirms the role they see, then the list says so, and a second time changes nothing', async t => {
+    const context = await withBob(t);
+    const before = done(await context.get(context.org));
+    assert.deepEqual(confirmedIn(before), [true, [alice, true], [octocat, true], [bob, false]]);
+    for (let again = 0; again < 2; again++)
+      assert.deepEqual(confirmedIn(done(await context.confirm())), [
+        ...[true, [alice, true], [octocat, true], [bob, true]],
+      ]);
+    assert.deepEqual(
+      callsOf(context, CONFIRM).map(({ body }) => body),
+      Array(2).fill({
+        ...{ p_org: context.org, p_github_id: Number(BOB_GITHUB.githubId), p_role: 'analyst' },
+      }),
+    );
+    assert.equal(
+      context.project.events.filter(({ kind }) => kind === 'member_confirmed').length,
+      1,
+    );
+  });
+
+  it('Scenario: Given another role by now, somebody who waits or is no member, or no role, when they are confirmed, then it is refused and nobody is', async t => {
+    const context = await withBob(t);
+    const { project, acme, confirm } = context;
+    refused(await confirm('viewer'), 409, 'changed_meanwhile');
+    refused(await confirm(undefined, { githubId: '480938' }), 404, 'not_found');
+    refused(await confirm(undefined, { login: bob }), 400, 'invalid_member');
+    refused(await confirm('owner'), 400, 'invalid_role');
+    refused(await confirm(null), 400, 'invalid_role');
+    project.member(acme, CAROL_GITHUB, 'analyst', { accepted: false });
+    refused(await confirm(undefined, { githubId: CAROL_GITHUB.githubId }), 404, 'not_found');
+    assert.equal(
+      project.events.some(({ kind }) => kind === 'member_confirmed'),
+      false,
+    );
+  });
+
+  it('Scenario: Given an administrator who is not confirmed, or is one through GitHub alone, when they look and confirm, then they cannot, and the answer says why', async t => {
+    const context = await withBob(t);
+    const { project, acme, org, get, confirm } = context;
+    project.confirmedRoles.splice(0);
+    assert.equal(done(await get(org)).canConfirm, false);
+    refused(await confirm(), 403, 'not_confirmed');
+    project.end(acme, OCTOCAT, 'removed');
+    project.github.link(acme, { role: 'administrator' });
+    project.member(acme, OCTOCAT, 'administrator', { automatic: true });
+    await context.organizations.refresh({ now: true });
+    assert.equal(done(await get(org)).canConfirm, false);
+    refused(await confirm(), 403, 'not_lasting');
+  });
+
+  it('Scenario: Given an analyst, when they read the list, then it tells them about themselves alone', async t => {
+    const { get, org } = await withBob(t, 'analyst');
+    assert.deepEqual(confirmedIn(done(await get(org))), [
+      ...[false, [alice, null], [octocat, true], [bob, null]],
+    ]);
+  });
+
+  for (const [what, prepare, isLogged] of [
+    [
+      'a project without migration 0011',
+      ({ project }) => (project.webModelPermissions = null),
+      false,
+    ],
+    [
+      'a project that does not say who is confirmed',
+      context => failNext(context, UNCONFIRMED, DOWN),
+      true,
+    ],
+  ])
+    it(`Scenario: Given ${what}, when the list is read, then it is there, and nobody is called unconfirmed`, async t => {
+      const context = await withBob(t);
+      prepare(context);
+      assert.deepEqual(confirmedIn(done(await context.get(context.org))), [
+        ...[false, [alice, null], [octocat, null], [bob, null]],
+      ]);
+      assert.equal(context.logs.length > 0, isLogged);
+      if (!isLogged) refused(await context.confirm(), 409, 'library_outdated');
+    });
 });
 
 describe('Feature: finding a GitHub account', () => {
@@ -1146,7 +1250,7 @@ describe('Feature: a call that does not go as asked', () => {
   it('Scenario: Given the project is down, when anything is asked, then 503 in plain words, and no username reaches GitHub', async t => {
     const context = await inAcme(t);
     const { stub, org } = context;
-    for (const name of ['members', 'add_member', 'invite', 'revoke_invitation'])
+    for (const name of ['members', 'add_member', 'invite', 'revoke_invitation', 'confirm_member'])
       stub.failures[callName(`threatlint_${name}`)] = () => DOWN;
     const answers = [await context.get(org)];
     for (const [route, body] of bodies(org)) answers.push(await context.post(route, body));

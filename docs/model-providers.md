@@ -13,7 +13,7 @@ Choose one provider for your first review. Sample reports and the built-in [secu
 
 ## Before you start
 
-You need access to the model you select and permission to send it the repository's source and supporting evidence. A hosted web profile needs its own server-side configuration; it cannot use your laptop's CLI login. See [Profiles](profiles.md).
+You need access to the model you select and permission to send it the repository's source and supporting evidence. A hosted web profile needs its own server-side configuration, or your organization's model where that is allowed; it cannot use your laptop's CLI login. See [Profiles](profiles.md).
 
 ## Configure the Workbench
 
@@ -37,8 +37,15 @@ While an [organization](shared-library.md#the-organization-model) is open, a car
 
 - **Use this model** on either card switches between the two. Your choice counts for that organization only, and your own setup is kept.
 - If you never set up a model of your own, the organization's model is used.
-- An administrator chooses it under **Settings → Integrations → Model services**; **Change in Integrations** goes there.
+- An administrator chooses it in the desktop app under **Settings → Integrations → Model services**; **Change in Integrations** goes there.
 - If the organization's model cannot run, the card says why. Threatlint never uses your key in its place, nor the organization's key for your own model.
+
+**In the web app** you see this card while an organization is open that the web app [shares with the desktop app](web-app.md#organizations-in-supabase). The model runs there only when an administrator [allowed it in the desktop app](shared-library.md#the-organization-model).
+
+- Until then the card says that the organization does not allow its model on the web yet. Reviews do not start with it, and no other key is used. Ask an administrator, or set up your own model.
+- Once it is allowed, the web app's server receives the organization's key for each review and does not save it.
+- An administrator can end it on the card with **Stop using it on the web**. It is allowed and changed only in the desktop app.
+- If the service refuses the key or the model, the review that failed says so. The card in the web app does not.
 
 ### Services {#services}
 

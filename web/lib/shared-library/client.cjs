@@ -230,6 +230,7 @@ const SERVICE_NAMES = {
 /** What messages call the project's Edge Functions; another one by its own name. */
 const FUNCTION_NAMES = {
   'threatlint-credentials': 'credential service',
+  'threatlint-credentials-web': 'credential service',
   'threatlint-github': 'GitHub access service',
   'threatlint-github-web': 'GitHub access service',
 };

@@ -11,7 +11,9 @@
  *                      THREATLINT_ORGANIZATIONS_DATABASE_URL (deploy/supabase/README.md, "Connect the web
  *                      gateway")
  *
- * It throws, naming the setting and never its value, when one is missing or not usable. The database URL
+ * It throws, naming the setting and never its value, when one is missing or not usable, and when
+ * THREATLINT_SUPABASE_SECRET_KEY is set: with the secret key of the organizations' project, whoever has this
+ * server would have every key saved there. The database URL
  * holds a password, and whoever has it can act as any member of every organization:
  * - it must name the login threatlint_gateway, which can do nothing but call the gateway's functions
  * - it must check the server's certificate and name (sslmode=verify-full), except on this computer
@@ -23,6 +25,7 @@ const { sharedLibraryConfig } = require('../shared-library/config.cjs');
 
 const ORGANIZATIONS_ENV = 'THREATLINT_WEB_ORGANIZATIONS';
 const DATABASE_URL_ENV = 'THREATLINT_ORGANIZATIONS_DATABASE_URL';
+const SECRET_KEY_ENV = 'THREATLINT_SUPABASE_SECRET_KEY';
 /** A pooler of Supabase wants the project's ref after the login's name. */
 const LOGIN = /^threatlint_gateway(?:\.[a-z0-9]{1,64})?$/;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -104,6 +107,11 @@ function webOrganizationsConfig(env = process.env) {
       `${ORGANIZATIONS_ENV}=supabase needs THREATLINT_SUPABASE_URL and THREATLINT_SUPABASE_PUBLISHABLE_KEY`,
     );
   if (project.error) throw new Error(project.error);
+  // It would open and change everything there, past every check. Nothing here uses it.
+  if (String(env[SECRET_KEY_ENV] || '').trim())
+    throw new Error(
+      `${ORGANIZATIONS_ENV}=supabase does not start with ${SECRET_KEY_ENV}: a web app that shares the organizations must not have the project's secret key. Remove it from the settings of this server (docs/web-app.md).`,
+    );
   const text = String(env[DATABASE_URL_ENV] || '').trim();
   if (!text) throw new Error(`${ORGANIZATIONS_ENV}=supabase needs ${DATABASE_URL_ENV}`);
   const { url, key, host } = project;

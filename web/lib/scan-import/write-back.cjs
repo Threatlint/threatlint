@@ -209,11 +209,13 @@ const FP_KEY_VARIABLES = Object.freeze(
  */
 async function bridgeModel({ job, body, organizationModel, work }) {
   if (usesOrganizationModel(body) || (!body.provider && job.model?.organization === true)) {
-    const refuse = () =>
+    const refuse = (why = ': that needs an Anthropic key without a gateway address') =>
       fail(
-        'Semgrep false positives cannot be tuned with the organization model: that needs an Anthropic key without a gateway address. Choose your own Claude, Codex, or Copilot model for this.',
+        `Semgrep false positives cannot be tuned with the organization model${why}. Choose your own Claude, Codex, or Copilot model for this.`,
         412,
       );
+    // On the web its key goes to no other program: the Python CLI would get it in its environment.
+    if (organizationModel.fromGateway) refuse(' in the web app');
     if ((await organizationModel.chosen({ work })).provider !== 'claude') refuse();
     const settings = await organizationModel.settings({ purpose: 'review', work });
     if (settings.provider !== 'claude' || settings.baseUrl !== ANTHROPIC_API) refuse();

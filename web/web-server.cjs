@@ -25,6 +25,7 @@ const { createLiveSessions } = require('./lib/gateway/live-sessions.cjs');
 const { registerMemberRoutes } = require('./lib/gateway/member-routes.cjs');
 const { registerAccountRoutes } = require('./lib/gateway/account-routes.cjs');
 const { createMembership, pausedAccess } = require('./lib/gateway/membership.cjs');
+const { createOrganizationModels } = require('./lib/gateway/organization-models.cjs');
 const { createGithubFreshness } = require('./lib/gateway/github-freshness.cjs');
 const {
   registerOrganizationRoutes,
@@ -142,6 +143,7 @@ function createWebApp(options = {}) {
   let auth, workers, access, companies, organizations, invitations, librarySync, records;
   let link = null,
     membership = null,
+    models = null,
     freshness = null;
   // Settles once the organization records are brought up to date at startup (never rejects).
   let recordsStartup = Promise.resolve();
@@ -196,6 +198,9 @@ function createWebApp(options = {}) {
       link = createProjectLink({ config, createPool, fetchImpl, log: logLine });
       membership = createMembership({ link, auth, issuer: `${tenantOrigin}/`, now });
       freshness = createGithubFreshness({ link, membership, now, log: logLine });
+      models = createOrganizationModels({
+        ...{ link, membership, project: config.host, log: logLine },
+      });
     }
     access = createAccessControl({
       directory,
@@ -282,9 +287,13 @@ function createWebApp(options = {}) {
       log: logLine,
       ...(options.now ? { now: options.now } : {}),
     });
+    // A worker cannot reach the gateway: it is asked, for as long as it runs, what it needs.
+    const onReady = (user, worker) => void models?.serve(user, worker);
+    // A test's own workers may be a function, which is given onReady.
     workers =
-      options.workers ||
+      (typeof options.workers === 'function' ? options.workers({ onReady }) : options.workers) ||
       createProfileWorkers({
+        onReady,
         directory,
         mode,
         image: process.env.THREATLINT_PROFILE_IMAGE || 'threatlint-profile:local',
@@ -413,7 +422,7 @@ function createWebApp(options = {}) {
   app.use('/internal', (_req, res) => res.status(404).json({ error: 'Not found' }));
   if (shared)
     registerOrganizationRoutes(app, {
-      ...{ auth, live, membership, sets, endSet, limit, isClosing, secure },
+      ...{ auth, live, membership, models, sets, endSet, limit, isClosing, secure },
       ...{ project: shared.config.host, log: logLine, places },
       ...{ auth0Router, clientId: configuration.clientId, tenantOrigin },
       auth0Failures: () => auth0Failures,
@@ -490,7 +499,7 @@ function createWebApp(options = {}) {
       next(error);
     }
   });
-  if (shared) registerOrganizationAccess(app, { access });
+  if (shared) registerOrganizationAccess(app, { access, models, log: logLine });
   else
     registerMemberRoutes(app, {
       access,
@@ -620,9 +629,10 @@ function createWebApp(options = {}) {
   function close() {
     if (closePromise) return closePromise;
     // In this order and synchronously, before anything is awaited: refuse new work, abort Auth0 calls,
-    // stop the sweep, then cut every open WebSocket.
+    // answer the workers no more, stop the sweep, then cut every open WebSocket.
     closing = true;
     authShutdown.abort();
+    models?.close();
     stopSweep();
     closeTunnels();
     // Then in this order, each step even when an earlier one rejected; the lock is released last and

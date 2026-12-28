@@ -89,7 +89,7 @@ const isSealed = value =>
 /** The operations of 0005 and 0009 on a fake project; tools are the helpers of 0004's SQL that it has. */
 function organizationData(project, tools) {
   const { deny, refuse, memberRole, requireAdministrator, logEvent, personRef, cleanText } = tools;
-  const { timestamp } = tools;
+  const { timestamp, requireConfirmedRole } = tools;
   const integrations = new Map();
   const settings = [];
   Object.assign(project, {
@@ -493,8 +493,12 @@ function organizationData(project, tools) {
     };
   }
 
-  /** op_use_integration, as the desktop calls it */
-  function use(context, { p_org: orgId, p_integration: id, p_purpose: purpose }) {
+  /** op_use_integration, with the line of 0011; toComputer as the desktop calls it */
+  function use(
+    context,
+    { p_org: orgId, p_integration: id, p_purpose: purpose },
+    { toComputer = true } = {},
+  ) {
     const { actor, now } = context;
     if (memberRole(actor, orgId, { lock: true }) === 'viewer')
       deny('forbidden', 'a viewer cannot use a connection');
@@ -505,8 +509,10 @@ function organizationData(project, tools) {
     const revision = currentOf(row);
     if (!revision.enabled && purpose !== 'test') refuse('invalid', 'this connection is turned off');
     const secrets = liveSecrets(row);
-    for (const { received_by: receivers } of secrets)
-      if (!receivers.has(actor)) receivers.set(actor, now);
+    if (secrets.length) requireConfirmedRole(actor, orgId);
+    if (toComputer)
+      for (const { received_by: receivers } of secrets)
+        if (!receivers.has(actor)) receivers.set(actor, now);
     const lately = project.events.some(
       event =>
         event.integration_id === id &&
@@ -690,17 +696,20 @@ function organizationData(project, tools) {
   }
 
   return {
-    threatlint_integrations: list,
-    threatlint_save_integration: save,
-    threatlint_remove_integration: remove,
-    threatlint_set_default_integration: setDefault,
-    threatlint_integration_history: history,
-    threatlint_use_integration: use,
-    threatlint_received_secrets: received,
-    threatlint_organization_settings: readSettings,
-    threatlint_set_setting: setSetting,
-    threatlint_organization_model: readModel,
-    threatlint_set_organization_model: setModel,
+    ...{ requireConfigurator, requireNotSuspended, newestModel, useIntegration: use },
+    operations: {
+      threatlint_integrations: list,
+      threatlint_save_integration: save,
+      threatlint_remove_integration: remove,
+      threatlint_set_default_integration: setDefault,
+      threatlint_integration_history: history,
+      threatlint_use_integration: (context, args) => use(context, args),
+      threatlint_received_secrets: received,
+      threatlint_organization_settings: readSettings,
+      threatlint_set_setting: setSetting,
+      threatlint_organization_model: readModel,
+      threatlint_set_organization_model: setModel,
+    },
   };
 }
 

@@ -123,7 +123,7 @@ function organizationGithub(project, tools) {
   const { deny, refuse, notSignedIn, lockTimeout, memberRole, requireAdministrator } = tools;
   const { current, currentOf, bindingRefusal, registerPerson, checkRole, isOpen, isBusy } = tools;
   const { insertMembership, endMembership, dropGrantsOf, forgetLast, logEvent } = tools;
-  const { personRef, timestamp, clock } = tools;
+  const { personRef, timestamp, clock, confirmation } = tools;
   const links = new Map();
   const checks = new Map();
   const scans = new Map();
@@ -279,6 +279,7 @@ function organizationGithub(project, tools) {
     if (role !== link.default_role) {
       const reason = link.default_role;
       link.default_role = role;
+      confirmation.confirmChanged(context, link, role, reason);
       logEvent(context, orgId, 'github_role_set', { role, reason });
     }
     return readLink(context, { p_org: orgId });
@@ -533,6 +534,7 @@ function organizationGithub(project, tools) {
       added_at: now,
       accepted_at: now,
     });
+    confirmation.confirmNew({ actor: githubId, session: 'service_role' }, row);
     Object.assign(rowFor(link, githubId), { is_member: true, checked_at: asOf });
     logEvent({ actor: githubId, now }, orgId, 'member_joined', {
       subject_github_id: Number(githubId),
@@ -716,10 +718,11 @@ function organizationGithub(project, tools) {
         'you made the most connections to GitHub organizations that one person may in a day; try again tomorrow',
       );
     if (holder) endLink({ actor: null, now }, holder, 'uninstalled');
-    insertLink({
+    const link = insertLink({
       ...{ org_id: orgId, github_org_id: githubOrg, app_id: app, installation_id: installation },
       ...{ login, default_role: role, linked_by: actor, linked_at: now, looked_at: now },
     });
+    confirmation.confirmNewLink(context, link, tickets.get(`${actor} connect`));
     logEvent({ actor, now }, orgId, 'github_linked', { role });
     return readLink({ actor }, { p_org: orgId });
   }
@@ -733,6 +736,7 @@ function organizationGithub(project, tools) {
       ...checks.values(),
       ...scans.values(),
       ...tickets.values(),
+      ...project.webModelTickets.values(),
     ])
       for (const [name, value] of Object.entries(row))
         if (/_(at|since)$/.test(name) && !name.startsWith('ended') && value !== null)
@@ -754,11 +758,13 @@ function organizationGithub(project, tools) {
     if (linkOf(orgId)) throw new TypeError('this organization has a link');
     const { app = 424242, role = 'administrator' } = more;
     const now = clock();
-    return insertLink({
+    const made = insertLink({
       ...{ org_id: orgId, github_org_id: String(id), app_id: String(app), login },
       ...{ installation_id: String(installation), default_role: role, linked_by: by },
       ...{ linked_at: now, looked_at: now },
-    }).id;
+    });
+    confirmation.record(made, role);
+    return made.id;
   }
 
   return {

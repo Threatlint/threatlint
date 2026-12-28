@@ -29,6 +29,7 @@
     organization: null,
     // Which connection has the organization's model: { id, integration, setBy, setAt }, or null.
     organizationModel: null,
+    webModel: null,
     providers: [],
     findings: [],
     access: null,

@@ -69,7 +69,7 @@ The built-in baseline scan and sample findings report work without a model. Spec
 
 Open **Settings → General**. **Which model runs your reviews?** shows up to two cards, and the one marked **In use** runs them:
 
-- **Organization model**, while an organization is open: the model its administrator chose. It runs with the organization's key.
+- **Organization model**, while an organization is open: the model its administrator chose. It runs with the organization's key. In the web app it runs only when an administrator allowed that in the desktop app.
 - **My own model**: your own sign-in, API key, or a model on this computer. Choose **Set up my own** or **Change**.
 
 Each card says whose key or sign-in is used and where your code is sent. Starting a review or chat sends prompts, supporting documents, and inspected source there.

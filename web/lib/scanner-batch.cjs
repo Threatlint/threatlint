@@ -404,7 +404,7 @@ function createScannerBatch({
     const filter = filterArgs(toolId, message.filter);
     if (!filter.length) execution = budgeted(execution, references.length, false, spec.label);
     const organization = reports.startWork?.(message.organization) ?? null;
-    requireOrganization(message, organization);
+    requireOrganization(message, organization, organizationModel);
     return { toolId, spec, settings, url, profile, references, filter, execution, organization };
   }
 

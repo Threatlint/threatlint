@@ -11,6 +11,16 @@ const CSP =
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 let activeHandlers = 0;
 let changingHandlers = 0;
+let workerToken = null;
+
+/**
+ * Keeps the gateway's token of this profile worker in memory alone. Every program that the worker starts
+ * gets its environment, and must not be able to speak to the worker as the gateway does.
+ */
+function takeWorkerToken(env = process.env) {
+  workerToken = env.THREATLINT_WORKER_TOKEN;
+  delete env.THREATLINT_WORKER_TOKEN;
+}
 
 /**
  * Same-origin loopback only: the runner is a single-user local service, not a web server. `launch`
@@ -20,7 +30,7 @@ let changingHandlers = 0;
 function localRequest(req, server, { launch, upgrade = false } = {}) {
   // A web worker additionally requires a per-launch gateway secret, including WebSocket upgrades.
   if (process.env.THREATLINT_PROFILE_WORKER === '1') {
-    const token = process.env.THREATLINT_WORKER_TOKEN;
+    const token = workerToken ?? process.env.THREATLINT_WORKER_TOKEN;
     if (!token || req.headers['x-threatlint-worker'] !== token) return false;
   }
   const port = server.address()?.port;
@@ -155,6 +165,7 @@ function loadOnFirstUse(load, unavailable) {
 
 module.exports = {
   localRequest,
+  takeWorkerToken,
   securityHeaders,
   sendError,
   handle,

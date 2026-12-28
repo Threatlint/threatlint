@@ -17,6 +17,10 @@
  *                                                    model also becomes the organization's
  *   POST   /api/management/connections/organization-model  { integration, from }: the connection whose
  *                                                    model is the organization's, or null for none
+ *   POST   /api/management/connections/web-model     { allowed, from }: whether the web app may use the
+ *                                                    organization's model. from is the id of the choice
+ *                                                    that the page shows. Only here: no route of the web
+ *                                                    app allows it
  *   POST   /api/management/connections/models        { id, provider, apiKey, family, ...address }: the
  *                                                    models a key can use, asked of its service with
  *                                                    the typed key, or the saved one of connection id.
@@ -113,6 +117,10 @@ function registerOrganizationIntegrationRoutes(
   routes.post(
     '/connections/organization-model',
     change((org, { integration, from }) => configuration.chooseModel(org, { integration, from })),
+  );
+  routes.post(
+    '/connections/web-model',
+    change((org, { allowed, from }) => configuration.allowWebModel(org, { allowed, from })),
   );
   routes.post(
     '/connections/models',

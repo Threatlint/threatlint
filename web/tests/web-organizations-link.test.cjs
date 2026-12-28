@@ -115,6 +115,11 @@ describe('Feature: a call of the project', () => {
       'threatlint_sync_person',
       'threatlint_access',
       'threatlint_github_ticket',
+      'threatlint_web_model_ticket',
+      // Allowing it and confirming a person are the desktop app's.
+      'threatlint_set_web_model',
+      'threatlint_confirm_member',
+      'threatlint_use_integration',
       'threatlint_constructor',
       'members',
       'threatlint_members(p_actor => 1)',
@@ -123,7 +128,16 @@ describe('Feature: a call of the project', () => {
       await assert.rejects(alice.rpc(name, {}), TypeError, String(name));
     for (const args of [{ p_actor: BOB }, { p_org: 'org_a', 'p_x) --': 1 }])
       await assert.rejects(alice.rpc('threatlint_members', args), TypeError);
-    await assert.rejects(alice.invoke('threatlint-credentials', { action: 'check' }), TypeError);
+    const open = { action: 'open', organization: 'org_a', purpose: 'review' };
+    for (const change of [
+      ...[{ action: 'check' }, { action: 'seal' }, { action: 'status' }],
+      ...[{ purpose: 'check' }, { purpose: undefined }, { organization: undefined }],
+    ])
+      await assert.rejects(
+        alice.invoke('threatlint-credentials', { ...open, ...change }),
+        TypeError,
+        JSON.stringify(change),
+      );
     await assert.rejects(alice.invoke('threatlint-github', { action: 'remove' }), TypeError);
     for (const person of [Number(ALICE), '0', '01', '', '1 or 1=1', null, `${ALICE}\n`])
       assert.throws(() => link.forPerson(person), TypeError);
@@ -317,6 +331,49 @@ describe('Feature: asking the GitHub access service', () => {
       'timeout',
     ]);
     assert.deepEqual([seen.queries.length, seen.service.length], [1, 0]);
+  });
+});
+
+describe('Feature: opening the model that an organization allows on the web', () => {
+  const open = { action: 'open', organization: 'org_a', purpose: 'chat' };
+  const INVOKED = 'threatlint-credentials';
+
+  it('Scenario: Given an organization, when its model is opened, then the service gets a ticket for that person and organization, and nothing that names them', async t => {
+    const { link, seen } = linked(t, {
+      answer: () => ({ ticket: TICKET }),
+      service: () => ({ id: 'x' }),
+    });
+    const named = { ...open, integration: 'y', actor: BOB };
+    assert.deepEqual(await link.forPerson(ALICE).invoke(INVOKED, named), { id: 'x' });
+    const [{ text, values }] = seen.queries;
+    assert.match(
+      text,
+      /threatlint_gw_web_model_ticket\(p_actor => \$1::bigint, p_org => \$2::text\)/,
+    );
+    assert.deepEqual(values, [ALICE, 'org_a']);
+    const [{ url, headers, body }] = seen.service;
+    assert.equal(url, `${CONFIG.url}/functions/v1/threatlint-credentials-web`);
+    assert.equal(headers.get('apikey'), CONFIG.key);
+    assert.deepEqual(body, { action: 'open', purpose: 'chat', ticket: TICKET });
+  });
+
+  it('Scenario: Given a refused ticket, a project without them, or a service that repeats the ticket, when the model is opened, then the modules hear why, and never the ticket', async t => {
+    for (const [answer, expected, isServiceAsked] of [
+      [
+        () => Promise.reject(failure('42501', 'web_model_not_allowed: no')),
+        ['forbidden', 'web_model_not_allowed'],
+        false,
+      ],
+      [() => Promise.reject(failure('42883')), ['not_found', 'PGRST202'], false],
+      [() => ({ ticket: TICKET }), ['forbidden', 'forbidden'], true],
+    ]) {
+      const { link, seen } = linked(t, {
+        answer,
+        service: () => ({ status: 403, code: '42501', message: `forbidden: ${TICKET}` }),
+      });
+      assert.deepEqual(await failed(link.forPerson(ALICE).invoke(INVOKED, open)), expected);
+      assert.equal(seen.service.length === 1, isServiceAsked);
+    }
   });
 });
 

@@ -335,6 +335,7 @@ async function bootShell(options = {}) {
         return true;
       },
       organization: options.profile.organization ?? null,
+      webOrganization: options.profile.webOrganization ?? null,
       loginPath: options.profile.noLoginPath ? undefined : () => '/c/acme/login',
     };
     window.ThreatlintProfile = profile;

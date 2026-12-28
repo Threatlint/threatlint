@@ -279,7 +279,7 @@
       section.setAttribute('aria-labelledby', heading.id);
       const rows = node('ul', 'integration-list');
       for (const item of group.items) rows.append(row(item));
-      section.append(heading, ...(group === MODELS ? [models.summary()] : []), rows);
+      section.append(heading, ...(group === MODELS ? models.summary() : []), rows);
       list.append(section);
     }
     if (focused) controlOf(focused.dataset.integration, control)?.focus();

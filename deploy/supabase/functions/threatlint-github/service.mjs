@@ -38,6 +38,8 @@
  * removed. An error is { code, message } in the form of the database's. None, and no log line, holds a
  * token or a key.
  */
+import { serviceHeaders } from './service-headers.mjs';
+
 const GITHUB = 'https://api.github.com';
 const MAX_BODY_BYTES = 16 * 1024;
 /** One request to GitHub. */
@@ -66,8 +68,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const BEARER = /^Bearer [A-Za-z0-9._~+/-]+=*$/;
 const TOKEN = /^[\x21-\x7e]{1,4096}$/;
 const TICKET = /^[0-9a-f]{64}$/;
-const JWT = /^[\w-]+\.[\w-]+\.[\w-]+$/;
-const SECRET_KEY = /^sb_secret_[\w-]+$/;
 const PEM =
   /^-----BEGIN (RSA )?PRIVATE KEY-----([A-Za-z0-9+/=\s]+)-----END (?:RSA )?PRIVATE KEY-----$/;
 const ROLES = ['administrator', 'analyst', 'viewer'];
@@ -157,20 +157,6 @@ async function signingKeyOf(text) {
     false,
     ['sign'],
   );
-}
-
-/** The headers that carry the project's secret key: a key of the new form is no token. */
-function serviceHeaders(secretKeys, serviceRoleKey) {
-  let key = serviceRoleKey.trim();
-  try {
-    const keys = JSON.parse(secretKeys);
-    key = keys.default ?? Object.values(keys)[0] ?? key;
-  } catch {
-    // A project without the new keys has the older one.
-  }
-  if (SECRET_KEY.test(key)) return { apikey: key };
-  if (JWT.test(key)) return { apikey: key, Authorization: `Bearer ${key}` };
-  throw new Error('no key');
 }
 
 // ── Reading ──────────────────────────────────────────────────────────────────────────────────────

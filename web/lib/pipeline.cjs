@@ -193,6 +193,7 @@ function runModel({
     model: settings.model,
     effort: settings.effort || '',
     baseUrl: settings.baseUrl,
+    pinned: settings.pinned === true,
     bedrock: settings.provider === 'bedrock',
     // Claude in Microsoft Foundry takes its resource key as X-Api-Key, as Bedrock's Messages endpoint does.
     foundry: settings.provider === 'foundry-claude',
@@ -507,7 +508,7 @@ function createPipeline({
       participantSettings(request, participant++),
     );
     const settings = ensemble ? null : plannedSettings(message);
-    requireOrganization(ensemble?.participants[0] ?? message, organization);
+    requireOrganization(ensemble?.participants[0] ?? message, organization, organizationModel);
     const scopes = prepareScopes(
       plan,
       session.repoPath,

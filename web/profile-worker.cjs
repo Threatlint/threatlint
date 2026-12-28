@@ -27,6 +27,7 @@ async function main() {
   }
   if (!/^[a-f0-9]{64}$/.test(process.env.THREATLINT_WORKER_TOKEN || ''))
     throw new Error('Worker gateway token required');
+  require('./lib/http.cjs').takeWorkerToken();
   // Repository checkouts must survive container restarts along with their session records.
   const temporary = path.join(os.homedir(), 'tmp');
   fs.mkdirSync(temporary, { recursive: true, mode: 0o700 });
