@@ -64,6 +64,9 @@ function linked(t, { answer = () => null, connect, service, timings } = {}) {
   t.after(() => link.close());
   return { link, seen };
 }
+/** The words of migration 0012. */
+const DESKTOP_ONLY =
+  'the connections, model and settings of an organization are changed only in the Threatlint desktop app';
 /** The SupabaseError that work ends with: its kind and code. It names nothing it should not. */
 async function failed(work) {
   const error = await work.then(
@@ -297,6 +300,31 @@ describe('Feature: asking the GitHub access service', () => {
     assert.equal(kind, 'refused');
   });
 
+  for (const [what, refused, otherwise] of [
+    [
+      'takes no changes from the web any more',
+      { status: 403, code: '42501', message: `forbidden: ${DESKTOP_ONLY}` },
+      ['forbidden', 'forbidden'],
+    ],
+    [
+      'has no function for them yet',
+      { status: 404, code: 'PGRST202', message: 'Could not find the function' },
+      ['not_found', 'PGRST202'],
+    ],
+  ])
+    it(`Scenario: Given a project that ${what}, when somebody connects, then that is told, and not that they own nothing or that nothing answers`, async t => {
+      const { link } = linked(t, {
+        answer: () => ({ ticket: TICKET }),
+        service: () => refused,
+      });
+      const { invoke } = link.forPerson(ALICE);
+      assert.deepEqual(await failed(invoke('threatlint-github', connect)), [
+        ...['refused', 'sign_in_not_configured'],
+      ]);
+      const check = { action: 'check', scope: 'all' };
+      assert.deepEqual(await failed(invoke('threatlint-github', check)), otherwise);
+    });
+
   it('Scenario: Given one person in two sessions and another person, when all ask at once, then only the same person’s same action waits, and a failure holds nobody up', async t => {
     const gates = [];
     const { link, seen } = linked(t, {
@@ -450,6 +478,19 @@ describe('Feature: a change with the person’s own sign-in', () => {
       {
         ...{ status: 403, code: '42501' },
         message: 'forbidden: this ticket is not valid; ask for a new one',
+      },
+      ['refused', 'sign_in_not_configured'],
+    ],
+    [
+      'has no function for it in the database',
+      { status: 404, code: 'PGRST202', message: 'Could not find the function' },
+      ['refused', 'sign_in_not_configured'],
+    ],
+    [
+      'hears from the database that only the desktop app may',
+      {
+        ...{ status: 403, code: '42501' },
+        message: `forbidden: ${DESKTOP_ONLY}`,
       },
       ['refused', 'sign_in_not_configured'],
     ],

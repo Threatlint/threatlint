@@ -19,6 +19,8 @@ const LIST_MS = 8000;
 const MAX_LIST_BYTES = 1024 * 1024;
 const MAX_MODELS = 2000;
 const MAX_NAME = 200;
+/** As the database takes for a field of a connection. */
+const MAX_ADDRESS = 8192;
 
 /** Not a 502 or 504: a proxy before the function may put a page of its own in the place of those. */
 const notListed = () =>
@@ -26,6 +28,7 @@ const notListed = () =>
 
 /** An address that somebody typed: https, and a host with a public kind of name. */
 function publicAddress(address) {
+  if (address.length > MAX_ADDRESS) throw notListed();
   let url;
   try {
     url = new URL(address);
@@ -77,9 +80,9 @@ export async function modelsOf(fetchImpl, { provider, fields }, key) {
     ? `https://bedrock-mantle.${fields.region}.api.aws/v1`
     : (own ?? ADDRESSES[provider]);
   if (!address || !KEY.test(key)) throw notListed();
-  let listed;
+  const clean = text => String(text).split(key).join('[REDACTED]').slice(0, MAX_NAME);
   try {
-    listed = await listedModels(
+    const listed = await listedModels(
       isBedrock ? 'bedrock-models' : provider,
       { address, key },
       {
@@ -87,16 +90,15 @@ export async function modelsOf(fetchImpl, { provider, fields }, key) {
         modelFamily: bedrockModelFamily,
       },
     );
+    return {
+      models: [...(isBedrock && fields.region === 'us-east-2' ? [DAYBREAK_BLUE] : []), ...listed]
+        .slice(0, MAX_MODELS)
+        .map(({ id, name }) => ({ id: clean(id), name: clean(name) })),
+      // Bedrock lists its other models, but not Claude.
+      manual: isBedrock,
+    };
   } catch {
     // What failed could name the key or the network, so it is neither told nor logged.
     throw notListed();
   }
-  const clean = text => String(text).split(key).join('[REDACTED]').slice(0, MAX_NAME);
-  return {
-    models: [...(isBedrock && fields.region === 'us-east-2' ? [DAYBREAK_BLUE] : []), ...listed]
-      .slice(0, MAX_MODELS)
-      .map(({ id, name }) => ({ id: clean(id), name: clean(name) })),
-    // Bedrock lists its other models, but not Claude.
-    manual: isBedrock,
-  };
 }

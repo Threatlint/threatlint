@@ -26,7 +26,7 @@
 -- Every event says whether it came from the web app (events.app), and the lists of connections, of their
 -- changes and of members tell it to both apps.
 --
--- It follows the rules of 0004 to 0012. It creates a column and a trigger of events, five functions in
+-- It follows the rules of 0004 to 0012. It creates a column and a trigger of events, six functions in
 -- threatlint_private and thirteen for the service. It replaces require_confirmed_configurator (0012),
 -- op_integrations and op_integration_history (0005) and op_unconfirmed_members (0011), and drops
 -- threatlint_gw_use_integration (0005).
@@ -201,6 +201,34 @@ $$;
 
 -- ── Operations: what an administrator can look up ────────────────────────────
 
+-- The row that confirmed a grant for the role it is confirmed for, named by one of the three: the newest one
+-- that did not only follow a role that became lower. With p_before: as it was before that row. The order is
+-- that of the rows: a time is when its transaction began.
+create or replace function threatlint_private.last_confirmation(
+  p_membership uuid default null,
+  p_invitation uuid default null,
+  p_link uuid default null,
+  p_before bigint default null
+)
+returns setof threatlint_private.confirmed_roles
+language sql
+stable
+security definer
+set search_path = pg_catalog, pg_temp
+as $$
+  select (g.c).*
+  from (
+    select c, lag(c.role) over (order by c.id) as role_before
+    from threatlint_private.confirmed_roles c
+    where (c.membership_id = p_membership or c.invitation_id = p_invitation or c.link_id = p_link)
+      and (p_before is null or c.id < p_before)
+  ) g
+  where g.role_before is null
+    or threatlint_private.role_rank((g.c).role) >= threatlint_private.role_rank(g.role_before)
+  order by (g.c).id desc
+  limit 1
+$$;
+
 -- The connections of p_org, for every member: {change, memberSince, integrations: [entry], removed: [{id,
 -- provider, name, by, at, app}]}. The connections go by name. removed are the last 20 that were removed in
 -- 90 days, the newest first. change is the organization's 'settings' number and memberSince when the actor
@@ -339,8 +367,10 @@ $$;
 -- The members whose role is not confirmed: {people: [{person: {githubId, login}, role, since}]}, the
 -- longest first; since is when they got that role. An administrator reads all, anybody else only whether
 -- they are one themselves. A login may be the gateway's word: the number says who it is. For an
--- administrator also confirmed: [{person, by, at, app}], by whose word the others are, the newest first;
--- somebody who needed nobody's is not there. (0011's, with confirmed.)
+-- administrator also confirmed: [{person, by, at, app}], by whose word the others are, the newest first:
+-- whose word their last confirmation is. When that was their joining, it is the word for the invitation or
+-- the GitHub organization's role that they came with, as it was then. Who needed nobody's, or whom the
+-- project's owner confirmed, is not there. (0011's, with confirmed.)
 create or replace function threatlint_private.op_unconfirmed_members(p_actor bigint, p_org text)
 returns jsonb
 language plpgsql
@@ -377,20 +407,28 @@ begin
         'at', c.confirmed_at,
         'app', (
           select e.app from threatlint_private.events e
-          where e.org_id = p_org and e.at = c.confirmed_at and e.membership_id = m.id
+          where e.org_id = p_org and e.at = c.confirmed_at and (
+            e.membership_id = c.membership_id or e.invitation_id = c.invitation_id
+            or c.link_id is not null and e.kind in ('github_linked', 'github_role_set')
+          )
           order by e.id
           limit 1
         )
       ) order by c.confirmed_at desc, m.github_id), '[]'::jsonb)
     from threatlint_private.memberships m
+      left join threatlint_private.github_links l
+        on l.org_id = m.org_id and l.ended_at is null and m.via = 'github_organization'
+      cross join lateral threatlint_private.last_confirmation(m.id) own
       cross join lateral (
-        select r.confirmed_by, r.confirmed_at from threatlint_private.confirmed_roles r
-        where r.membership_id = m.id and r.confirmed_by is not null
-        order by r.id desc
-        limit 1
+        select own.*
+        union all
+        select g.*
+        from threatlint_private.last_confirmation(null, m.invitation_id, l.id, own.id) g
+        where own.confirmed_by is null and own.confirmed_at = m.added_at
       ) c
     where m.org_id = p_org and m.ended_at is null and m.accepted_at is not null
       and threatlint_private.has_confirmed_role(m.org_id, m.github_id)
+      and c.confirmed_by is not null
   )) else '{}'::jsonb end;
 end
 $$;
@@ -706,6 +744,7 @@ revoke all on function
   threatlint_private.svc_person(bigint),
   threatlint_private.svc_administrator(bigint, text),
   threatlint_private.svc_confirm_grant(bigint, text, text, uuid, uuid, uuid),
+  threatlint_private.last_confirmation(uuid, uuid, uuid, bigint),
   threatlint_private.require_confirmed_configurator(bigint, text),
   threatlint_private.op_integration_history(bigint, text, uuid),
   threatlint_private.op_integrations(bigint, text),

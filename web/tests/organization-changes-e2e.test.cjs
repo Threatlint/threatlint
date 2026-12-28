@@ -296,8 +296,8 @@ for (const [name, startApp] of Object.entries(APPS)) {
       assert.deepEqual(shown(await people('members/confirm', raised)), {
         [alice]: ['administrator', true, null, null],
         [login]: ['administrator', true, alice, isWeb],
-        [CAROL_GITHUB.login]: [role, true, null, null],
-        [OCTOCAT.login]: [role, true, null, null],
+        [CAROL_GITHUB.login]: [role, true, alice, isWeb],
+        [OCTOCAT.login]: [role, true, alice, isWeb],
       });
     });
   });

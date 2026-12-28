@@ -690,6 +690,8 @@ describe('Feature: the models of a key, listed by the credential service for the
       ...['https://[::1]:8443', 'https://[x]', 'https://api.localhost'],
       ...['https://metadata.google.internal', 'https://printer.local.'],
       ...['https://user@models.acme.example', `${GATEWAY}?to=x`, `${GATEWAY}#`],
+      // Longer than a saved one can be, and it would take seconds to read.
+      `${GATEWAY}${'/'.repeat(8192)}x`,
     ])
       await assert.rejects(
         models({ provider: 'claude', fields: { baseUrl } }),
@@ -707,6 +709,10 @@ describe('Feature: the models of a key, listed by the credential service for the
     ['cannot be reached', () => Promise.reject(new TypeError(`no route with ${TYPED}`))],
     ['answers with something else', () => new Response(`<p>${TYPED}</p>`)],
     ['answers with no list', () => Response.json({ data: { id: TYPED } })],
+    [
+      'answers with a name that is no text',
+      () => Response.json(claude([{ id: 'claude-a', display_name: { toString: null } }])),
+    ],
     ['answers with more than 1 MiB', () => new Response(' '.repeat(1024 * 1024 + 1))],
   ])
     it(`Scenario: Given a model service that ${what}, when its models are listed, then one sentence says so and nothing else is told`, async () => {

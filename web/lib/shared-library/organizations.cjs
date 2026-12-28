@@ -135,7 +135,7 @@ function refusal(message, status, code) {
  * On the web a change needs the person's own sign-in of the last hours: 403 and not 401, as the session goes
  * on and the page must not leave for the sign-in page.
  */
-const signInToChange = (message = 'Sign in again to make this change.') =>
+const signInToChange = (message = 'Sign in again to continue.') =>
   refusal(message, 403, 'sign_in_again');
 
 /** The refusal of a call that the project refused as a stranger's, once lostAccess() answered 'kept'. */

@@ -37,8 +37,8 @@
  * (deploy/supabase/organizations-contract.md §17). It is null where that is not told: for others to anyone
  * but an administrator, for somebody who has not accepted, and in a project without migration 0011.
  * confirmedBy, confirmedAt and confirmedOnWeb say who confirmed the role they have, when, and whether in the
- * web app. They are null where that is not told: to anyone but an administrator, when nobody had to say it,
- * and in a project without migration 0013.
+ * web app. They are null where that is not told: to anyone but an administrator, when nobody had to say it or
+ * the project's owner did, and in a project without migration 0013.
  * canConfirm says whether the caller can: a confirmed administrator who was not added by GitHub.
  *
  * Every call names its organization and is refused 409 organization_changed unless that one is open

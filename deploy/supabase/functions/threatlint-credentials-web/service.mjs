@@ -128,8 +128,7 @@ export function createWebCredentialService({
     } catch {
       throw refuse('unavailable', 'the sign-in service did not answer', 503);
     }
-    if (!number)
-      throw refuse('sign_in_again', 'sign in to Threatlint again, then make this change', 403);
+    if (!number) throw refuse('sign_in_again', 'sign in to Threatlint again to continue', 403);
     return number;
   }
 

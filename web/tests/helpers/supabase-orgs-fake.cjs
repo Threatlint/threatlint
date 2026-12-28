@@ -748,7 +748,7 @@ async function startOrganizationsProject(
     requireLastingAdministrator: (...args) => github.requireLastingAdministrator(...args),
     requireConfigurator: (...args) => data.requireConfigurator(...args),
     requireNotSuspended: orgId => data.requireNotSuspended(orgId),
-    ...{ clock, appOf },
+    clock,
     newestModel: orgId => data.newestModel(orgId),
     useIntegration: (...args) => data.useIntegration(...args),
   });
@@ -1603,7 +1603,7 @@ async function startOrganizationsProject(
         added_by: addedBy ? String(addedBy.githubId) : administratorOf(orgId),
         added_at: now,
       });
-    if (confirmed) confirmation.record(row, role);
+    if (confirmed) confirmation.record(row, role, null, now);
     if (accepted) {
       row.accepted_at ??= now;
       record(person);

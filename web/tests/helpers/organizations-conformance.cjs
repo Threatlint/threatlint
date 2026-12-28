@@ -37,6 +37,7 @@
  *                             what the project owner, or time, does
  *   stored(person, names)     the files are in Storage, one byte each, as person's uploads
  *   quietly(org, person, role)   sets a role without the rules of set_role
+ *   ownerConfirms(org, person, role)   the project owner confirms the role that a member has
  *   publishing(person, { outlasts }), busy(org)   another transaction holds the person's publish
  *                             lock, or the organization's row, until end() is called. outlasts tells
  *                             the project in memory to refuse at once what PostgreSQL refuses after 3 s
@@ -314,6 +315,7 @@ async function memorySide(t) {
         });
     },
     quietly: async (org, person, role) => project.quietly(org, person, role),
+    ownerConfirms: async (org, person, role) => void project.member(org, person, role),
     publishing: async (person, options) => {
       const held = project.publishing(person, options);
       return { end: async () => held.end() };
@@ -471,6 +473,13 @@ async function postgresSide(t) {
       db.query(
         `UPDATE threatlint_private.memberships SET role = $3
          WHERE org_id = $1 AND github_id = $2 AND ended_at IS NULL`,
+        [org.id, person.githubId, role],
+      ),
+    ownerConfirms: (org, person, role) =>
+      db.query(
+        `INSERT INTO threatlint_private.confirmed_roles (membership_id, role)
+         SELECT id, role FROM threatlint_private.memberships
+         WHERE org_id = $1 AND github_id = $2 AND role = $3 AND ended_at IS NULL`,
         [org.id, person.githubId, role],
       ),
     publishing: person =>
@@ -2946,6 +2955,7 @@ given(
       waiting: [],
       confirmed: [
         ['bob-acme', 'web'],
+        ['carol-beta', 'web'],
         ['octocat', null],
       ],
     };
@@ -2971,6 +2981,7 @@ given(
       waiting: [['dave-acme', null]],
       confirmed: [
         ['bob-acme', 'web'],
+        ['carol-beta', 'web'],
         ['octocat', 'web'],
       ],
     });
@@ -2984,8 +2995,28 @@ given(
     const connected = await side.service('svc_web_github_connect', corp);
     assert.equal(connected.status, 200, JSON.stringify(connected.body));
     await web('set_github_role', { p_role: 'analyst' });
-    await record(side, await side.linkOf(acme), [[DAVE, true]]);
-    assert.deepEqual((await told()).waiting, []);
+    // Somebody new, whose username is not known before they sign in: whoever was removed does not come
+    // back this way.
+    const joining = { githubId: '1000009', login: 'erin-acme' };
+    await record(side, await side.linkOf(acme), [[joining, true]]);
+    assert.deepEqual(await told(), {
+      waiting: [],
+      confirmed: [
+        [null, 'web'],
+        ['bob-acme', 'web'],
+        ['carol-beta', 'web'],
+        ['octocat', 'web'],
+      ],
+    });
+
+    // A lower role keeps the name. Whom the project's owner confirms after a change of the gateway's has none.
+    await web('set_role', { ...raised, p_role: 'analyst' });
+    for (const person of [BOB_GITHUB, CAROL_GITHUB, joining]) {
+      const raising = { ...place, p_github_id: numberOf(person), p_role: 'administrator' };
+      assert.equal((await throughGateway(side, ALICE_GITHUB, 'set_role', raising)).status, 200);
+      await side.ownerConfirms(acme, person, 'administrator');
+    }
+    assert.deepEqual(await told(), { waiting: [], confirmed: [['octocat', 'web']] });
   },
 );
 

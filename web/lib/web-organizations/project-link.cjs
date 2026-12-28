@@ -36,7 +36,8 @@
  *                        that connection. The service asks for that list, never this server
  *
  * token is the person's own access token of the web app's sign-in (../gateway/kept-tokens.cjs). Without one
- * what needs it is refused sign_in_again, and nothing is sent; everything else does not use it. Every
+ * what needs it is refused sign_in_again, and nothing is sent; everything else does not use it. A project
+ * that does not take changes from the web, or no longer, is told as sign_in_not_configured. Every
  * failure is a SupabaseError of the kinds that the client throws (client.cjs), so the modules treat both ways
  * alike. No error and no log line names a person, a value of a call, a token, the database's address or its
  * password.
@@ -146,6 +147,12 @@ const notSetUp = () =>
 const isEntranceMissing = error =>
   ['NOT_FOUND', 'http_404'].includes(error?.code) ||
   /^this ticket is not valid\b/.test(String(error?.message));
+/** The project has no functions for the changes (its migration 0013), or 0012 took them back. */
+const areChangesOff = error =>
+  error?.code === 'PGRST202' ||
+  /^the connections, model and settings of an organization are changed only in the Threatlint desktop app\b/.test(
+    String(error?.message),
+  );
 
 const stateOf = error => (SQL_STATE.test(String(error?.code)) ? error.code : null);
 
@@ -295,13 +302,17 @@ function createProjectLink({
     const { action, organization } = json;
     if (!ACTIONS.has(action)) throw new TypeError('An action of the GitHub access is required');
     const args = { p_action: action, ...(action === 'connect' ? { p_org: organization } : {}) };
-    return throughEntrance(
-      {
-        ...{ line: `${actor} ${action}`, name: 'threatlint-github-web', json },
-        ticketOf: ms => call(actor, 'github_ticket', args, ms),
-      },
-      options,
-    );
+    try {
+      return await throughEntrance(
+        {
+          ...{ line: `${actor} ${action}`, name: 'threatlint-github-web', json },
+          ticketOf: ms => call(actor, 'github_ticket', args, ms),
+        },
+        options,
+      );
+    } catch (error) {
+      throw action === 'connect' && areChangesOff(error) ? notSetUp() : error;
+    }
   }
 
   /**
@@ -318,7 +329,7 @@ function createProjectLink({
         { secrets, timeout },
       );
     } catch (error) {
-      throw isEntranceMissing(error) ? notSetUp() : error;
+      throw isEntranceMissing(error) || areChangesOff(error) ? notSetUp() : error;
     }
   }
 

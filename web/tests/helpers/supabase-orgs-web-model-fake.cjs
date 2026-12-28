@@ -48,7 +48,7 @@ function organizationWebModel(project, tools) {
   const { deny, refuse, memberRole, requireAdministrator, logEvent, personRef, timestamp } = tools;
   const { micros, current, currentOf, isAdministrator, isAutomatic, linkOf } = tools;
   const { requireLastingAdministrator, requireConfigurator, requireNotSuspended } = tools;
-  const { newestModel, useIntegration, clock, appOf } = tools;
+  const { newestModel, useIntegration, clock } = tools;
   /** web_model_tickets, by person and choice. */
   const tickets = new Map();
   /** confirmed_roles: { grant (the row of a membership, an invitation or a link), role, by, at } */
@@ -104,10 +104,10 @@ function organizationWebModel(project, tools) {
     if (via === 'creator') record(row, role);
     else if (isAutomatic(row)) {
       if (session === 'service_role' && covers(linkOf(orgId), role) && !hadRoleSet(row))
-        record(row, role);
+        record(row, role, null, row.added_at);
     } else if (via === 'github_login') {
       if (session === 'authenticated' && covers(project.invitations.get(row.invitation_id), role))
-        record(row, role);
+        record(row, role, null, row.added_at);
     } else {
       const by = confirmingPerson(context, orgId);
       if (by !== null) record(row, role, by, now);
@@ -123,16 +123,37 @@ function organizationWebModel(project, tools) {
     } else if (rankOf(role) < rankOf(confirmed)) record(grant, role);
   }
 
+  /** last_confirmation: before is the place of a row */
+  const lastConfirmation = (grant, before = Infinity) =>
+    confirmedRoles
+      .filter((each, n) => each.grant === grant && n < before)
+      .findLast((each, n, rows) => n === 0 || rankOf(each.role) >= rankOf(rows[n - 1].role));
+
   /** The confirmed of op_unconfirmed_members */
   function confirmations(orgId) {
-    const latest = row => confirmedRoles.findLast(({ grant, by }) => grant === row && by !== null);
+    /** Whose word the last confirmation is; of who was confirmed by joining, that for what they came with. */
+    const latest = row => {
+      const own = lastConfirmation(row);
+      if (own.by !== null || own.at !== row.added_at) return own;
+      const grant = isAutomatic(row) ? linkOf(orgId) : project.invitations.get(row.invitation_id);
+      return lastConfirmation(grant, confirmedRoles.indexOf(own));
+    };
+    const isAbout = (event, grant) =>
+      grant === linkOf(orgId)
+        ? ['github_linked', 'github_role_set'].includes(event.kind)
+        : [event.membership_id, event.invitation_id].includes(grant.id);
+    const appOf = ({ grant, at }) =>
+      project.events.find(
+        event => event.org_id === orgId && micros(event) === at && isAbout(event, grant),
+      )?.app ?? null;
     return currentOf(orgId)
-      .filter(row => row.accepted_at !== null && hasRow(row) && latest(row))
+      .filter(row => row.accepted_at !== null && hasRow(row) && confirmedRole(row) !== null)
       .map(row => ({ row, said: latest(row) }))
+      .filter(({ said }) => said && said.by !== null)
       .sort((a, b) => b.said.at - a.said.at || Number(a.row.github_id) - Number(b.row.github_id))
-      .map(({ row, said: { by, at } }) => ({
-        ...{ person: personRef(row.github_id), by: personRef(by), at: timestamp(at) },
-        app: appOf(at, { membership_id: row.id }),
+      .map(({ row, said }) => ({
+        ...{ person: personRef(row.github_id), by: personRef(said.by), at: timestamp(said.at) },
+        app: appOf(said),
       }));
   }
 

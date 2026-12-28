@@ -4,8 +4,8 @@
 // only for somebody who signed in with GitHub not too long ago, and answers 403 sign_in_again to the
 // others, before it changed anything. This part then asks for that sign-in, once for the whole page and in
 // the same words for every change, and sends the same request once more with its token. The profile's
-// transport calls through() for each request (web-profile.js), so no page or dialog knows of it; an app
-// whose server never gives that answer never shows it.
+// transport calls through() for each request about an organization (web-profile.js), so no page or dialog
+// knows of it; an app whose server never gives that answer never shows it.
 // The token goes only into that one request: it is kept nowhere here. When the person closes the question,
 // the caller gets the first answer, whose text says that nothing was changed.
 (() => {

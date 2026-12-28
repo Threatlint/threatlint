@@ -8,12 +8,14 @@
  * secret key, for the person whose sign-in they checked; `gate` with the web gateway's login, for whomever
  * it names, which still changes nothing of this.
  *
- * The first feature reads the file. The others are skipped unless THREATLINT_TEST_DATABASE_URL names a
+ * The first feature reads the files. The others are skipped unless THREATLINT_TEST_DATABASE_URL names a
  * disposable loopback server (helpers/supabase-pg.cjs).
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const {
   supabaseDatabase,
   migrationSql,
@@ -63,6 +65,7 @@ const {
   one,
   open,
   opens,
+  person,
   pin,
   project,
   save,
@@ -76,10 +79,12 @@ const {
   unconfirmed,
   use,
 } = require('./helpers/organization-access.cjs');
-const { readmeStatements } = require('./helpers/owner-readme.cjs');
+const { README, readmeStatements } = require('./helpers/owner-readme.cjs');
 const { sealBinding } = require('../lib/organization-data/integration-providers.cjs');
+const { WEB_FUNCTIONS } = require('../lib/web-organizations/project-link.cjs');
 const { codec, webCredentialService } = require('./helpers/credential-service.cjs');
 
+const SUPABASE = path.dirname(README);
 const OWN_SIGN_IN = saying("this is changed only with the administrator's own sign-in");
 const DESKTOP_ONLY = saying(
   'the connections, model and settings of an organization are changed only in the Threatlint desktop app',
@@ -89,6 +94,8 @@ const connection = (more = {}) => ({
   ...{ provider: 'claude', name: 'From the web', enabled: true, isDefault: false },
   ...{ fields: { model: 'model-a' }, ...more },
 });
+/** Somebody who joins last. */
+const LATE = person(7, 1000007, 'late');
 const refOf = ({ githubId, login }) => ({ githubId, login });
 /** The app of every event of these kinds. */
 const appsOf = async (db, ...kinds) =>
@@ -166,6 +173,39 @@ describe('Feature: the file of 0013', () => {
         assert.notEqual(found, -1, `${name}: ${line}`);
         at = found + 1;
       }
+    }
+  });
+
+  it('Scenario: Given its documents when the library owner follows them then the contract names the row of every migration since 0004, and the functions go live only behind a web server that delivers the page itself', () => {
+    const contract = fs.readFileSync(path.join(SUPABASE, 'organizations-contract.md'), 'utf8');
+    const rows = contract.split('\n').find(line => line.startsWith('- **`schema_version('));
+    for (const file of fs.readdirSync(path.join(SUPABASE, 'migrations'))) {
+      const version = file.slice(0, 4);
+      if (version >= '0004') assert.ok(rows.includes(`'${version}'`), version);
+    }
+    const steps = fs
+      .readFileSync(README, 'utf8')
+      .split('### An administrator')[1]
+      .split('**Turn it on.**')[1];
+    const checked = [...steps.matchAll(/web\/lib\/routes\/page-files\.cjs/g)].map(
+      ({ index }) => index,
+    );
+    assert.equal(checked.length, 2, 'of the release, and on the server');
+    assert.ok(checked[1] < steps.indexOf('supabase functions deploy'));
+  });
+
+  it('Scenario: Given a project without 0013 when an administrator reads the limits then every change that the web app can still make is named', () => {
+    const limits = fs.readFileSync(path.join(SUPABASE, '../../docs/shared-library.md'), 'utf8');
+    const line = limits.split('\n').find(each => /does not have migration 0013/.test(each));
+    for (const [name, words] of Object.entries({
+      remove_member: 'remove a member',
+      revoke_invitation: 'withdraw an invitation',
+      unlink_github: 'disconnect the GitHub organization',
+      end_web_model: 'end the organization model on the web',
+      delete_organization: 'delete the organization',
+    })) {
+      assert.ok(Object.hasOwn(WEB_FUNCTIONS, name), name);
+      assert.ok(line.includes(words), words);
     }
   });
 });
@@ -517,6 +557,102 @@ describe('Feature: an administrator’s changes in the web app', { skip: SKIP },
         [HUBOT.login, CAROL.login, BOB.login],
       );
       assert.deepEqual(await desk(db, BOB, 'unconfirmed_members', { p_org: acme }), { people: [] });
+    });
+
+    it('Scenario: Given members who came with an invitation or a GitHub organization when an administrator reads who confirmed them then it is whose word that was, in which app, and a viewer whom nothing confirmed is not there', async t => {
+      const { db, acme } = await project(t);
+      const byWhom = async () =>
+        (await desk(db, ALICE, 'unconfirmed_members', { p_org: acme })).confirmed
+          .map(({ person, by, app }) => `${person.login} ${by.login} ${app}`)
+          .filter(text => !/^(?:bob|carol) /.test(text));
+      await invite(db, acme, HUBOT.login, 'administrator', { act: service });
+      await signIn(db, HUBOT);
+      await enter(db, HUBOT, acme);
+      // Bound by the gateway, whose word does not count: she needs none as a viewer.
+      await invite(db, acme, MONA.login, 'viewer');
+      await gate(db, MONA, 'sync_person', {
+        ...{ p_login: MONA.login, p_name: MONA.name },
+        p_fresh_at: new Date().toISOString(),
+      });
+      await enter(db, MONA, acme);
+      assert.deepEqual(await byWhom(), ['hubot alice web']);
+
+      await connectOnWeb(db, acme, ALICE, CORP, 'viewer', 'web_github_connect');
+      await answered(db, acme, EVE, true);
+      await desk(db, ALICE, 'set_github_role', { p_org: acme, p_role: 'analyst' });
+      const joined = [`${EVE.login} alice web`, 'hubot alice web'];
+      assert.deepEqual(await byWhom(), joined, 'the later word is not about her');
+      // A word for the member itself comes first.
+      await setRole(db, acme, HUBOT, 'analyst');
+      await setRole(db, acme, HUBOT, 'administrator');
+      await confirm(db, acme, HUBOT);
+      assert.deepEqual(await byWhom(), ['hubot alice null', joined[0]]);
+    });
+
+    it('Scenario: Given a step of another administrator that began before somebody joined through GitHub and came after it when an administrator reads who confirmed them then it is not the later one', async t => {
+      const { db, acme } = await project(t);
+      await add(db, acme, HUBOT, 'administrator');
+      await connect(db, acme, ALICE, CORP, 'viewer');
+      const slow = await transaction(db, personRole(HUBOT));
+      try {
+        await answered(db, acme, EVE, true);
+        const raising = { p_org: acme, p_role: 'analyst' };
+        await slow.client.query(...statement('set_github_role', raising));
+        await slow.end(true);
+      } finally {
+        await slow.end(false);
+      }
+      const { confirmed } = await desk(db, ALICE, 'unconfirmed_members', { p_org: acme });
+      const eve = confirmed.find(({ person: { githubId } }) => githubId === EVE.githubId);
+      assert.equal(eve.by.login, ALICE.login);
+    });
+
+    it('Scenario: Given members whose role, account or GitHub organization the project’s owner confirmed after the gateway changed it when an administrator reads who confirmed them then nobody is named, and a role that only became lower keeps its name', async t => {
+      const { db, acme } = await project(t);
+      const byWhom = async () =>
+        (await desk(db, ALICE, 'unconfirmed_members', { p_org: acme })).confirmed.map(
+          ({ person, by }) => `${person.login} ${by.login}`,
+        );
+      const ownerConfirms = who =>
+        db.query(
+          `INSERT INTO threatlint_private.confirmed_roles (membership_id, role)
+           SELECT id, role FROM threatlint_private.memberships
+           WHERE org_id = $1 AND github_id = $2 AND ended_at IS NULL`,
+          [acme, who.githubId],
+        );
+      const raise = who => setRole(db, acme, who, 'administrator', { act: gate });
+      // Bob was added, and Hubot invited and bound by the gateway. Eve joined before the link was raised.
+      await invite(db, acme, HUBOT.login, 'analyst');
+      await gate(db, HUBOT, 'sync_person', {
+        ...{ p_login: HUBOT.login, p_name: HUBOT.name },
+        p_fresh_at: new Date().toISOString(),
+      });
+      await enter(db, HUBOT, acme);
+      await invite(db, acme, MONA.login, 'administrator');
+      await signIn(db, MONA);
+      await enter(db, MONA, acme);
+      await connect(db, acme, ALICE, CORP, 'viewer');
+      await answered(db, acme, EVE, true);
+      const vouched = ['bob alice', 'carol alice', 'eve alice', 'mona alice'];
+      assert.deepEqual((await byWhom()).sort(), vouched);
+      await setRole(db, acme, MONA, 'analyst');
+      assert.deepEqual((await byWhom()).sort(), vouched, 'her role became lower');
+
+      for (const who of [BOB, EVE, MONA]) await raise(who);
+      assert.equal((await unconfirmed(db, ALICE, acme)).length, 4);
+      for (const who of [BOB, EVE, HUBOT, MONA]) await ownerConfirms(who);
+      assert.deepEqual(await unconfirmed(db, ALICE, acme), []);
+      assert.deepEqual(await byWhom(), ['carol alice']);
+
+      // The owner's word for the GitHub organization's role is nobody's for who joins after it.
+      await gate(db, ALICE, 'set_github_role', { p_org: acme, p_role: 'analyst' });
+      await db.query(
+        `INSERT INTO threatlint_private.confirmed_roles (link_id, role)
+         SELECT id, default_role FROM threatlint_private.github_links WHERE ended_at IS NULL`,
+      );
+      await answered(db, acme, LATE, true);
+      assert.deepEqual(await unconfirmed(db, ALICE, acme), []);
+      assert.deepEqual(await byWhom(), ['carol alice']);
     });
 
     it('Scenario: Given what the gateway, a ticket, GitHub’s answers and an insert that says otherwise write when the events are read then only the web app’s say so', async t => {

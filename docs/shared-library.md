@@ -197,9 +197,9 @@ The list says **Cannot use saved connections yet** at that person:
 
 When you give somebody a higher role with **Save role**, Threatlint asks the same question and confirms the new role with it.
 
-You can confirm others when you are an administrator who is confirmed yourself and who did not join through GitHub. A viewer needs no confirmation. The list then says who confirmed the person, when, and whether that was in the web app.
+You can confirm others when you are an administrator who is confirmed yourself and who did not join through GitHub. A viewer needs no confirmation. The list then says who confirmed the person, when, and whether that was in the web app. It names nobody when the project's owner did it.
 
-**In the web app**, adding or inviting somebody, changing a role and confirming need a recent sign-in. When yours is too old, Threatlint says **Sign in again to make this change**: choose **Sign in with GitHub**, and the step goes on by itself. See [Changes in the web app](#changes-in-the-web-app).
+**In the web app**, adding or inviting somebody, changing a role and confirming need a recent sign-in. When yours is too old, Threatlint says **Sign in again to continue**: choose **Sign in with GitHub**, and the step goes on by itself. See [Changes in the web app](#changes-in-the-web-app).
 
 ### Members of a GitHub organization
 
@@ -290,7 +290,7 @@ Threatlint uses the saved connections for source control, Jira, Azure Boards and
 
 An administrator can add, change and remove the model services in the web app, choose the organization model and allow it on the web, as in the desktop app. The library needs [migration 0013](../deploy/supabase/README.md#an-administrators-changes-in-the-web-app-migration-0013).
 
-- **These changes need a recent sign-in**, of the last 8 hours at most, and so do adding, inviting and confirming members and changing their roles. When yours is older or has expired, or the web app was restarted since, Threatlint says **Sign in again to make this change**. Choose **Sign in with GitHub**: a small window opens, which may close without a question, and the change is then made. What you typed stays. Allow pop-ups for the site. If you close the question, nothing is changed.
+- **These changes need a recent sign-in**, of the last 8 hours at most, and so do adding, inviting and confirming members and changing their roles. When yours is older or has expired, or the web app was restarted since, Threatlint says **Sign in again to continue**. Choose **Sign in with GitHub**: a small window opens, which may close without a question, and what you asked for is then done, and nothing else: loading the models saves no connection. What you typed stays. Allow pop-ups for the site. If you close the question, nothing is changed.
 - **A key that you type passes through the web app's server** on its way to the credential service, which encrypts it. The server does not save it, and gets it back only for a review or conversation, once you allow the model on the web.
 - **Load models** asks the service from the credential service, not from your computer. A gateway address therefore has to be public and start with `https://`. For any other one, enter the model ID.
 
@@ -378,9 +378,8 @@ The numbers are kept in memory only. Threatlint drops them when you open another
 - If the library does not have migration 0009, no organization model can be chosen, and each person uses a model of their own. The pages say so.
 - If the library does not have migration 0011, the organization model cannot be used in the web app. Roles given there then open saved connections without a confirmation.
 - If the library does not have migration 0012, an administrator who is not confirmed can change connections and the model. Whoever breaks into the web app's server can also choose which organization Threatlint opens on a computer where you have not used it yet.
-- The web app shows the model services, but cannot change them, choose or allow the model, or confirm members.
+- If the library does not have migration 0013, the web app shows the model services and the members, but all that an administrator can change there is this: remove a member, withdraw an invitation, disconnect the GitHub organization, end the organization model on the web, or delete the organization. Neither app then says in which one a change was made, or shows the connections that were removed.
 - Scanners still use the keys and sign-ins of this computer, also while an organization is open, and so does a model of your own. Repositories do not: a review set reads them with the organization's connections only, and fails for a repository that none of them covers. The organization's saved connections for DefectDojo, SonarQube, Semgrep and ServiceNow are not used yet. A connection to a model service is used only as the organization model.
-- **History** is on the card of a connection, so the page does not show the history of one that was removed.
 - If the library does not have migration 0005, **Integrations** says so while an organization is open, and shows no connections.
 - **Findings** shows no tickets of an organization yet. **Issue management** and the ticket forms say so: neither the organization's trackers nor your own can be used there.
 - A source that is connected stays connected for up to 30 seconds after an administrator changes, turns off or removes its connection.

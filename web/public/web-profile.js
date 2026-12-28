@@ -74,8 +74,11 @@
     const headers = new Headers(options.headers || url?.headers);
     headers.set('X-Threatlint-Profile', profile.user.id);
     const send = sent => fetch(url, { ...options, headers: sent });
-    // Where that part is loaded, a change that needs a newer sign-in asks for it (sign-in-again.js).
-    const response = await (window.ThreatlintSignInAgain?.through(headers, send) ?? send(headers));
+    // A change that needs a newer sign-in asks for it (sign-in-again.js), where that part is loaded. Only
+    // the gateway answers below this path: from a worker, the same answer could ask at any time.
+    const again =
+      target.pathname.startsWith('/api/shared-library/') && window.ThreatlintSignInAgain;
+    const response = await (again ? again.through(headers, send) : send(headers));
     if (leaving && response.status === 401 && target.pathname !== '/auth/logout')
       return new Promise(() => {});
     if (response.status === 409) profile.check().catch(() => {});

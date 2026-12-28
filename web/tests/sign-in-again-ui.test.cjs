@@ -24,7 +24,7 @@ const DONE = { status: 200, body: { saved: true } };
  * A page of the web app, or of a computer without a sign-in service. answers are those of the server to the
  * changes, one after the other, and windows those of signInAgain(): a token, a promise of one or an error.
  */
-async function page({ answers, windows = [], isWeb = true }) {
+async function page({ answers, windows = [], isWeb = true, asked = CHANGE }) {
   const document = indexDocument();
   const sent = [];
   const opened = [];
@@ -45,7 +45,7 @@ async function page({ answers, windows = [], isWeb = true }) {
       return isWeb
         ? Response.json({ web: true, user: { id: 'one', email: 'octocat@example.com' } })
         : new Response('', { status: 404 });
-    if (url !== CHANGE) return new Response('', { status: 404 });
+    if (url !== asked) return new Response('', { status: 404 });
     sent.push({ method, body, headers: Object.fromEntries(new Headers(headers)) });
     const { status, body: answer } = answers.shift();
     return Response.json(answer, { status });
@@ -60,7 +60,7 @@ async function page({ answers, windows = [], isWeb = true }) {
   const $ = id => document.getElementById(id);
   const change = async (headers = {}) => {
     const options = { method: 'POST', body: BODY, headers };
-    const response = await window.ThreatlintProfile.fetch(CHANGE, options);
+    const response = await window.ThreatlintProfile.fetch(asked, options);
     return { status: response.status, body: await response.json() };
   };
   return {
@@ -78,8 +78,12 @@ describe('Feature: a change that needs a newer sign-in', () => {
     const changing = p.change({ 'X-Other': 'kept' });
     await settle(5);
     assert.equal(p.dialog.open, true);
-    assert.equal(p.dialog.querySelector('h2').textContent, 'Sign in again to make this change.');
+    assert.equal(p.dialog.querySelector('h2').textContent, 'Sign in again to continue.');
     assert.deepEqual([p.sent.length, p.opened.length], [1, 0], 'nothing happens before the click');
+    assert.ok(
+      p.button.hasAttribute('autofocus'),
+      'Enter signs in, and does not close the question',
+    );
     p.button.click();
     assert.equal(p.opened.length, 1, 'a browser opens a window only within the click');
     assert.deepEqual(await changing, DONE);
@@ -166,11 +170,17 @@ describe('Feature: a change that needs a newer sign-in', () => {
       { Authorization: 'Bearer own' },
     ],
     ['an app on a computer', refusal('sign_in_again'), {}, { isWeb: false }],
+    [
+      'an answer of a worker, which is no change of an organization',
+      ...[refusal('sign_in_again'), {}, { asked: '/api/sessions/1' }],
+    ],
   ])
     it(`Scenario: Given ${what}, when it is answered, then nobody is asked and the answer is passed on`, async () => {
       const p = await page({ answers: [answer], ...options });
-      assert.deepEqual(await p.change(headers), answer);
+      const changing = p.change(headers);
+      await settle(5);
       assert.ok(!p.dialog.open);
+      assert.deepEqual(await changing, answer);
       assert.equal(p.sent.length, 1);
     });
 });

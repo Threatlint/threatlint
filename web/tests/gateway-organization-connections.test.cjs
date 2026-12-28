@@ -126,7 +126,7 @@ describe('Feature: the connections of an organization in the web app', () => {
 });
 
 describe('Feature: an administrator changes an organization in the web app', () => {
-  const AGAIN = 'Sign in again to make this change.';
+  const AGAIN = 'Sign in again to continue.';
   const ago = seconds => ({ iat: Math.floor(Date.now() / 1000) - seconds });
   /** A sign-in that is good for the web app, and too old for a change. */
   const OLD = { ...ago(8 * 3600 + 60), exp: ago(-3600).iat };
