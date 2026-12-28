@@ -2459,7 +2459,11 @@ python3 scripts/protect_repository.py Threatlint/threatlint --check "Security ga
 - GitHub shows **Approve workflows to run** on that pull request. The required checks have already run
   on the same commit when it reached `dev`, so this is optional.
 - Dependabot proposes version updates for `dev`. It opens security updates for `main` only, where they
-  cannot be merged: push the update to a branch and open a pull request into `dev`.
+  cannot be merged, so the workflow **Dev to main** changes their base branch to `dev`. The failed check
+  **Only dev merges into main** stays on the pull request; `dev` does not require it.
+- Do not stack a pull request on the one from `dev` into `main`: when that one is merged, GitHub changes
+  the base branch of the other to `main`. The workflow moves only Dependabot's back. For any other,
+  choose **Unstack**, then change the base branch to `dev`.
 - GitHub sells rules for a whole organization with a paid plan only, so each repository gets its own. On
   the free plan, a private repository cannot have them.
 

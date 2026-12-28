@@ -6,11 +6,16 @@ name: Dev to main
 # a person, and GitHub counts the ones that its commit already has.
 #
 # The second job opens the pull request, because GitHub lets nobody approve a pull request of their own.
+#
+# The third job moves a pull request of Dependabot from main to dev. target-branch in dependabot.yml
+# does not cover security updates, and GitHub changes the base to main when a pull request is stacked
+# on the one from dev and that one is merged ("edited").
 on:
   push:
     branches: [dev]
   pull_request:
     branches: [main]
+    types: [opened, reopened, synchronize, edited]
 
 permissions:
   contents: read
@@ -68,3 +73,29 @@ jobs:
             echo "::error::GitHub did not open the pull request. Turn on Settings > Actions > General > Allow GitHub Actions to create and approve pull requests, for the organization and for this repository."
             exit 1
           fi
+
+  dependabot-to-dev:
+    name: Move Dependabot's pull request to dev
+    # The author, not the actor: a person can cause the event that brings it to main.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Change the base branch to dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # GitHub refuses a new base while the pull request is part of a stack.
+          stack="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '.stack.number // empty')"
+          if [ -n "$stack" ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/stacks/$stack/unstack" --silent
+          fi
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -f base=dev --silent
+          echo "Moved pull request $NUMBER to dev." >> "$GITHUB_STEP_SUMMARY"
