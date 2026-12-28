@@ -139,8 +139,11 @@ async function contents(db) {
     );
   return kept;
 }
-const suspend = (db, at) =>
-  db.query(`UPDATE threatlint_private.organizations SET suspended_at = ${at}`);
+const suspend = (db, suspended) =>
+  db.query(
+    'UPDATE threatlint_private.organizations SET suspended_at = CASE WHEN $1 THEN now() END',
+    [suspended],
+  );
 
 // ── People and access ────────────────────────────────────────────────────────
 
@@ -728,10 +731,10 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
         await assert.rejects(act(db, BOB, name, args), FORBIDDEN);
       }
       assert.equal(await allowedOf(db, BOB, acme), true);
-      await suspend(db, 'now()');
+      await suspend(db, true);
       assert.equal((await allow(db, acme, null, CAROL)).allowed, false);
       await assert.rejects(allow(db, acme, choice), SUSPENDED);
-      await suspend(db, 'null');
+      await suspend(db, false);
       await choose(db, acme, null);
       await assert.rejects(allow(db, acme, choice), CONFLICT, 'no model is chosen');
       assert.equal((await allow(db, acme, null)).allowed, false);
@@ -843,7 +846,7 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
         (db, acme) => setRole(db, acme, BOB, 'administrator', { act: gate }),
         UNCONFIRMED,
       ],
-      ['the organization is suspended', db => suspend(db, 'now()'), SUSPENDED],
+      ['the organization is suspended', db => suspend(db, true), SUSPENDED],
       [
         'the organization is deleted',
         (db, acme) => desk(db, ALICE, 'delete_organization', { p_org: acme }),
@@ -907,11 +910,11 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
             table,
           );
       }
-      for (const table of ['web_model_permissions', 'confirmed_roles'])
-        await assert.rejects(
-          db.query(`UPDATE threatlint_private.${table} SET id = DEFAULT`),
-          /append_only/,
-        );
+      for (const change of [
+        'UPDATE threatlint_private.web_model_permissions SET id = DEFAULT',
+        'UPDATE threatlint_private.confirmed_roles SET id = DEFAULT',
+      ])
+        await assert.rejects(db.query(change), /append_only/, change);
       await db.query(
         `GRANT EXECUTE ON FUNCTION public.threatlint_svc_open_web_model(text, text)
          TO anon, authenticated, threatlint_gateway`,
