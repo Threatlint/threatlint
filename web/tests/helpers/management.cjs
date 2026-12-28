@@ -17,6 +17,7 @@ const {
   publicSource,
   response,
 } = require('./dom.cjs');
+const { parseMarkup, walk } = require('./render-proof/markup.cjs');
 
 const KERNEL = 'ui-kernel.js';
 
@@ -52,6 +53,25 @@ function child(document, parent, tag, attributes = {}, text) {
   if (text !== undefined) element.textContent = text;
   parent.append(element);
   return element;
+}
+
+/** A document whose body is the one of index.html: the real elements, in one tree. */
+function indexDocument() {
+  const document = createDocument({ Element: FormAwareElement, focusRules: true });
+  const fill = (element, { attributes, children }) => {
+    for (const [name, value] of attributes) element.setAttribute(name, value);
+    for (const item of children) {
+      if (item.type === 'text') element.append(document.createTextNode(item.value));
+      if (item.type === 'element') element.append(fill(document.createElement(item.name), item));
+    }
+    return element;
+  };
+  const markup = parseMarkup(publicSource('index.html'));
+  fill(
+    document.body,
+    [...walk(markup)].find(({ name }) => name === 'body'),
+  );
+  return document;
 }
 
 /** The Metrics AVIT filter form that management.js clones when it boots. */
@@ -149,6 +169,7 @@ module.exports = {
   FormAwareElement,
   aggregateForm,
   child,
+  indexDocument,
   managementScripts,
   loadManagementPage,
 };

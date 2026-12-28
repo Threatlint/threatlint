@@ -700,7 +700,10 @@ describe('Feature: the unit scripts load deferred, same-origin and in dependency
     'management-github-access.js',
     'management-models.js',
     'management-connections.js',
+    'management-integration-forms.js',
     'management-integrations.js',
+    'management-view-elements.js',
+    'management-connection-view.js',
     'management-tickets.js',
     'management-pull-requests.js',
   ];

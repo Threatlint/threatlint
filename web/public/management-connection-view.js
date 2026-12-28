@@ -1,0 +1,151 @@
+'use strict';
+
+// One view of saved connections, as the Integrations page shows it: the list with its rows, the
+// connection dialog, and what an open organization adds. It composes the four parts that draw it
+// (management-organization.js, management-models.js, management-integrations.js and
+// management-connections.js) and gives them what makes this view the one it is: elements (its own part
+// of the page, management-view-elements.js), path (where its connections are answered), organization
+// (the one it starts with, or null), createForms (the single forms, or null for a view without them)
+// and state (its connections and providers). Nothing is kept outside of a view, so a page can have two.
+// management.js calls createConnectionView with every page global and helper by name; no browser global
+// but window is defined here (see eslint.config.cjs).
+(window.ThreatlintManagement ||= {}).createConnectionView = function createConnectionView({
+  parts,
+  elements,
+  path,
+  organization: opened,
+  createForms,
+  state,
+  fallbackProviders,
+  replacedByNote,
+  receivedPlace,
+  fillTrackerFilters,
+  document,
+  profile,
+  confirm,
+  CustomEvent,
+  api,
+  node,
+  button,
+  option,
+  toast,
+  navigate,
+  modelName,
+  can,
+  focusLost,
+  automaticServiceNow,
+}) {
+  const { $, idOf, nameOf } = elements;
+  function providerFor(id) {
+    return state.providers.find(p => p.id === id) || fallbackProviders.find(p => p.id === id);
+  }
+  // The latest load by show(), which a section that names a provider waits for.
+  let loading = Promise.resolve();
+  const organization = parts.createOrganizationPanel({
+    $,
+    document,
+    profile,
+    path,
+    opened,
+    replacedByNote,
+    receivedPlace,
+    state,
+    api,
+    node,
+    button,
+    CustomEvent,
+    can,
+    providerFor,
+    renderConnections: () => renderConnections(),
+  });
+  const models = parts.createModelPanel({
+    $,
+    idOf,
+    path,
+    confirm,
+    state,
+    api,
+    node,
+    button,
+    option,
+    toast,
+    modelName,
+    focusLost,
+    providerFor,
+    renderConnections: () => renderConnections(),
+    providerControl: provider => providerControl(provider),
+    organization,
+  });
+  const {
+    renderConnections,
+    providerControl,
+    openSection,
+    integrationStatus,
+    integrationConnected,
+    wireSecretSource,
+    loadImports,
+  } = parts.createIntegrations({
+    $,
+    idOf,
+    nameOf,
+    document,
+    profile,
+    path,
+    opened,
+    state,
+    api,
+    node,
+    toast,
+    can,
+    mayChange: organization.mayChange,
+    automaticServiceNow,
+    openConnection: (...args) => openConnection(...args),
+    connectionCard: connection => connectionCard(connection),
+    connectionsLoaded: () => loading,
+    reloadConnections: () => loadConnections(),
+    models,
+    createForms,
+  });
+  const { loadConnections, connectionCard, openConnection } = parts.createConnections({
+    $,
+    idOf,
+    document,
+    path,
+    confirm,
+    CustomEvent,
+    state,
+    api,
+    node,
+    button,
+    option,
+    toast,
+    navigate,
+    can,
+    focusLost,
+    providerFor,
+    automaticServiceNow,
+    fallbackProviders,
+    fillTrackerFilters,
+    renderConnections,
+    providerControl,
+    wireSecretSource,
+    organization,
+    models,
+  });
+  /** Loads the list for a person who opens it, and then what can be imported into it. */
+  function show() {
+    loading = loadConnections();
+    void loading.then(loadImports);
+  }
+  return {
+    organization,
+    providerFor,
+    show,
+    loadConnections,
+    renderConnections,
+    openConnection,
+    openSection,
+    integrationStatus,
+    integrationConnected,
+  };
+};

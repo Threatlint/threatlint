@@ -56,7 +56,10 @@
     <script src="/management-github-access.js" defer></script>
     <script src="/management-models.js" defer></script>
     <script src="/management-connections.js" defer></script>
+    <script src="/management-integration-forms.js" defer></script>
     <script src="/management-integrations.js" defer></script>
+    <script src="/management-view-elements.js" defer></script>
+    <script src="/management-connection-view.js" defer></script>
     <script src="/management-tickets.js" defer></script>
     <script src="/management-pull-requests.js" defer></script>
     <script src="/management.js" defer></script>
@@ -4328,7 +4331,7 @@
                           ><small class="model-selected" aria-hidden="true">Selected</small></label
                         >
                       </fieldset>
-                      <details id="model-more">
+                      <details id="model-more" class="model-more">
                         <summary>More options</summary>
                         <div id="model-more-fields">
                           <div id="model-manual">
@@ -4718,7 +4721,7 @@
           </div>
         </div>
         <div id="management-connection-secrets"></div>
-        <div id="management-connection-model" hidden>
+        <div id="management-connection-model" class="management-connection-model" hidden>
           <div id="management-model-picker">
             <label for="management-model">Model</label>
             <div class="input-row">
@@ -4741,7 +4744,7 @@
               ><small class="model-selected" aria-hidden="true">Selected</small></label
             >
           </fieldset>
-          <details id="management-model-more">
+          <details id="management-model-more" class="model-more">
             <summary>More options</summary>
             <div id="management-model-more-fields">
               <div id="management-model-manual">
