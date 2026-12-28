@@ -15,6 +15,11 @@
  * No lib/ module requires a module outside lib/ (an entry file or desktop/*.cjs). JSON data such as
  * ../package.json is not an edge, so lib/mcp.cjs reading it does not count.
  *
+ * What the core can do, it can do without a page: domain modules register no route (R1) and require no
+ * transport module (R2), a route module answers no service to whoever mounts it (R3), and which app
+ * this is, is asked only where the process starts and in its guards (R4). Rule R5, the same for the
+ * pages, is in ui-kernel-architecture.test.cjs.
+ *
  * The functions below are pure and specified over synthetic sources; the rules that apply them to
  * the real tree read files with fs, never git, so they pass on Windows, macOS and Linux and in an
  * export without .git.
@@ -56,7 +61,20 @@ const TRANSPORT_SCOPES = Object.freeze(['@modelcontextprotocol/', '@auth0/']);
 const ROUTE_MOUNTERS = Object.freeze([
   'lib/gateway/organization-routes.cjs',
   'lib/management-gateway.cjs',
+  // Mounts shared-connections.cjs behind its own gate, which passes a request on to this computer's own
+  // connections, at the same paths, while no organization is open.
+  'lib/routes/organization-integrations.cjs',
 ]);
+/** What a module calls the thing it registers routes on, and how. */
+const ROUTERS = new Set(['app', 'router', 'routes']);
+const REGISTERS = new Set([
+  ...['get', 'head', 'options', 'post', 'put', 'patch', 'delete'],
+  ...['all', 'route', 'use'],
+]);
+/** The function of a route module that registers its routes. */
+const REGISTRAR = /^(?:add|register)[A-Z]/;
+/** What says that this process is a worker of the web gateway. */
+const WORKER_VARIABLE = 'THREATLINT_PROFILE_WORKER';
 const BUILTINS = new Set(builtinModules);
 const REASON_PLACEHOLDER = 'TODO: say why this cycle is acceptable and which change removes it';
 
@@ -374,6 +392,94 @@ function routeEdges(graph) {
       layerOf(edge.from) !== 'entry' &&
       !ROUTE_MOUNTERS.includes(edge.from),
   );
+}
+
+/** Requires of a transport module from a domain module; http.cjs is a kernel leaf too. */
+function transportEdges(graph) {
+  return graph.edges.filter(
+    edge =>
+      edge.internal &&
+      layerOf(edge.from) === 'domain' &&
+      layerOf(edge.target) === 'transport' &&
+      edge.target !== 'lib/http.cjs',
+  );
+}
+
+/** The lines on which a source registers a route or a middleware. */
+function routeLines(source) {
+  const lines = new Set();
+  visit(acorn.parse(source, PARSE_OPTIONS), false, null, node => {
+    const { callee } = node;
+    if (
+      node.type === 'CallExpression' &&
+      callee.type === 'MemberExpression' &&
+      !callee.computed &&
+      ROUTERS.has(callee.object.name) &&
+      REGISTERS.has(callee.property.name)
+    )
+      lines.add(callee.property.loc.start.line);
+  });
+  return [...lines];
+}
+
+/** The lines on which a source names WORKER_VARIABLE, comments aside. */
+function workerLines(source) {
+  const lines = new Set();
+  visit(acorn.parse(source, PARSE_OPTIONS), false, null, node => {
+    const text = node.type === 'TemplateElement' ? node.value.raw : (node.name ?? node.value);
+    if (typeof text === 'string' && text.includes(WORKER_VARIABLE)) lines.add(node.loc.start.line);
+  });
+  return [...lines];
+}
+
+/** The functions of a source that register routes and answer something, by name. */
+function answeringRegistrars(source) {
+  const found = new Set();
+  const answers = (node, name) => {
+    if (node.type === 'ReturnStatement' && node.argument) found.add(name);
+    for (const value of Object.values(node))
+      for (const child of Array.isArray(value) ? value : [value])
+        if (child && typeof child.type === 'string' && !FUNCTION_TYPES.has(child.type))
+          answers(child, name);
+  };
+  visit(acorn.parse(source, PARSE_OPTIONS), false, null, (node, _lazy, parent) => {
+    if (!FUNCTION_TYPES.has(node.type)) return;
+    const name = node.id?.name ?? (parent?.type === 'VariableDeclarator' ? parent.id.name : null);
+    if (!REGISTRAR.test(name ?? '')) return;
+    if (node.body.type === 'BlockStatement') answers(node.body, name);
+    else found.add(name);
+  });
+  return [...found];
+}
+
+/** { file: found(source) } of the files where found() finds something, in the files that isAsked() names. */
+function foundIn(sources, isAsked, found) {
+  return Object.fromEntries(
+    Object.entries(sources)
+      .filter(([file]) => isAsked(file))
+      .map(([file, source]) => [file, found(source)])
+      .filter(([, each]) => each.length),
+  );
+}
+
+/**
+ * Compares what was found per file with the allowed entries ({ file, count, reason }). The numbers must
+ * be equal: more is new, and fewer has to be locked in.
+ */
+function countDrift(found, allowed) {
+  const problems = [];
+  const counts = new Map(allowed.map(({ file, count }) => [file, count]));
+  for (const [file, each] of Object.entries(found)) {
+    const count = counts.get(file) ?? 0;
+    if (each.length > count)
+      problems.push(`${file} has ${each.length}, allowed are ${count}: ${each.join(', ')}`);
+  }
+  for (const [file, count] of counts) {
+    const now = found[file]?.length ?? 0;
+    if (now < count)
+      problems.push(`Stale allowlist entry: ${file} has ${now} and not ${count} any more`);
+  }
+  return problems;
 }
 
 /** Relative requires that name no scanned file. */
@@ -819,6 +925,68 @@ describe('Feature: the layer rules over a synthetic graph', () => {
   });
 });
 
+describe('Feature: the core is usable without a page', () => {
+  it('Scenario: Given domain modules that require a transport module, the kernel leaf http.cjs and each other when checked then only the transport module is reported', () => {
+    const graph = buildGraph({
+      'lib/a.cjs': "require('./http.cjs'); require('./b.cjs');",
+      'lib/b.cjs': "const later = () => require('./gateway/sync.cjs');",
+      'lib/gateway/sync.cjs': "require('../socket.cjs');",
+      'lib/http.cjs': '',
+      'lib/socket.cjs': '',
+    });
+    assert.deepEqual(transportEdges(graph).map(describeEdge), [
+      'lib/b.cjs:1 -> lib/gateway/sync.cjs (lazy require)',
+    ]);
+  });
+
+  it('Scenario: Given a source that registers routes, and one that asks a map or a client when read then only the routes are found, by line', () => {
+    const routes = [
+      'app.use(guard);',
+      'router',
+      "  .get('/x', answer);",
+      "routes.delete('/x', answer);",
+      "app.all('/x', answer);",
+      "router.route('/x').get(answer);",
+      "app.options('/x', answer);",
+      "app.head('/x', answer);",
+    ].join('\n');
+    assert.deepEqual(routeLines(routes), [1, 3, 4, 5, 6, 7, 8]);
+    assert.deepEqual(routeLines("cache.get('x'); client.app.listen(); app.set('x', 1);"), []);
+  });
+
+  it('Scenario: Given the variable of a worker as a property, a key, a text and in a comment when read then each line but the comment counts, once', () => {
+    const source = [
+      `if (process.env.${WORKER_VARIABLE} === '1' || env.${WORKER_VARIABLE}) stop();`,
+      `const env = { ${WORKER_VARIABLE}: '1' };`,
+      `run('${WORKER_VARIABLE}=1');`,
+      `run(\`-e ${WORKER_VARIABLE}=\${on}\`);`,
+      `// ${WORKER_VARIABLE}`,
+    ].join('\n');
+    assert.deepEqual(workerLines(source), [1, 2, 3, 4]);
+  });
+
+  it('Scenario: Given functions that register routes when read then those that answer something are named, and a handler inside, an early end and another function are not', () => {
+    const source = [
+      "function registerA(app) { app.get('/', () => { return 1; }); if (!app) return; }",
+      'function registerB(app) { if (app) { return { stop }; } }',
+      'const addC = app => app.use(x);',
+      'function createD() { return {}; }',
+      'function registry() { return {}; }',
+    ].join('\n');
+    assert.deepEqual(answeringRegistrars(source), ['registerB', 'addC']);
+  });
+
+  it('Scenario: Given counts that are equal, higher, lower or gone when compared then all but the equal one are reported', () => {
+    const allowed = ['a', 'b', 'c', 'd'].map(file => ({ file, count: 2, reason: 'r' }));
+    assert.deepEqual(countDrift({ a: [1, 2], b: [1, 2, 3], c: [1], e: [9] }, allowed), [
+      'b has 3, allowed are 2: 1, 2, 3',
+      'e has 1, allowed are 0: 9',
+      'Stale allowlist entry: c has 1 and not 2 any more',
+      'Stale allowlist entry: d has 0 and not 2 any more',
+    ]);
+  });
+});
+
 describe('Feature: lib never requires a file outside lib', () => {
   const graph = buildGraph({
     'server.js': "require('./lib/system-env.cjs'); require('./desktop/user-path.cjs');",
@@ -891,6 +1059,99 @@ const ALLOWED_ROUTE_EDGES = Object.freeze([
   },
 ]);
 
+/** Domain modules that register routes themselves (R1), with the number of lines that do. */
+const ALLOWED_ROUTES = Object.freeze([
+  {
+    file: 'lib/aws-login.cjs',
+    count: 5,
+    reason: 'the sign-in and its routes in one module; the routes go to lib/routes',
+  },
+  {
+    file: 'lib/codex-login.cjs',
+    count: 3,
+    reason: 'the sign-in and its routes in one module; the routes go to lib/routes',
+  },
+  {
+    file: 'lib/ticket-ingestion.cjs',
+    count: 3,
+    reason: 'the ticket import and its routes in one module; the routes go to lib/routes',
+  },
+]);
+
+/** Requires of a transport module from a domain module (R2). */
+const ALLOWED_TRANSPORT_EDGES = Object.freeze([
+  {
+    from: 'lib/shared-library/publisher.cjs',
+    target: 'lib/gateway/library-sync.cjs',
+    reason:
+      'both publish a library by the same pass; it goes to lib/data, with its fetches passed in',
+  },
+]);
+
+/** Route modules with a function that registers routes and answers a service (R3). */
+const ALLOWED_ANSWERS = Object.freeze([
+  {
+    file: 'lib/routes/management.cjs',
+    count: 1,
+    reason:
+      'makes the registry of saved connections, which runs and sources read; it becomes a service',
+  },
+  {
+    file: 'lib/routes/sidekick.cjs',
+    count: 1,
+    reason: 'counts its running jobs, which the shutdown asks for; the jobs become a service',
+  },
+  {
+    file: 'lib/routes/sources.cjs',
+    count: 1,
+    reason: 'answers the source manager that MCP and the X-Shell fleet use; it becomes a service',
+  },
+]);
+
+const GUARD = 'a guard of the process, which no caller can forget to pass: ';
+const CHOICE = 'to be passed in by the entry file as something this app can or cannot do: ';
+/**
+ * Where WORKER_VARIABLE is named (R4), with the number of lines. profile-workers.cjs sets it for each
+ * worker, and nothing a request says changes it. The guards stay; what an app offers or says does not.
+ */
+const WORKER_QUESTIONS = Object.freeze([
+  { file: 'lib/http.cjs', count: 1, reason: `${GUARD}a worker answers only its gateway` },
+  {
+    file: 'lib/pinned-https.cjs',
+    count: 1,
+    reason: `${GUARD}private networks; its twin is src/threatlint/kernel/pinned_https.py`,
+  },
+  { file: 'lib/providers.cjs', count: 1, reason: `${GUARD}requests to a model server` },
+  { file: 'lib/runtime.cjs', count: 1, reason: `${GUARD}private targets of a runtime scan` },
+  { file: 'lib/secret-source.cjs', count: 1, reason: `${GUARD}references to a stored secret` },
+  {
+    file: 'lib/shared-library/index.cjs',
+    count: 1,
+    reason: `${GUARD}a worker never holds a person's session at the project`,
+  },
+  { file: 'lib/workspaces.cjs', count: 1, reason: `${GUARD}where a clone connects` },
+  { file: 'lib/profile-workers.cjs', count: 2, reason: 'the gateway sets it for a worker here' },
+  {
+    file: 'lib/servicenow-client.cjs',
+    count: 1,
+    reason: 'only the words of a remedy, used deep in three modules; it guards nothing',
+  },
+  { file: 'lib/aws-login.cjs', count: 1, reason: `${CHOICE}the AWS sign-in in a browser` },
+  { file: 'lib/codex-login.cjs', count: 1, reason: `${CHOICE}the Codex sign-in` },
+  { file: 'lib/codex.cjs', count: 1, reason: `${CHOICE}where to sign in to Codex` },
+  { file: 'lib/concurrency.cjs', count: 1, reason: `${CHOICE}the number of review slots` },
+  { file: 'lib/model-discovery.cjs', count: 3, reason: `${CHOICE}where to install and sign in` },
+  { file: 'lib/review-set-registry.cjs', count: 1, reason: `${CHOICE}the number of review sets` },
+  { file: 'lib/routes/github-sign-in.cjs', count: 1, reason: `${CHOICE}the GitHub sign-in` },
+  { file: 'lib/routes/library.cjs', count: 1, reason: `${CHOICE}the gateway's internal routes` },
+  { file: 'lib/routes/management.cjs', count: 1, reason: `${CHOICE}the import of CLI settings` },
+  {
+    file: 'server.js',
+    count: 16,
+    reason: `${CHOICE}server.js serves both, and asks at each difference instead of once`,
+  },
+]);
+
 /** lib/** plus the entry files and desktop/*.cjs, keyed by forward-slash paths relative to web/. */
 function readWorkbench(web = WEB) {
   const sources = {};
@@ -914,7 +1175,9 @@ function listed(edges) {
 
 describe('Feature: the Workbench layer rules over web/', () => {
   let cached;
-  const workbench = () => (cached ??= buildGraph(readWorkbench()));
+  let read;
+  const sources = () => (read ??= readWorkbench());
+  const workbench = () => (cached ??= buildGraph(sources()));
 
   it('Scenario: Given the scanned tree when only eager edges are followed then there is no cycle', () => {
     const graph = workbench();
@@ -990,6 +1253,40 @@ describe('Feature: the Workbench layer rules over web/', () => {
     );
   });
 
+  it('Scenario: Given the domain modules when read then none registers a route but those in ALLOWED_ROUTES', () => {
+    const found = foundIn(sources(), file => layerOf(file) === 'domain', routeLines);
+    assert.deepEqual(
+      countDrift(found, ALLOWED_ROUTES),
+      [],
+      'A route belongs in lib/routes; the domain module answers what it needs',
+    );
+  });
+
+  it('Scenario: Given the domain modules when their requires are read then none requires a transport module but those in ALLOWED_TRANSPORT_EDGES', () => {
+    const drift = edgeDrift(transportEdges(workbench()), ALLOWED_TRANSPORT_EDGES);
+    assert.ok(drift.ok, `Move what both need into a domain module:\n${drift.message()}`);
+  });
+
+  it('Scenario: Given the route modules when read then no function that registers routes answers anything but those in ALLOWED_ANSWERS', () => {
+    const isRoutes = file => file.startsWith('lib/routes/');
+    assert.deepEqual(
+      countDrift(foundIn(sources(), isRoutes, answeringRegistrars), ALLOWED_ANSWERS),
+      [],
+      'Who needs the service makes it, and gives it to the routes',
+    );
+  });
+
+  it('Scenario: Given every scanned file when read then only those in WORKER_QUESTIONS ask whether this is a worker of the web gateway', () => {
+    assert.deepEqual(
+      countDrift(
+        foundIn(sources(), () => true, workerLines),
+        WORKER_QUESTIONS,
+      ),
+      [],
+      'Take what the app can do as a parameter; only a guard of the process asks its environment',
+    );
+  });
+
   it('Scenario: Given the scanned tree when edges are read then the known lazy import() and default-parameter require are seen', () => {
     const { edges } = workbench();
     const find = (from, target) => edges.find(edge => edge.from === from && edge.target === target);
@@ -1016,13 +1313,24 @@ describe('Feature: the Workbench layer rules over web/', () => {
       ...ROUTE_MOUNTERS,
       ...ENTRY_FILES,
       ...ALLOWED_CYCLES.flatMap(entry => entry.modules),
-      ...ALLOWED_ROUTE_EDGES.flatMap(edge => [edge.from, edge.target]),
+      ...[...ALLOWED_ROUTE_EDGES, ...ALLOWED_TRANSPORT_EDGES].flatMap(edge => [
+        edge.from,
+        edge.target,
+      ]),
+      ...[...ALLOWED_ROUTES, ...ALLOWED_ANSWERS, ...WORKER_QUESTIONS].map(entry => entry.file),
     ];
     assert.deepEqual(
       named.filter(file => !files.includes(file)),
       [],
     );
-    const unexplained = unexplainedEntries([...ALLOWED_CYCLES, ...ALLOWED_ROUTE_EDGES]);
+    const unexplained = unexplainedEntries([
+      ...ALLOWED_CYCLES,
+      ...ALLOWED_ROUTE_EDGES,
+      ...ALLOWED_TRANSPORT_EDGES,
+      ...ALLOWED_ROUTES,
+      ...ALLOWED_ANSWERS,
+      ...WORKER_QUESTIONS,
+    ]);
     assert.deepEqual(
       unexplained,
       [],

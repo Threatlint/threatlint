@@ -1,9 +1,9 @@
 'use strict';
 
 /**
- * What the team library's route modules share (lib/routes/shared-library.cjs and
- * lib/routes/shared-organizations.cjs): how a POST step answers. It is here because a route module
- * requires no other one (tests/architecture.test.cjs).
+ * What the team library's route modules share (lib/routes/shared-library.cjs,
+ * lib/routes/shared-organizations.cjs and others): how a step answers. It is here because a route module
+ * requires no other one, unless it mounts it (tests/architecture.test.cjs).
  *
  * A refused step answers { error, code } with its HTTP status: 409 shared_library_off when no team
  * library is configured, the step's own HttpError as it is, and 503 library_unavailable for anything
