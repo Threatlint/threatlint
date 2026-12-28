@@ -2,7 +2,7 @@
 
 /**
  * Specification of the gateway's worker proxy (web/lib/gateway/worker-proxy.cjs) over fakes: the refusals
- * that happen before a worker is leased, and the second session check after the lease. The full proxy paths
+ * that happen before a worker is leased, what is passed on to one, and the second session check after the lease. The full proxy paths
  * over real loopback sockets are pinned by gateway-boundary-pins and server-core-gateway-invariants.
  */
 const { describe, it } = require('node:test');
@@ -51,7 +51,7 @@ function socket() {
 }
 
 function response() {
-  const res = { destroyed: false, headers: {} };
+  const res = { destroyed: false, headers: {}, once() {} };
   res.set = (name, value) => {
     res.headers[name] = value;
     return res;
@@ -65,6 +65,27 @@ function response() {
     return res;
   };
   return res;
+}
+
+/** A request of a signed-in person, as the gate hands it on. */
+const request = (originalUrl, { method = 'GET', headers = {} } = {}) => ({
+  method,
+  originalUrl,
+  headers,
+  aborted: false,
+  threatlintSession: { user: { id: 'u1' } },
+  once() {},
+  pipe() {},
+});
+
+/** The paths that are asked of a worker while the test runs. No request leaves. */
+function requestsSent(t) {
+  const sent = [];
+  t.mock.method(http, 'request', options => {
+    sent.push(options.path);
+    return { on() {} };
+  });
+  return sent;
 }
 
 const refusal = status => `HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`;
@@ -110,12 +131,55 @@ describe('Feature: the worker proxy refuses upgrades before any lease', () => {
   });
 });
 
+describe('Feature: the worker proxy passes on only what the page asks of a worker', () => {
+  const forwarded = async (t, route, destination) => {
+    const sent = requestsSent(t);
+    const { calls, deps: options } = deps({
+      access: { permissionsFor: () => ({ role: 'viewer', permissions: { read: true } }) },
+    });
+    const res = response();
+    const headers = destination === undefined ? {} : { 'sec-fetch-dest': destination };
+    const req = request(route, { headers });
+    await createWorkerProxy(options).forward(req, res, error => assert.fail(error));
+    return { calls, res, sent };
+  };
+
+  for (const [asked, destination] of [
+    ['fetch', 'empty'],
+    ['a link to a download', 'document'],
+    ['a browser that does not say what for', undefined],
+  ])
+    it(`Scenario: Given a request to the API from ${asked}, when it is forwarded, then the worker gets it`, async t => {
+      const { calls, sent } = await forwarded(t, '/api/reports?x=1', destination);
+      assert.deepEqual([calls.acquired, sent], [1, ['/api/reports?x=1']]);
+    });
+
+  for (const [name, route, destination] of [
+    ...['script', 'style', 'iframe', 'image', 'worker', 'serviceworker', 'object', ''].map(to => [
+      `the API as "${to}"`,
+      '/api/reports',
+      to,
+    ]),
+    ['a script of the page', '/app.js'],
+    ['the page', '/'],
+    ['the API without a route', '/api'],
+    ['the internal routes', '/internal/activity'],
+    ['the internal routes in capitals', '/Internal'],
+    ['an unclear address', '/api/x/../../internal/activity'],
+  ])
+    it(`Scenario: Given a request for ${name}, when it is forwarded, then it gets 404 and no worker is leased`, async t => {
+      const { calls, res, sent } = await forwarded(t, route, destination);
+      assert.deepEqual([res.statusCode, res.body], [404, { error: 'Not found' }]);
+      assert.deepEqual([calls.acquired, sent], [0, []]);
+    });
+});
+
 describe('Feature: the worker proxy checks the session again after the lease', () => {
   it('Scenario: Given a request whose session is gone once the worker is leased when it is forwarded then it gets 401 "Sign in to continue" and the lease is released', async () => {
     // The gate's session is on req.threatlintSession; the only verification here is the one after the lease.
     const { calls, deps: options } = deps({ verifiedSession: async () => null });
     const res = response();
-    const req = { threatlintSession: { user: { id: 'u1' } }, aborted: false, path: '/api/x' };
+    const req = request('/api/x');
     await createWorkerProxy(options).forward(req, res, error => assert.fail(error));
     assert.equal(res.statusCode, 401);
     assert.deepEqual(res.body, { error: 'Sign in to continue' });
@@ -209,46 +273,25 @@ describe('Feature: the worker proxy checks the session again after the lease', (
     assert.equal(handed, 3);
   });
 
-  it('Scenario: Given a request whose forwarded address is not the one the routes read, when it is forwarded, then the role is asked about the forwarded one, and /internal or an unclear address is never sent', async t => {
-    const sent = [];
-    const request = http.request;
-    http.request = options => {
-      sent.push(options.path);
-      return { on() {} };
-    };
-    t.after(() => {
-      http.request = request;
-    });
+  it('Scenario: Given a request whose forwarded address is not the one the routes read, when it is forwarded, then the role is asked about the forwarded one', async t => {
+    const sent = requestsSent(t);
     const { calls, deps: options } = deps({
       access: { permissionsFor: () => ({ role: 'viewer', permissions: { read: true } }) },
     });
-    const { forward } = createWorkerProxy(options);
-    for (const [workbenchPath, status] of [
-      ['/api/runtime/scans', 403],
-      ['/internal/activity', 404],
-      ['/Internal', 404],
-      ['/api/shared-library/../runtime/scans', 404],
-    ]) {
-      const res = response();
-      const req = {
-        method: 'POST',
-        path: '/api/shared-library/x',
-        originalUrl: '/api/shared-library/x',
-        workbenchPath,
-        headers: {},
-        threatlintSession: { user: { id: 'u1' } },
-      };
-      await forward(req, res, error => assert.fail(error));
-      assert.equal(res.statusCode, status, workbenchPath);
-    }
-    assert.equal(calls.released, calls.acquired);
-    assert.deepEqual(sent, []);
+    const res = response();
+    const req = {
+      ...request('/api/shared-library/x', { method: 'POST' }),
+      workbenchPath: '/api/runtime/scans',
+    };
+    await createWorkerProxy(options).forward(req, res, error => assert.fail(error));
+    assert.equal(res.statusCode, 403);
+    assert.deepEqual([calls.acquired, calls.released, sent], [1, 1, []]);
   });
 
   it('Scenario: Given a request whose client left while the worker was leased when acquire returns then the lease is released and nothing is answered', async () => {
     const { calls, deps: options } = deps();
     const res = response();
-    const req = { threatlintSession: { user: { id: 'u1' } }, aborted: true, path: '/api/x' };
+    const req = { ...request('/api/x'), aborted: true };
     await createWorkerProxy(options).forward(req, res, error => assert.fail(error));
     assert.equal(res.statusCode, undefined);
     assert.equal(calls.released, 1);
@@ -264,32 +307,31 @@ describe('Feature: the worker proxy checks the session again after the lease', (
       },
     });
     let passed;
-    await createWorkerProxy(options).forward(
-      { threatlintSession: { user: { id: 'u1' } }, path: '/api/x' },
-      response(),
-      error => {
-        passed = error;
-      },
-    );
+    await createWorkerProxy(options).forward(request('/api/x'), response(), error => {
+      passed = error;
+    });
     assert.equal(passed, failure);
     assert.equal(calls.released, 0);
   });
 });
 
 describe('Feature: the headers the worker proxy relays from a worker reply', () => {
+  const policy = "default-src 'none'; sandbox allow-downloads; frame-ancestors 'none'";
   const gateway = Object.freeze({
+    'Content-Security-Policy': "default-src 'self'",
     'Cache-Control': 'no-store',
     'X-Frame-Options': 'DENY',
     'Strict-Transport-Security': 'max-age=31536000',
   });
 
-  it("Scenario: Given a worker reply that sets the gateway's security headers, cookies and a report-only policy when it is relayed then the gateway's values win, the cookies and the report-only policy are dropped and the other headers are kept", () => {
+  it("Scenario: Given a worker reply that sets the gateway's security headers, cookies and policies when it is relayed then the gateway's values win, the policy is the one of a worker's reply, the cookies and the report-only policy are dropped and the other headers are kept", () => {
     const relayed = relayedHeaders(
       {
         'cache-control': 'public, max-age=60',
         'x-frame-options': 'ALLOWALL',
         'strict-transport-security': 'max-age=0',
         'set-cookie': ['a=1', 'b=2'],
+        'content-security-policy': 'default-src *',
         'content-security-policy-report-only': 'default-src *',
         'content-type': 'application/json',
         'x-worker-marker': 'kept',
@@ -302,6 +344,7 @@ describe('Feature: the headers the worker proxy relays from a worker reply', () 
       'cache-control': 'no-store',
       'x-frame-options': 'DENY',
       'strict-transport-security': 'max-age=31536000',
+      'content-security-policy': policy,
     });
   });
 
@@ -316,21 +359,24 @@ describe('Feature: the headers the worker proxy relays from a worker reply', () 
     );
     assert.deepEqual(Object.keys(relayed).sort(), [
       'cache-control',
+      'content-security-policy',
       'strict-transport-security',
       'x-frame-options',
     ]);
     assert.equal(relayed['x-frame-options'], 'DENY');
   });
 
-  it('Scenario: Given a worker reply with Clear-Site-Data and Set-Cookie2 in any spelling when it is relayed then neither reaches the browser', () => {
+  it('Scenario: Given a worker reply with Clear-Site-Data, Set-Cookie2, Location or Refresh in any spelling when it is relayed then none reaches the browser', () => {
     for (const reply of [
       { 'clear-site-data': '"cookies"', 'set-cookie2': 'a=1' },
       { 'Clear-Site-Data': '"*"', 'Set-Cookie2': 'a=1' },
       { 'CLEAR-SITE-DATA': '"storage"', 'sEt-CoOkIe2': 'a=1' },
+      { location: '/auth/logout', refresh: '0; url=/auth/logout' },
+      { Location: 'https://evil.example/', REFRESH: '0' },
     ]) {
       const relayed = relayedHeaders({ ...reply, 'content-type': 'text/plain' }, gateway);
-      assert.equal(relayed['clear-site-data'], undefined, JSON.stringify(reply));
-      assert.equal(relayed['set-cookie2'], undefined, JSON.stringify(reply));
+      for (const name of Object.keys(reply))
+        assert.equal(relayed[name.toLowerCase()], undefined, name);
       assert.equal(relayed['content-type'], 'text/plain');
     }
   });

@@ -26,6 +26,13 @@ const { startWebGateway } = require('./helpers/web-organizations.cjs');
 const COMPANIES = [{ slug: 'acme', name: 'Acme', auth0OrganizationId: 'org_Acme123' }];
 const WORKER_TOKEN = 'fixture-boundary-worker-token';
 const WORKER_PORT = 3000;
+const read = file => fs.readFileSync(path.join(__dirname, '..', file));
+/** The page's own files with their types, but for / and /vendor/, which are files of another name. */
+const PAGE_FILES = Object.fromEntries(
+  Object.entries(
+    JSON.parse(read('tests/fixtures/deploy/static-content-types.json')).workbench,
+  ).filter(([url]) => url !== '/' && !url.startsWith('/vendor/')),
+);
 const REFUSED = JSON.stringify({ error: 'Use the configured same-origin web app' });
 /**
  * Client headers that a worker never receives: a proxy credential, and headers a server may trust
@@ -106,7 +113,8 @@ function openSocket(origin, cookie, route = '/') {
  * A gateway on loopback with a fake profile runtime that records what reaches it.
  *
  * options.managed serves organizations from the Management fixture; options.workerHeaders and
- * options.upgradeHeaders add worker response headers; options.workerSocket adds WebSocketServer
+ * options.upgradeHeaders add worker response headers; options.workerStatus is the worker's answer in place
+ * of 200; options.workerSocket adds WebSocketServer
  * options to the fake worker, whose 101 header lines are kept in seen.handshakes;
  * options.lease(worker) replaces the leased worker; options.workersClose runs inside workers.close;
  * options.organizationsClose(real) replaces organizations.close (the service is frozen, so the
@@ -135,8 +143,12 @@ async function startGateway(t, options = {}) {
     req.resume();
     req.on('end', () => {
       seen.http.push({ method: req.method, url: req.url, headers: req.headers });
-      res.writeHead(200, { 'Content-Type': 'application/json', ...(options.workerHeaders || {}) });
-      res.end('{"ok":true}');
+      const status = options.workerStatus || 200;
+      res.writeHead(status, {
+        'Content-Type': 'application/json',
+        ...(options.workerHeaders || {}),
+      });
+      res.end(status === 304 ? undefined : '{"ok":true}');
     });
   });
   const wss = new WebSocketServer({ server: upstream, ...(options.workerSocket || {}) });
@@ -451,6 +463,12 @@ describe('Feature: the gateway registers its routes and middleware in the securi
       'GET /api/library/reports/:id/:format [2]',
       'DELETE /api/library/reports/:id [2]',
       'USE /api/library [2]',
+      'GET /vendor/marked.js [2]',
+      'GET /vendor/purify.js [2]',
+      'USE /vendor/swagger-ui.js [3]',
+      'USE /vendor/swagger-ui.css [3]',
+      'USE * [3]',
+      'GET /{*spa} [3]',
       'USE * [3]',
       'USE * [4]',
     ]);
@@ -479,7 +497,7 @@ describe('Feature: the gateway registers its routes and middleware in the securi
       ...['USE * [3]', 'GET /api/access [2]', 'GET /api/organization-model [3]'],
       ...['USE /api/access [2]', 'management'],
     ]);
-    assert.deepEqual(rows.slice(-3), ['USE /api/library [2]', 'USE * [3]', 'USE * [4]']);
+    assert.deepEqual(rows.slice(-3), ['GET /{*spa} [3]', 'USE * [3]', 'USE * [4]']);
     assert.equal(web.server.listenerCount('upgrade'), 1);
   });
 });
@@ -603,7 +621,7 @@ describe('Feature: the worker proxy drops forwarding, Threatlint, proxy, client-
 });
 
 describe("Feature: the worker proxy relays a worker's reply without its cookies or site-data headers, under the gateway's security headers, and only the handshake headers on an upgrade", () => {
-  it("Scenario: Given a worker reply with several cookies, a report-only CSP, its own framing, sniffing and referrer headers, public caching and CORS, when it is relayed over HTTP, then Set-Cookie and the report-only CSP are dropped, every security header is the gateway's and the other worker headers are relayed", async t => {
+  it("Scenario: Given a worker reply with several cookies, a report-only CSP, its own framing, sniffing and referrer headers, public caching and CORS, when it is relayed over HTTP, then Set-Cookie and the report-only CSP are dropped, the CSP is the one for a worker's reply, every other security header is the gateway's and the other worker headers are relayed", async t => {
     const gateway = await startGateway(t, {
       workerHeaders: {
         'Set-Cookie': ['worker_a=1; Path=/', 'worker_b=2; Path=/'],
@@ -622,22 +640,48 @@ describe("Feature: the worker proxy relays a worker's reply without its cookies 
     assert.equal(response.status, 200);
     assert.equal(response.headers['set-cookie'], undefined);
     assert.equal(response.headers['content-security-policy-report-only'], undefined);
+    assert.equal(
+      response.headers['content-security-policy'],
+      "default-src 'none'; sandbox allow-downloads; frame-ancestors 'none'",
+    );
     for (const name of [
-      'content-security-policy',
       'cache-control',
       'x-frame-options',
       'x-content-type-options',
       'referrer-policy',
     ])
       assert.equal(response.headers[name], own.get(name), name);
-    assert.match(
-      own.get('content-security-policy'),
-      /connect-src 'self' ws: wss: https:\/\/tenant\.auth0\.test/,
-    );
     assert.equal(response.headers['cache-control'], 'no-store');
     assert.equal(response.headers['x-frame-options'], 'DENY');
     assert.equal(response.headers['access-control-allow-origin'], '*');
   });
+
+  for (const [status, answer] of [
+    ...[301, 302, 303, 307, 308].map(code => [code, 502]),
+    [304, 304],
+  ])
+    it(`Scenario: Given a worker that answers ${status} with a Location, when the page's request is relayed, then the browser gets ${answer} and no address to go to, and the lease is released`, async t => {
+      const gateway = await startGateway(t, {
+        workerStatus: status,
+        workerHeaders: { Location: '/auth/logout', Refresh: '0; url=/auth/logout' },
+      });
+      const alice = await gateway.login('github|alice');
+      const response = await gateway.raw('POST', '/api/session/local', {
+        Cookie: alice.cookie,
+        Origin: gateway.origin,
+      });
+      assert.equal(gateway.seen.http.length, 1);
+      assert.equal(response.status, answer);
+      assert.deepEqual(
+        [response.headers.location, response.headers.refresh],
+        [undefined, undefined],
+      );
+      if (answer === 502)
+        assert.deepEqual(JSON.parse(response.body), {
+          error: 'Your Workbench is unavailable. Try again.',
+        });
+      await eventually(() => gateway.seen.released.length > 0, 'the lease was not released');
+    });
 
   it('Scenario: Given a worker reply with a mixed-case Clear-Site-Data "cookies" and a Set-Cookie2, when it is relayed over HTTP, then the browser gets neither and the other worker headers are relayed', async t => {
     const gateway = await startGateway(t, {
@@ -734,6 +778,61 @@ describe("Feature: the worker proxy relays a worker's reply without its cookies 
     assert.equal(relayed['sec-websocket-extensions'], sent['sec-websocket-extensions']);
     assert.match(sent['sec-websocket-extensions'], /^permessage-deflate/);
   });
+});
+
+describe('Feature: the gateway serves the page itself', () => {
+  it('Scenario: Given a worker that has an answer of its own for every address, when a signed-in person loads the page and its files, then each is the file of this install and no worker is leased', async t => {
+    const gateway = await startGateway(t);
+    const alice = await gateway.login('github|alice', { organizationId: 'org_Acme123' });
+    const files = Object.entries({
+      ...Object.fromEntries(Object.keys(PAGE_FILES).map(url => [url, `public${url}`])),
+      '/': 'public/index.html',
+      '/c/acme/': 'public/index.html',
+      '/c/acme': 'public/index.html',
+      '/workspace/deep/link': 'public/index.html',
+      '/api-explorer.html': 'public/api-explorer.html',
+      '/openapi.json': 'public/openapi.json',
+      '/media/overview.png': 'public/media/overview.png',
+      '/vendor/marked.js': 'node_modules/marked/lib/marked.umd.js',
+      '/vendor/purify.js': 'node_modules/dompurify/dist/purify.min.js',
+      '/vendor/swagger-ui.js': 'node_modules/swagger-ui-dist/swagger-ui-bundle.js',
+      '/vendor/swagger-ui.css': 'node_modules/swagger-ui-dist/swagger-ui.css',
+    });
+    for (const [url, file] of files) {
+      const response = await fetch(`http://127.0.0.1:${gateway.port}${url}`, {
+        headers: { Cookie: alice.cookie },
+      });
+      assert.equal(response.status, 200, url);
+      assert.ok(Buffer.from(await response.arrayBuffer()).equals(read(file)), url);
+      const type = PAGE_FILES[url];
+      if (type) assert.equal(response.headers.get('content-type'), type, url);
+      assert.equal(response.headers.get('cache-control'), 'no-store', url);
+    }
+    for (const [method, url] of [
+      ['POST', '/app.js'],
+      ['POST', '/anything'],
+      ['GET', '/api'],
+      ['GET', '/API'],
+    ]) {
+      const response = await gateway.call(url, { method, cookie: alice.cookie });
+      assert.deepEqual([response.status, response.body], [404, { error: 'Not found' }], url);
+    }
+    assert.deepEqual([gateway.seen.acquired, gateway.seen.http], [[], []]);
+  });
+
+  for (const [https, socket] of [
+    [false, 'ws'],
+    [true, 'wss'],
+  ])
+    it(`Scenario: Given a gateway on ${https ? 'https' : 'http'}, when a page is loaded, then its policy lets it connect to this host and the sign-in tenant alone`, async t => {
+      const gateway = await startGateway(t, { https });
+      const { headers } = await gateway.call('/login');
+      const [, connect] = /connect-src ([^;]*);/.exec(headers.get('content-security-policy'));
+      assert.equal(
+        connect,
+        `'self' ${socket}://127.0.0.1:${gateway.port} https://tenant.auth0.test`,
+      );
+    });
 });
 
 describe('Feature: WebSocket upgrades outside the allowed URL are refused before any lease', () => {
@@ -1232,6 +1331,27 @@ describe('Feature: account routes and the session gate keep their edge replies',
     assert.equal(response.status, 413);
     assert.deepEqual(response.body, { error: 'Account request is too large' });
     assert.deepEqual(gateway.seen.acquired, []);
+  });
+
+  it('Scenario: Given a body that is not valid JSON, when it is posted to a route of the gateway, then the answer is 400 with a fixed text that quotes nothing of it', async t => {
+    const gateway = await startGateway(t);
+    const alice = await gateway.login('github|alice');
+    for (const route of [
+      '/auth/organizations',
+      '/api/access/members',
+      '/api/management/connections',
+    ]) {
+      const response = await gateway.call(route, {
+        cookie: alice.cookie,
+        method: 'POST',
+        body: 'typed-by-a-person',
+      });
+      assert.deepEqual(
+        [response.status, response.body],
+        [400, { error: 'The request is not valid JSON' }],
+        route,
+      );
+    }
   });
 
   it('Scenario: Given the packaged Auth0 SPA SDK, when /vendor/auth0-spa-js.js is requested, then it answers 200 with JavaScript', async t => {

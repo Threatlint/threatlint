@@ -33,19 +33,36 @@ const DROPPED_CLIENT_HEADERS = Object.freeze([
 ]);
 /**
  * Worker reply headers the browser never receives over HTTP: cookies (Set-Cookie and the obsolete
- * Set-Cookie2), Clear-Site-Data, which would delete the gateway's session cookie, and a report-only policy.
+ * Set-Cookie2), Clear-Site-Data, which would delete the gateway's session cookie, a report-only policy, and
+ * Location and Refresh, which would lead the browser to another address.
  */
 const DROPPED_REPLY_HEADERS = Object.freeze([
   'set-cookie',
   'set-cookie2',
   'clear-site-data',
   'content-security-policy-report-only',
+  'location',
+  'refresh',
 ]);
+/**
+ * What the browser says a request is for (Sec-Fetch-Dest) when the page asks a worker: fetch, or a link to
+ * a download. Everything else that the page loads is its own file (lib/routes/page-files.cjs), so nothing
+ * of a worker is loaded as a script, a style, a frame or a picture. An older browser sends no such header.
+ */
+const PAGE_REQUESTS = Object.freeze(['empty', 'document']);
+/** The answers that make a browser send its request again, elsewhere. 304 is none of them. */
+const REDIRECTS = Object.freeze([301, 302, 303, 307, 308]);
+/**
+ * The policy of every worker reply, in place of the page's: opened as a page it runs no script and is not
+ * of this origin. A download needs its own permission in a sandbox.
+ */
+const REPLY_POLICY = "default-src 'none'; sandbox allow-downloads; frame-ancestors 'none'";
 
 /**
  * A worker's HTTP reply headers as the gateway relays them: names in lower case, without
  * DROPPED_REPLY_HEADERS, and with the gateway's own securityHeaders over the worker's (compared
- * case-insensitively). A name the gateway sets no value for is relayed as the worker sent it.
+ * case-insensitively), but for the policy, which is REPLY_POLICY. A name the gateway sets no value for is
+ * relayed as the worker sent it.
  */
 function relayedHeaders(reply, securityHeaders) {
   const owned = new Set(Object.keys(securityHeaders).map(name => name.toLowerCase()));
@@ -55,14 +72,25 @@ function relayedHeaders(reply, securityHeaders) {
     if (!DROPPED_REPLY_HEADERS.includes(key) && !owned.has(key)) headers[key] = value;
   }
   for (const [name, value] of Object.entries(securityHeaders)) headers[name.toLowerCase()] = value;
+  headers['content-security-policy'] = REPLY_POLICY;
   return headers;
+}
+
+/** Whether a worker may see a request at this address: only the page's own requests to the API. */
+function isForWorker(target, req) {
+  const destination = req.headers['sec-fetch-dest'];
+  return (
+    Boolean(target?.pathname.toLowerCase().startsWith('/api/')) &&
+    (destination === undefined || PAGE_REQUESTS.includes(destination))
+  );
 }
 
 /**
  * The gateway's two proxies to a signed-in profile's worker: forward (HTTP, the last middleware before
- * the error handler) and upgrade (the server's WebSocket upgrade listener). Both lease the worker,
- * check the session and role again after the lease, forward against the path it sends; /internal is never
- * sent. workerHeaders strips Cookie, Authorization,
+ * the error handler) and upgrade (the server's WebSocket upgrade listener). Both lease the worker and
+ * check the session and role again after the lease, forward against the path it sends. forward answers 404
+ * to what is not for a worker (isForWorker), before any lease, and 502 in place of a worker's redirect.
+ * workerHeaders strips Cookie, Authorization,
  * Forwarded/X-Forwarded-*, the client's X-Threatlint-* headers and DROPPED_CLIENT_HEADERS, adds the
  * worker's own token as X-Threatlint-Worker, and rewrites Host (and Origin, when the client sent one)
  * to the worker's loopback address. Every other client header, hop-by-hop headers included, passes
@@ -104,6 +132,9 @@ function createWorkerProxy({
   }
   const forward = async (req, res, next) => {
     const session = req.threatlintSession;
+    // The role is asked about the very path the worker is sent, whatever the routes before read.
+    const target = requestPath(req.method, req.workbenchPath || req.originalUrl);
+    if (!isForWorker(target, req)) return res.status(404).json({ error: 'Not found' });
     let lease;
     try {
       lease = await workers.acquire(session.user);
@@ -120,14 +151,7 @@ function createWorkerProxy({
           .status(401)
           .json({ error: 'Sign in to continue' });
       }
-      // The role is asked about the very path the worker is sent, whatever the routes before read.
-      const target = requestPath(req.method, req.workbenchPath || req.originalUrl);
-      if (!target || /^\/internal(?:\/|$)/i.test(target.pathname)) {
-        lease.release();
-        return res.status(404).json({ error: 'Not found' });
-      }
       if (
-        target.pathname.toLowerCase().startsWith('/api/') &&
         !access.permissionsFor(currentSession.user).permissions[
           requiredPermission(req.method, target.pathname)
         ]
@@ -137,6 +161,8 @@ function createWorkerProxy({
           .status(403)
           .json({ error: 'Your role changed. Reload this page.', code: 'role_forbidden' });
       }
+      const unavailable = () =>
+        res.status(502).json({ error: 'Your Workbench is unavailable. Try again.' });
       const upstream = http.request(
         {
           hostname: '127.0.0.1',
@@ -146,6 +172,10 @@ function createWorkerProxy({
           headers: workerHeaders(req, worker),
         },
         response => {
+          if (REDIRECTS.includes(response.statusCode)) {
+            response.resume();
+            return unavailable();
+          }
           res.writeHead(response.statusCode, relayedHeaders(response.headers, securityHeaders));
           response.pipe(res);
         },
@@ -156,8 +186,7 @@ function createWorkerProxy({
       };
       upstream.on('error', () => {
         lease.release();
-        if (!res.headersSent)
-          res.status(502).json({ error: 'Your Workbench is unavailable. Try again.' });
+        if (!res.headersSent) unavailable();
         else res.destroy();
       });
       req.once('aborted', releaseLease);

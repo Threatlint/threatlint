@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { bootShell, handlerName } = require('./helpers/shell-fixture.cjs');
+const { bootShell, handlerName, reply } = require('./helpers/shell-fixture.cjs');
 const { scriptsBeforeApp } = require('./helpers/shell-loader.cjs');
 
 const GOLDEN = JSON.parse(
@@ -138,6 +138,29 @@ describe('Feature: the shell boots in a fixed order and opens the runner socket 
       assert.equal(f.node('runtime-badge').textContent, 'DESKTOP WORKBENCH');
     },
   );
+});
+
+describe('Feature: the shell says why it could not start with the Workbench', () => {
+  // The web app's page loads before the person's worker has started, so its first requests are refused.
+  for (const review of [true, false])
+    it(
+      `Scenario: Given a server without a free place and ${review ? 'a reviewer' : 'a viewer'}, when ` +
+        'the page boots, then the page says so, keeps saying so, and opens no socket',
+      async () => {
+        const error = 'All Workbench slots are in use. Try again shortly.';
+        const f = await bootReviewer({
+          profile: { review },
+          route: ({ url }) => (url.startsWith('/api/') ? reply({ error }, { status: 503 }) : null),
+        });
+        const sentence = `Workbench could not initialize: ${error}`;
+        assert.equal(f.node('connection-status').textContent, 'Unavailable');
+        assert.equal(f.toast(), sentence);
+        f.emit('threatlint:configure-review', { agents: ['appsec-code-reviewer'] });
+        assert.equal(f.node('run-summary').textContent, sentence);
+        assert.equal(f.node('start-run').disabled, true);
+        assert.equal(f.sockets.length, 0);
+      },
+    );
 });
 
 describe('Feature: the shell stops before any request when its profile or storage fails', () => {
