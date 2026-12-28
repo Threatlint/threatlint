@@ -7,7 +7,7 @@
  *   createOrganizationModel(library) -> { status(), chosen({ work }), settings({ purpose, work }),
  *                                        organizationChanged() }
  *     library()   the team library (shared-library/index.cjs), or null: this Workbench has no
- *                 organizations then, as in a worker of the web gateway
+ *                 organizations then. A worker of the web gateway asks the gateway (model-questions.cjs)
  *
  *   status()      for every member, without a secret: { organization: { id, name, canChange } or null
  *                 while none is open, model, problem, supported }
@@ -55,14 +55,14 @@ const outdated = () =>
     409,
     'library_outdated',
   );
-const noModel = name =>
+const noModel = (name, changedIn) =>
   refusal(
-    `${name} has no model yet. An administrator of ${name} can choose one in Settings → Integrations, or use your own model.`,
+    `${name} has no model yet. An administrator of ${name} can choose one in ${changedIn}, or use your own model.`,
     412,
     'no_organization_model',
   );
-const keyMissing = (name, service) =>
-  `${name} has no usable ${service} key. An administrator of ${name} has to enter it in Settings → Integrations.`;
+const keyMissing = (name, service, changedIn) =>
+  `${name} has no usable ${service} key. An administrator of ${name} has to enter it in ${changedIn}.`;
 
 /** Where the code goes, by the connection's address. */
 function destinationOf({ provider, baseUrl, region, resource }) {
@@ -87,7 +87,11 @@ function problemOf(error, { service, organization, model }) {
   }
 }
 
-function createOrganizationModel(library = () => null, { now = () => Date.now() } = {}) {
+/** changedIn names the place where an administrator changes the model; the web app has another one. */
+function createOrganizationModel(
+  library = () => null,
+  { now = () => Date.now(), changedIn = 'Settings → Integrations' } = {},
+) {
   /** The last refusal of each connection's revision. */
   const problems = new Map();
   let shownFor = '';
@@ -123,11 +127,11 @@ function createOrganizationModel(library = () => null, { now = () => Date.now() 
       asked.org,
     );
     if (!choosesModel) throw outdated();
-    if (!organizationModel) throw noModel(name);
+    if (!organizationModel) throw noModel(name, changedIn);
     // rows() has only connections that are on and have a key.
     const row = rows.find(({ id }) => id === organizationModel.integration);
-    if (!row) throw refusal(keyMissing(name, 'model'), 412, 'no_organization_key');
-    if (!row.model) throw noModel(name);
+    if (!row) throw refusal(keyMissing(name, 'model', changedIn), 412, 'no_organization_key');
+    if (!row.model) throw noModel(name, changedIn);
     return { row, name, org: asked.org };
   }
 
@@ -152,7 +156,8 @@ function createOrganizationModel(library = () => null, { now = () => Date.now() 
       throw error;
     }
     const service = serviceName(connection.provider);
-    if (!connection.apiKey) throw refusal(keyMissing(name, service), 412, 'no_organization_key');
+    if (!connection.apiKey)
+      throw refusal(keyMissing(name, service, changedIn), 412, 'no_organization_key');
     const resolved = modelSettings(connection, purpose);
     const key = revisionKey(org, row.id, connection.revision);
     const about = { service, organization: name, model: resolved.model };
@@ -195,7 +200,7 @@ function createOrganizationModel(library = () => null, { now = () => Date.now() 
       problem:
         row.enabled && row.hasApiKey
           ? (problems.get(revisionKey(id, row.id, row.revision)) ?? null)
-          : { code: 'key', text: keyMissing(name, service), at: null },
+          : { code: 'key', text: keyMissing(name, service, changedIn), at: null },
     };
   }
 
@@ -205,14 +210,18 @@ function createOrganizationModel(library = () => null, { now = () => Date.now() 
 /** A Workbench without organizations: asking for an organization's model is refused. */
 const NO_ORGANIZATION_MODEL = Object.freeze(createOrganizationModel());
 
-/** Refuses a request for the organization's model by work that is for no organization. */
-function requireOrganization(message, organization) {
-  if (usesOrganizationModel(message) && !organization) throw noOrganization();
+/**
+ * Refuses a request for the organization's model by work that is for no organization. In a worker of the
+ * web gateway no work says whom it is for: the gateway knows it, and refuses (model-questions.cjs).
+ */
+function requireOrganization(message, organization, { fromGateway = false } = {}) {
+  if (usesOrganizationModel(message) && !organization && !fromGateway) throw noOrganization();
 }
 
 module.exports = {
   createOrganizationModel,
   usesOrganizationModel,
   requireOrganization,
+  noOrganization,
   NO_ORGANIZATION_MODEL,
 };

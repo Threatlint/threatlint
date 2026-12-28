@@ -146,6 +146,7 @@
     "#own-model-organization click": ["useOrganization"],
     "#organization-model-change click": ["<anonymous 189c1bd2>"],
     "#organization-model-own click": ["useOwn"],
+    "#organization-model-stop click": ["stopOnWeb"],
     "#organization-model-retry click": ["loadOrganization"],
     "#own-model-use click": ["useOwn"],
     "#own-model-change click": ["openSetup"],

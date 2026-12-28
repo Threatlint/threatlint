@@ -11,7 +11,7 @@ const childProcess = require('node:child_process');
 const express = require('express');
 const { startWorkbench } = require('./helpers/workbench.cjs');
 const { unhandledRejectionsDuring, barrier } = require('./helpers/concurrent-probes.cjs');
-const { localRequest, handle, activeRequestCount } = require('../lib/http.cjs');
+const { localRequest, takeWorkerToken, handle, activeRequestCount } = require('../lib/http.cjs');
 const { withEnvironment } = require('./helpers/fs-env.cjs');
 
 const SERVER_ENTRY = require.resolve('../server.js');
@@ -94,6 +94,25 @@ describe('Feature: the runner accepts only same-origin loopback requests', () =>
       assert.equal(localRequest(wrongHost, server), false);
     },
   );
+
+  it('Scenario: Given a profile worker that took its token, when it starts a program, then the token is in no environment, and requests still need it', t => {
+    withEnvironment(t, {
+      THREATLINT_PROFILE_WORKER: '1',
+      THREATLINT_WORKER_TOKEN: 'launch-token',
+    });
+    t.after(() => takeWorkerToken({}));
+    takeWorkerToken();
+    assert.equal('THREATLINT_WORKER_TOKEN' in process.env, false);
+    for (const [token, isAccepted] of [
+      ['launch-token', true],
+      ['forged', false],
+      ['', false],
+    ])
+      assert.equal(
+        localRequest(request({ host, 'x-threatlint-worker': token }), server),
+        isAccepted,
+      );
+  });
 
   it(
     'Scenario: Given a profile worker launched without a token, when a request sends an empty ' +

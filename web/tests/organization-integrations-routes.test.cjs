@@ -312,7 +312,7 @@ describe('Feature: the model of the organization, as an administrator chooses it
 
   it('Scenario: Given a library without migration 0009, when it is read and saved to, then everything but the model works, and a choice names the library', async t => {
     const { saveModel, save, choose, api, project } = await inAcme(t);
-    project.organizationModels = null;
+    Object.assign(project, { organizationModels: null, webModelPermissions: null });
     const saved = await saveModel();
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
     const { organization, organizationModel, providers } = saved.body;
@@ -328,6 +328,80 @@ describe('Feature: the model of the organization, as an administrator chooses it
       assert.deepEqual([answer.status, answer.body.code], [409, 'library_outdated']);
     assert.equal((await api(BASE)).body.connections.length, 2);
   });
+});
+
+describe('Feature: an administrator allows the web app to use the organization model', () => {
+  const allow = ({ api, acme }, body) => api(`${BASE}/web-model?organization=${acme.id}`, body);
+  const chosen = async here => (await here.saveModel({ useForOrganization: true })).body;
+
+  it('Scenario: Given a chosen model, when it is allowed, ended, and allowed before another one is chosen, then every answer says whether it is and who said so, and the new choice ends it', async t => {
+    const here = await inAcme(t);
+    const { organizationModel, webModel } = await chosen(here);
+    assert.deepEqual(webModel, { allowed: false, setBy: null, setAt: null });
+    for (const allowed of [true, false, true]) {
+      const { status, body } = await allow(here, { allowed, from: organizationModel.id });
+      assert.equal(status, 200, JSON.stringify(body));
+      assert.deepEqual([body.webModel.allowed, body.webModel.setBy], [allowed, OCTOCAT.login]);
+      assert.ok(Date.parse(body.webModel.setAt));
+      assert.deepEqual((await here.api(BASE)).body.webModel, body.webModel);
+    }
+    const other = await here.saveModel({
+      ...{ name: 'Other', useForOrganization: true, organizationModelFrom: organizationModel.id },
+    });
+    assert.equal(other.status, 200, JSON.stringify(other.body));
+    assert.equal(other.body.webModel.allowed, false);
+  });
+
+  it('Scenario: Given a choice that is not the one of the page, none named, or no yes or no, when it is allowed, then it is refused and nothing is allowed; ending it needs no choice', async t => {
+    const here = await inAcme(t);
+    const { organizationModel } = await chosen(here);
+    const { id } = organizationModel;
+    for (const [body, status, code] of [
+      [{ allowed: true, from: id + 1 }, 409, 'changed_meanwhile'],
+      [{ allowed: true }, 400, undefined],
+      [{ allowed: true, from: '1' }, 400, undefined],
+      [{ from: id }, 400, undefined],
+    ]) {
+      const refused = await allow(here, body);
+      assert.deepEqual([refused.status, refused.body.code], [status, code], JSON.stringify(body));
+    }
+    assert.equal((await here.api(BASE)).body.webModel.allowed, false);
+    assert.equal((await allow(here, { allowed: false })).status, 200);
+  });
+
+  for (const [what, prepare, status, code, text] of [
+    [
+      'an analyst',
+      here => here.project.member(here.acme, OCTOCAT, 'analyst'),
+      ...[403, 'forbidden', /does not allow this|Only an administrator/],
+    ],
+    [
+      'an administrator whom nobody confirmed',
+      here => here.project.confirmedRoles.splice(0),
+      ...[403, 'not_confirmed', /has to be confirmed first.*desktop app, in Settings → Access/],
+    ],
+    [
+      'a suspended organization',
+      here => here.project.suspend(here.acme, true),
+      ...[409, 'suspended', /suspended/],
+    ],
+    [
+      'a library without migration 0011',
+      here => (here.project.webModelPermissions = null),
+      ...[409, 'library_outdated', /cannot allow its model on the web yet\. The library owner/],
+    ],
+  ])
+    it(`Scenario: Given ${what}, when the model is allowed, then the answer says why not, and nothing is allowed`, async t => {
+      const here = await inAcme(t);
+      const { organizationModel } = await chosen(here);
+      prepare(here);
+      const refused = await allow(here, { allowed: true, from: organizationModel.id });
+      assert.deepEqual([refused.status, refused.body.code], [status, code], refused.body.error);
+      assert.match(refused.body.error, text);
+      assert.equal(here.project.webModelPermissions?.length ?? 0, 0);
+      const { webModel } = (await here.api(BASE)).body;
+      assert.equal(webModel?.allowed ?? null, here.project.webModelPermissions && false);
+    });
 });
 
 describe('Feature: the models that a key of the organization can use', () => {

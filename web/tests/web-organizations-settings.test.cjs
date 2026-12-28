@@ -112,6 +112,20 @@ describe('Feature: the settings', () => {
       );
     });
 
+  it('Scenario: Given the project’s secret key on this server, when the settings are read, then the web app does not start and says which setting to remove, not its value; its own organizations do not mind', () => {
+    const THREATLINT_SUPABASE_SECRET_KEY = crypto.randomBytes(16).toString('hex');
+    const env = { ...envOf(), THREATLINT_SUPABASE_SECRET_KEY };
+    assert.throws(
+      () => webOrganizationsConfig(env),
+      ({ message }) =>
+        /Remove it.*settings of this server/.test(message) &&
+        message.includes('THREATLINT_SUPABASE_SECRET_KEY') &&
+        !message.includes(THREATLINT_SUPABASE_SECRET_KEY),
+    );
+    assert.equal(webOrganizationsConfig({ ...env, THREATLINT_WEB_ORGANIZATIONS: 'auth0' }), null);
+    assert.ok(webOrganizationsConfig({ ...env, THREATLINT_SUPABASE_SECRET_KEY: ' ' }));
+  });
+
   it('Scenario: Given supabase without its project, or with a secret key, when they are read, then it is refused', () => {
     const { THREATLINT_SUPABASE_URL: url, ...noUrl } = envOf();
     assert.ok(url);
@@ -122,6 +136,58 @@ describe('Feature: the settings', () => {
       error => /secret key/.test(error.message) && !error.message.includes(key),
     );
   });
+});
+
+/**
+ * The database takes a Supabase sign-in as the desktop app. Supabase sends one to the project's Site URL,
+ * whoever began it, so the owner may never be told to set the web app there.
+ */
+describe('Feature: the owner keeps Supabase sign-ins away from the web app’s server', () => {
+  const read = file => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
+  const readme = read('deploy/supabase/README.md');
+  const partOf = heading => {
+    const [, part] = readme.split(`\n### ${heading}\n`);
+    assert.ok(part, heading);
+    return part.split(/\n##+ /)[0];
+  };
+
+  it('Scenario: Given the README, when the owner sets the Site URL, then it is the project’s own address, there are no Redirect URLs, and both are checked against the web app’s address', () => {
+    const steps = partOf('The Site URL');
+    assert.match(steps, /Site URL:\*\* the project's own address, `https:\/\/<ref>\.supabase\.co`/);
+    assert.match(steps, /\*\*Redirect URLs:\*\* none/);
+    const [, challenge] = steps.match(/code_challenge=([\w-]+)'/);
+    assert.ok(challenge.length >= 43, 'Supabase refuses a shorter one');
+    assert.match(steps, /&redirect_to=https:\/\/<host of the web app>\//);
+    assert.match(steps, /select created_at, referrer from auth\.flow_state/);
+    assert.doesNotMatch(readme, /Site URL your web app/);
+  });
+
+  for (const heading of [
+    "The organization's model in the web app (migration 0011)",
+    'Connect the web gateway',
+    'Move to the permanent project',
+    'Turn it on',
+  ])
+    it(`Scenario: Given the README’s part “${heading}”, when it is followed, then it leads to the one place that says how`, () => {
+      assert.match(partOf(heading), /\]\(#the-site-url\)/);
+    });
+
+  for (const [file, promise] of [
+    ['deploy/supabase/organizations-contract.md', /they open no key that is not allowed/],
+    ['docs/web-app.md', /no other saved key/],
+    ['docs/web-app.md', /Nothing in the web app can allow it/],
+    ['docs/shared-library.md', /and no other of the organization/],
+    ['docs/shared-library.md', /nobody who breaks into its server can open your keys/],
+  ])
+    it(`Scenario: Given ${file}, when it promises ${promise}, then it names the condition there`, () => {
+      const lines = read(file).split('\n');
+      const at = lines.findIndex(line => promise.test(line));
+      assert.ok(at >= 0, 'the promise');
+      assert.match(
+        lines.slice(Math.max(0, at - 2), at + 1).join('\n'),
+        /README\.md#the-site-url\)/,
+      );
+    });
 });
 
 describe('Feature: who a person is to the organizations', () => {

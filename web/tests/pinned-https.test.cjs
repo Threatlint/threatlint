@@ -6,11 +6,21 @@ const { EventEmitter } = require('node:events');
 const https = require('node:https');
 const { Readable } = require('node:stream');
 const { pinnedFetch, privateHostsAllowed } = require('../lib/pinned-https.cjs');
-const { modelServerFetch, runOpenAi } = require('../lib/providers.cjs');
+const { modelServerFetch, runClaude, runOpenAi } = require('../lib/providers.cjs');
 const { listConfiguredModels } = require('../lib/model-discovery.cjs');
 
 // No socket opens here: https.request is replaced per test and every DNS answer is injected.
 const URL_TEXT = 'https://git.example.com/api/v3/user';
+
+/** This process is a profile worker until the test ends. */
+function asWorker(t) {
+  const before = process.env.THREATLINT_PROFILE_WORKER;
+  process.env.THREATLINT_PROFILE_WORKER = '1';
+  t.after(() => {
+    if (before === undefined) delete process.env.THREATLINT_PROFILE_WORKER;
+    else process.env.THREATLINT_PROFILE_WORKER = before;
+  });
+}
 
 /** Replace https.request with an answer of { status, headers, body }; records each request and its pinned lookup. */
 function fakeHttps(
@@ -242,12 +252,7 @@ describe('Feature: a hosted worker reaches the model server a user typed only th
   it('Scenario: Given a worker and a model server on a private address, when its models are listed or a review runs, then neither sends a request', async t => {
     const requests = fakeHttps(t);
     t.mock.method(globalThis, 'fetch', async () => assert.fail('fetched directly'));
-    const before = process.env.THREATLINT_PROFILE_WORKER;
-    process.env.THREATLINT_PROFILE_WORKER = '1';
-    t.after(() => {
-      if (before === undefined) delete process.env.THREATLINT_PROFILE_WORKER;
-      else process.env.THREATLINT_PROFILE_WORKER = before;
-    });
+    asWorker(t);
     const baseUrl = 'https://10.0.0.5/v1';
     await assert.rejects(
       listConfiguredModels({ provider: 'lmstudio', baseUrl }),
@@ -266,4 +271,21 @@ describe('Feature: a hosted worker reaches the model server a user typed only th
     );
     assert.equal(requests.length, 0);
   });
+
+  for (const pinned of [true, false])
+    it(`Scenario: Given a worker and a Claude address that ${pinned ? 'an administrator of an organization typed' : 'is the person’s own'}, when a review runs, then the request goes ${pinned ? 'through the pinned connection' : 'out as before'}`, async t => {
+      const refusal = { status: 401, body: '{}' };
+      const requests = fakeHttps(t, refusal);
+      let direct = 0;
+      const answer = async () => (direct++, new Response(refusal.body, { status: 401 }));
+      t.mock.method(globalThis, 'fetch', answer);
+      asWorker(t);
+      await assert.rejects(
+        runClaude({
+          ...{ baseUrl: 'https://140.82.112.4', pinned, key: 'k', model: 'm' },
+          ...{ systemPrompt: 's', userMessage: 'u', onEvent() {} },
+        }),
+      );
+      assert.deepEqual([requests.length, direct], pinned ? [1, 0] : [0, 1]);
+    });
 });

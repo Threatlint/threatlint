@@ -322,7 +322,7 @@ function createAvitBatch({
         groupClaims.get(stamped.sctask)?.release(decided(stamped));
     };
     const { sctasks, issts, order, settings: planned, execution } = validate(message);
-    requireOrganization(message, organization);
+    requireOrganization(message, organization, organizationModel);
     checkAbort(controller.signal);
     const { reviewOne } = loadReviewer();
     await retryCleanup();

@@ -181,7 +181,7 @@ function createConversations({
     if (!question || question.length > LIMITS.question)
       throw new HttpError(`Ask a question between 1 and ${LIMITS.question} characters`);
     const planned = plannedSettings(message, 'chat');
-    requireOrganization(message, organization);
+    requireOrganization(message, organization, organizationModel);
     let conversation = message.conversationId ? own(message.conversationId) : null;
     if (message.conversationId && !conversation) throw new HttpError('Conversation not found', 404);
     let session,

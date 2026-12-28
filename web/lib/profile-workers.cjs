@@ -322,6 +322,8 @@ function createProfileWorkers({
   startWorker,
   activityProbe = probeWorkerActivity,
   recoverRuntime,
+  // Called with whose worker started, and the worker: what the gateway asks of it from then on.
+  onReady,
   beforeRetire,
   beforeRetireTimeoutMs = BEFORE_RETIRE_TIMEOUT_MS,
   // false: a process-mode worker skips the CLI part of its start's sealing pass (a test's gateway, whose
@@ -346,7 +348,7 @@ function createProfileWorkers({
     typeof activityProbe !== 'function' ||
     (startWorker !== undefined && typeof startWorker !== 'function') ||
     (recoverRuntime !== undefined && typeof recoverRuntime !== 'function') ||
-    (beforeRetire !== undefined && typeof beforeRetire !== 'function')
+    [onReady, beforeRetire].some(hook => hook !== undefined && typeof hook !== 'function')
   )
     throw new Error('Invalid profile runtime adapter');
   if (!Number.isSafeInteger(beforeRetireTimeoutMs) || beforeRetireTimeoutMs < 1)
@@ -685,6 +687,14 @@ function createProfileWorkers({
       return removed + (await evict());
     });
   }
+  /** Tells onReady whose worker has started. Its failure is its own: the worker is there all the same. */
+  function sayReady({ user, worker }) {
+    try {
+      onReady?.(user, worker);
+    } catch {
+      /* the hook reports its own failures */
+    }
+  }
   async function reserve(user, leased) {
     const admitted = await serialized(async () => {
       if (closed) throw new Error('Profile manager is closed');
@@ -731,6 +741,7 @@ function createProfileWorkers({
             worker => {
               entry.worker = worker;
               entry.state = 'ready';
+              sayReady(entry);
               return worker;
             },
             error => {

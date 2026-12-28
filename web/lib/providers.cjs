@@ -618,6 +618,7 @@ async function runClaude({
   key,
   bearer = false,
   baseUrl,
+  pinned = false,
   bedrock = false,
   foundry = false,
   onEvent,
@@ -634,6 +635,8 @@ async function runClaude({
     ...(baseUrl ? { baseURL: baseUrl } : {}),
     ...((bedrock || foundry) && !bearer ? { defaultHeaders: BEDROCK_LEGACY_HEADERS(key) } : {}),
     fetchOptions: { redirect: 'error' },
+    // An address that somebody else typed (model-questions.cjs).
+    ...(pinned ? { fetch: (url, init) => modelServerFetch(url, init) } : {}),
   });
   const messages = [...history, { role: 'user', content: claudeContent(userMessage, images) }];
   const partial = []; // report text from turns cut off at the output limit, joined with the final turn

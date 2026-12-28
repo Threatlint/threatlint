@@ -13,7 +13,8 @@ function workerError(message, status, code, extra = {}) {
 /**
  * One bounded call to a gateway-only endpoint (/internal/...) of a running profile worker, over its
  * private loopback transport: the worker's token and internal Host, nothing from a browser request.
- * The caller holds the worker's lease. The answer may be binary.
+ * json is the body of a POST. The caller holds the worker's lease, or checks that the worker is alive. The
+ * answer may be binary.
  *
  * Fails with an HttpError whose code says why: worker_not_found (404), worker_failed (any other
  * non-2xx, with upstreamStatus), worker_response_too_large (more than maxBytes), worker_timeout (no
@@ -24,7 +25,13 @@ function workerError(message, status, code, extra = {}) {
 function workerFetch(
   worker,
   pathname,
-  { method = 'GET', maxBytes = DEFAULT_JSON_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS, signal } = {},
+  {
+    method = 'GET',
+    json,
+    maxBytes = DEFAULT_JSON_BYTES,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    signal,
+  } = {},
 ) {
   if (
     typeof pathname !== 'string' ||
@@ -32,8 +39,8 @@ function workerFetch(
     /[\s\u0000-\u001f\u007f]/.test(pathname)
   )
     return Promise.reject(new TypeError('Only gateway-internal worker paths can be fetched'));
-  if (!['GET', 'DELETE'].includes(method))
-    return Promise.reject(new TypeError('Worker fetches are GET or DELETE'));
+  if (!['GET', 'DELETE', 'POST'].includes(method) || (method === 'POST') !== (json !== undefined))
+    return Promise.reject(new TypeError('Worker fetches are GET, DELETE, or POST with JSON'));
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
     return Promise.reject(new TypeError('A positive response size limit is required'));
   if (!Number.isInteger(worker?.port) || !worker.token)
@@ -41,7 +48,10 @@ function workerFetch(
       workerError('Your profile could not be reached', 502, 'worker_unreachable'),
     );
   if (signal?.aborted)
-    return Promise.reject(workerError('The library sync was stopped', 503, 'worker_aborted'));
+    return Promise.reject(
+      workerError('The request to your profile was stopped', 503, 'worker_aborted'),
+    );
+  const body = json === undefined ? null : Buffer.from(JSON.stringify(json));
   return new Promise((resolve, reject) => {
     let settled = false,
       request = null;
@@ -55,7 +65,7 @@ function workerFetch(
       );
     }, timeoutMs);
     const onAbort = () =>
-      finish(workerError('The library sync was stopped', 503, 'worker_aborted'));
+      finish(workerError('The request to your profile was stopped', 503, 'worker_aborted'));
     signal?.addEventListener('abort', onAbort, { once: true });
     function finish(error, value) {
       if (settled) return;
@@ -82,6 +92,7 @@ function workerFetch(
         headers: {
           Host: `127.0.0.1:${worker.workerPort}`,
           'x-threatlint-worker': worker.token,
+          ...(body ? { 'Content-Type': 'application/json', 'Content-Length': body.length } : {}),
         },
       },
       response => {
@@ -127,7 +138,7 @@ function workerFetch(
     request.on('error', () =>
       finish(workerError('Your profile could not be reached', 502, 'worker_unreachable')),
     );
-    request.end();
+    request.end(body);
   });
 }
 

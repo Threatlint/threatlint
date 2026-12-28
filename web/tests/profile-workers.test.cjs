@@ -344,6 +344,27 @@ it('reuses a slot after an idle profile leaves while retaining leases for every 
   replacement.release();
 });
 
+it('tells onReady whose worker started, once for each start, and a hook that fails does not stop one', async t => {
+  assert.throws(() => runtimeFixture(t, { onReady: 'yes' }), /Invalid profile runtime adapter/);
+  const told = [];
+  const { manager } = runtimeFixture(t, {
+    onReady(user, worker) {
+      told.push([user, worker]);
+      throw new Error('the hook failed');
+    },
+  });
+  const first = await manager.acquire(profile(1));
+  (await manager.acquire(profile(1))).release();
+  first.release();
+  assert.equal(told.length, 1);
+  assert.equal(told[0][0].id, profile(1).id);
+  assert.strictEqual(told[0][1], first.worker);
+  await manager.stopProfile(profile(1).id);
+  const again = await manager.acquire(profile(1));
+  again.release();
+  assert.strictEqual(told[1][1], again.worker);
+});
+
 it('never evicts detached jobs or a worker whose activity cannot be established', async t => {
   const { manager, states, started, stopped } = runtimeFixture(t);
   const first = await manager.acquire(profile(1));

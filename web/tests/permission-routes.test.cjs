@@ -229,6 +229,7 @@ const ROUTES = {
     POST /api/shared-library/members/invite
     POST /api/shared-library/members/revoke
     POST /api/shared-library/members/role
+    POST /api/shared-library/members/confirm
     POST /api/shared-library/members/remove
     POST /api/shared-library/github-access/connect
     POST /api/shared-library/github-access/role
@@ -242,6 +243,7 @@ const ORGANIZATION_ROUTES = {
   `,
   manageSettings: `
     POST /api/management/connections/organization-model
+    POST /api/management/connections/web-model
     POST /api/management/connections/models *
   `,
 };

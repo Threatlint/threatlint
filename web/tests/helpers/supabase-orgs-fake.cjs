@@ -23,8 +23,9 @@
  * members, add_member, invite, revoke_invitation, set_role, remove_member, organization_state and
  * id_taken (false: the fake keeps no reports), and the functions of 0005 and 0009 (connections,
  * settings and the organization's model: helpers/supabase-orgs-data-fake.cjs), 0006 (its decisions:
- * helpers/supabase-orgs-decisions-fake.cjs) and 0008 (access through a GitHub organization:
- * helpers/supabase-orgs-github-fake.cjs). Those of 0008 for the Edge Function (threatlint_svc_*) are
+ * helpers/supabase-orgs-decisions-fake.cjs), 0008 (access through a GitHub organization:
+ * helpers/supabase-orgs-github-fake.cjs) and 0011 (the model in the web app and confirmed roles:
+ * helpers/supabase-orgs-web-model-fake.cjs). Those for the Edge Functions (threatlint_svc_*) are
  * asked with the project's secret key and no token, through stub.fetchImpl. A well-formed call of another
  * library function is left to the next stub.extend handler, or to the stub's 404, but not one about an
  * organization where the caller's membership is paused: that is not_member. 0001's threatlint_members
@@ -36,11 +37,12 @@
  * project at 0007 is one with project.githubAccess = false (an option too): the functions of 0008 are
  * PGRST202, and the answers lack its keys.
  *
- * The web gateway's functions (threatlint_gw_*) for the same organizations and for GitHub, with those of
- * 0010, are asked through project.gatewayPool, in the place of a PostgreSQL connection pool.
+ * The web gateway's functions (threatlint_gw_*) for the same organizations and for GitHub, those of 0010
+ * and 0011, and its reads of the connections and the model are asked through project.gatewayPool, in the
+ * place of a PostgreSQL connection pool.
  *
- * Not copied: waits (a busy organization refuses at once, not after 3 s), the gateway's functions for
- * connections, settings, the model, decisions and metrics, and stub.syncPerson (the person answered is
+ * Not copied: waits (a busy organization refuses at once, not after 3 s), the gateway's other functions
+ * for connections, settings, the model, decisions and metrics, and stub.syncPerson (the person answered is
  * the one recorded here).
  */
 const crypto = require('node:crypto');
@@ -51,6 +53,12 @@ const {
   MODEL_FUNCTIONS,
 } = require('./supabase-orgs-data-fake.cjs');
 const { organizationDecisions, DECISION_FUNCTIONS } = require('./supabase-orgs-decisions-fake.cjs');
+const {
+  organizationWebModel,
+  WEB_MODEL_FUNCTIONS,
+  WEB_MODEL_GATEWAY_FUNCTIONS,
+  WEB_MODEL_SERVICE_FUNCTIONS,
+} = require('./supabase-orgs-web-model-fake.cjs');
 const {
   organizationGithub,
   GITHUB_FUNCTIONS,
@@ -136,7 +144,9 @@ const FUNCTIONS = Object.freeze({
   ...MODEL_FUNCTIONS,
   ...DECISION_FUNCTIONS,
   ...GITHUB_FUNCTIONS,
+  ...WEB_MODEL_FUNCTIONS,
   ...SERVICE_FUNCTIONS,
+  ...WEB_MODEL_SERVICE_FUNCTIONS,
 });
 /** Who asks with the project's secret key, in the place of an account. */
 const SERVICE_ROLE = Object.freeze({ role: 'service_role' });
@@ -147,7 +157,8 @@ const TWINS = Object.freeze([
   ...['create_organization', 'accept_organization', 'decline_organization', 'open_organization'],
   ...['leave_organization', 'delete_organization', 'members', 'add_member', 'invite'],
   ...['revoke_invitation', 'set_role', 'remove_member', 'organization_state', 'github_link'],
-  ...['set_github_role', 'unlink_github'],
+  ...['set_github_role', 'unlink_github', 'integrations', 'organization_model', 'web_model'],
+  'unconfirmed_members',
 ]);
 const GATEWAY_FUNCTIONS = Object.freeze({
   threatlint_gw_sync_person: {
@@ -155,6 +166,7 @@ const GATEWAY_FUNCTIONS = Object.freeze({
   },
   threatlint_gw_access: { p_actor: 'bigint', p_org: 'text' },
   threatlint_gw_github_ticket: { p_actor: 'bigint', p_action: 'text', p_org: 'text?' },
+  ...WEB_MODEL_GATEWAY_FUNCTIONS,
   ...Object.fromEntries(
     TWINS.map(name => [
       `threatlint_gw_${name}`,
@@ -369,10 +381,11 @@ const callName = name => (name === 'threatlint_sync_me' ? 'sync_me' : `POST ${RP
  *
  *   project.organization({ name, slug, id, by, createdAt })   { id, slug, name }; by (Alice) is its
  *                                   accepted administrator. created_by is null: it counts for no creator
- *   project.member(org, person, role, { accepted, opened, addedBy, automatic })   adds an accepted
- *                                   analyst, or changes the current membership; opened also sets
- *                                   last_org_id; automatic adds them through the organization's link,
- *                                   confirmed by GitHub now. Answers the person's organization entry
+ *   project.member(org, person, role, { accepted, opened, addedBy, automatic, confirmed })   adds an
+ *                                   accepted analyst, or changes the current membership; opened also
+ *                                   sets last_org_id; automatic adds them through the organization's
+ *                                   link, confirmed by GitHub now; confirmed: false gives a role as the
+ *                                   web gateway does (0011). Answers the person's organization entry
  *   project.invitation(org, login, role, { by, createdAt, expiresAt })   a login invitation; its id
  *   project.end(org, person, reason)   ends the membership (removed), as remove_member or leave does
  *   project.suspend(org, on), project.remove(org)   suspends or releases; soft delete
@@ -699,10 +712,27 @@ async function startOrganizationsProject(
     insertPerson(actor, { created_at: now });
   }
 
+  const confirmation = organizationWebModel(project, {
+    ...{ deny, refuse, memberRole, requireAdministrator, logEvent, personRef, timestamp },
+    ...{ micros: event => microsOf(event.at), current, currentOf, isAdministrator },
+    // Of the parts that are made after this one.
+    isAutomatic: row => github.isAutomatic(row),
+    linkOf: orgId => github.linkOf(orgId),
+    requireLastingAdministrator: (...args) => github.requireLastingAdministrator(...args),
+    requireConfigurator: (...args) => data.requireConfigurator(...args),
+    requireNotSuspended: orgId => data.requireNotSuspended(orgId),
+    newestModel: orgId => data.newestModel(orgId),
+    useIntegration: (...args) => data.useIntegration(...args),
+  });
+  const data = organizationData(project, {
+    ...{ deny, refuse, memberRole, requireAdministrator, logEvent, personRef, cleanText },
+    ...{ timestamp, micros: event => microsOf(event.at) },
+    requireConfirmedRole: confirmation.requireConfirmedRole,
+  });
   const github = organizationGithub(project, {
     ...{ deny, refuse, lockTimeout, memberRole, requireAdministrator, current, currentOf },
     ...{ bindingRefusal, registerPerson, checkRole, isOpen, insertMembership, endMembership },
-    ...{ dropGrantsOf, forgetLast, logEvent, personRef, timestamp, clock },
+    ...{ dropGrantsOf, forgetLast, logEvent, personRef, timestamp, clock, confirmation },
     notSignedIn: () => deny(...NOT_SIGNED_IN),
     isBusy: orgId => held.has(orgId),
   });
@@ -822,6 +852,7 @@ async function startOrganizationsProject(
           accepted_at: automatic ? now : null,
           opened_at: automatic?.opened_at ?? null,
         });
+        confirmation.confirmNew(context, membership);
         logEvent(context, orgId, 'membership_bound', {
           subject_github_id: Number(chosen.invited_by),
           membership_id: membership.id,
@@ -924,6 +955,7 @@ async function startOrganizationsProject(
       added_at: now,
       accepted_at: now,
     });
+    confirmation.confirmNew(context, membership);
     logEvent(context, organization.id, 'organization_created', {
       subject_github_id: Number(actor),
       membership_id: membership.id,
@@ -1054,6 +1086,7 @@ async function startOrganizationsProject(
       accepted_at: automatic ? now : null,
       opened_at: automatic?.opened_at ?? null,
     });
+    confirmation.confirmNew(context, row);
     logEvent(context, orgId, 'member_added', {
       subject_github_id: Number(githubId),
       membership_id: row.id,
@@ -1107,6 +1140,7 @@ async function startOrganizationsProject(
       created_at: now,
       expires_at: now + 7 * DAY,
     });
+    confirmation.confirmNew(context, row);
     logEvent(context, orgId, 'invitation_created', { invitation_id: row.id, role });
     return invitationJson(row);
   }
@@ -1159,6 +1193,7 @@ async function startOrganizationsProject(
     if (role !== 'administrator') keepAnotherAdministrator(orgId, row);
     const previous = row.role;
     row.role = role;
+    confirmation.confirmChanged(context, row, role, previous);
     if (row.accepted_at === null) Object.assign(row, { added_by: actor, added_at: now });
     logEvent(context, orgId, 'role_set', {
       subject_github_id: Number(githubId),
@@ -1262,17 +1297,8 @@ async function startOrganizationsProject(
     threatlint_remove_member: removeMember,
     threatlint_id_taken: idTaken,
     threatlint_organization_state: organizationState,
-    ...organizationData(project, {
-      deny,
-      refuse,
-      memberRole,
-      requireAdministrator,
-      logEvent,
-      personRef,
-      cleanText,
-      timestamp,
-      micros: event => microsOf(event.at),
-    }),
+    ...data.operations,
+    ...confirmation.operations,
     ...organizationDecisions(project, { deny, refuse, memberRole, personRef, timestamp }),
     ...github.operations,
   };
@@ -1289,7 +1315,7 @@ async function startOrganizationsProject(
   /** One call as PostgREST answers it: { status, body }; null for a library function of 0004. */
   function perform(account, name, body) {
     const keys = Object.keys(body);
-    const isService = Object.hasOwn(SERVICE_FUNCTIONS, name);
+    const isService = name.startsWith('threatlint_svc_') && Object.hasOwn(FUNCTIONS, name);
     const isGateway = Object.hasOwn(GATEWAY_FUNCTIONS, name);
     if (Object.hasOwn(LIBRARY_FUNCTIONS, name)) {
       const { required, optional } = LIBRARY_FUNCTIONS[name];
@@ -1302,13 +1328,19 @@ async function startOrganizationsProject(
         ? restError(403, '42501', NOT_MEMBER.join(': '))
         : null;
     }
-    const is0008 = isService || Object.hasOwn(GITHUB_FUNCTIONS, isGateway ? twinOf(name) : name);
+    const is0008 =
+      Object.hasOwn(SERVICE_FUNCTIONS, name) ||
+      Object.hasOwn(GITHUB_FUNCTIONS, isGateway ? twinOf(name) : name);
+    const is0011 = [
+      ...[WEB_MODEL_FUNCTIONS, WEB_MODEL_GATEWAY_FUNCTIONS, WEB_MODEL_SERVICE_FUNCTIONS],
+    ].some(each => Object.hasOwn(each, name) || Object.hasOwn(each, twinOf(name)));
     const known = isGateway ? GATEWAY_FUNCTIONS : FUNCTIONS;
     const types =
       Object.hasOwn(known, name) && (project.githubAccess || !is0008) ? known[name] : null;
     if (
       !types ||
-      (project.organizationModels === null && Object.hasOwn(MODEL_FUNCTIONS, name)) ||
+      (project.organizationModels === null && Object.hasOwn(MODEL_FUNCTIONS, twinOf(name))) ||
+      (project.webModelPermissions === null && is0011) ||
       !Object.keys(types).every(key => keys.includes(key) || types[key].endsWith('?')) ||
       !keys.every(key => Object.hasOwn(types, key))
     )
@@ -1325,7 +1357,8 @@ async function startOrganizationsProject(
       // gw_actor
       if (isGateway && !(named !== null && BigInt(named) > 0n)) deny(...NOT_SIGNED_IN);
       const actor = isGateway ? named : (claims?.githubId ?? null);
-      const context = { actor, now: tick(), claims, account };
+      const session = isService || isGateway ? account.role : 'authenticated';
+      const context = { actor, now: tick(), claims, account, session };
       const operation = OPERATIONS[name] ?? OPERATIONS[twinOf(name)];
       const answer = operation(context, isGateway ? others : args);
       return answer === undefined ? { status: 204, body: null } : { status: 200, body: answer };
@@ -1490,7 +1523,7 @@ async function startOrganizationsProject(
       created_at: created,
     });
     record(by);
-    insertMembership({
+    const membership = insertMembership({
       org_id: row.id,
       github_id: String(by.githubId),
       role: 'administrator',
@@ -1498,6 +1531,7 @@ async function startOrganizationsProject(
       added_at: created,
       accepted_at: created,
     });
+    confirmation.record(membership, 'administrator');
     return Object.freeze({ id: row.id, slug: row.slug, name: row.name });
   };
 
@@ -1505,7 +1539,7 @@ async function startOrganizationsProject(
     org,
     person,
     role = 'analyst',
-    { accepted = true, opened = false, addedBy, automatic = false } = {},
+    { accepted = true, opened = false, addedBy, automatic = false, confirmed = true } = {},
   ) => {
     const orgId = rowOf(org).id;
     const githubId = String(person.githubId);
@@ -1533,6 +1567,7 @@ async function startOrganizationsProject(
         added_by: addedBy ? String(addedBy.githubId) : administratorOf(orgId),
         added_at: now,
       });
+    if (confirmed) confirmation.record(row, role);
     if (accepted) {
       row.accepted_at ??= now;
       record(person);
@@ -1544,6 +1579,14 @@ async function startOrganizationsProject(
     return orgEntry(githubId, orgId);
   };
 
+  /** As the project's owner changes the column: without the rules of set_role, but the trigger of 0011 runs. */
+  project.quietly = (org, person, role) => {
+    const row = current(rowOf(org).id, String(person.githubId));
+    const before = row.role;
+    row.role = role;
+    confirmation.confirmChanged({ session: null }, row, role, before);
+  };
+
   project.invitation = (org, login, role = 'viewer', { by, createdAt, expiresAt } = {}) => {
     const orgId = rowOf(org).id;
     helperRole(role);
@@ -1551,14 +1594,16 @@ async function startOrganizationsProject(
     for (const row of invitations.values())
       if (row.org_id === orgId && row.login === login && row.status === 'pending')
         endInvitation(row, administratorOf(orgId), 'superseded', created);
-    return insertInvitation({
+    const row = insertInvitation({
       org_id: orgId,
       login,
       role,
       invited_by: by ? String(by.githubId) : administratorOf(orgId),
       created_at: created,
       expires_at: micros(expiresAt, created + 7 * DAY),
-    }).id;
+    });
+    confirmation.record(row, role);
+    return row.id;
   };
 
   project.end = (org, person, reason = 'removed') => {

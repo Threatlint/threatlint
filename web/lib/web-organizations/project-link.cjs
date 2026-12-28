@@ -23,6 +23,11 @@
  *                        entrance for a web gateway: a ticket from the database says who asks. The database
  *                        keeps one ticket of a person for each action, so those calls wait for each other,
  *                        in all of the person's sessions
+ *   invoke('threatlint-credentials', { action: 'open', organization, purpose })   the connection with the
+ *                        organization's model and its key, in the same way through the credential service's
+ *                        entrance. purpose is 'review' or 'chat'. Only the model that an administrator allowed
+ *                        on the web, only for a member who may use it; nothing else can be opened, sealed or
+ *                        allowed from here
  *
  * What the modules pass as token is not used. Every failure is a SupabaseError of the kinds that the
  * client throws (client.cjs), so the modules treat both ways alike. No error and no log line names a
@@ -45,7 +50,7 @@ const TIMINGS = Object.freeze({
   callMs: 30_000,
   /** All of access(). */
   accessMs: 3000,
-  /** A call of the GitHub access service whose caller names no time limit, ticket included. */
+  /** A call of a service whose caller names no time limit, ticket included. */
   serviceMs: 30_000,
   /**
    * With less than this left nothing is sent: giving a query up would cost a good connection, and the
@@ -79,13 +84,18 @@ const FUNCTIONS = Object.freeze({
   github_link: ORG,
   set_github_role: { p_org: 'text', p_role: 'text' },
   unlink_github: ORG,
+  integrations: ORG,
+  organization_model: ORG,
+  web_model: ORG,
+  end_web_model: ORG,
+  web_model_ticket: ORG,
+  unconfirmed_members: ORG,
 });
 /** Functions of this link alone: no module asks for them by name. */
-const OWN = new Set(['sync_person', 'access', 'github_ticket']);
+const OWN = new Set(['sync_person', 'access', 'github_ticket', 'web_model_ticket']);
 
-const SERVICE = 'threatlint-github';
-const WEB_SERVICE = 'threatlint-github-web';
 const ACTIONS = new Set(['status', 'check', 'connect']);
+const PURPOSES = new Set(['review', 'chat']);
 const GITHUB_NUMBER = /^[1-9][0-9]{0,15}$/;
 /** Each of PostgreSQL's has a digit, and Node's EPIPE and EPERM have none. */
 const SQL_STATE = /^(?=.*[0-9])[0-9A-Z]{5}$/;
@@ -215,29 +225,29 @@ function createProjectLink({
   const call = (actor, name, args, ms = () => settings.callMs) =>
     ask(pools.work, statementOf(name, actor, args), ms);
 
-  // ── The GitHub access service ─────────────────────────────────────────────────────────────────
+  // ── The project's services ────────────────────────────────────────────────────────────────────
 
-  /** The calls of one person for one action take turns. */
+  /** By line: the database keeps only the last ticket of a person for one thing. */
   const inLine = createTurns();
 
-  async function askService(actor, json, { secrets = [], timeout = settings.serviceMs } = {}) {
-    const { action, organization } = json;
-    if (!ACTIONS.has(action)) throw new TypeError('An action of the GitHub access is required');
+  /**
+   * One call of a service through its entrance for a web gateway: ticketOf(ms) asks the database for the
+   * ticket, which goes on in json to the service called name. line says which calls wait for each other.
+   */
+  async function throughEntrance(
+    { line, name, ticketOf, json },
+    { secrets = [], timeout = settings.serviceMs } = {},
+  ) {
     const end = performance.now() + timeout;
     const left = () => end - performance.now();
     let hasGivenUp = false;
-    const answer = inLine(`${actor} ${action}`, async () => {
+    const answer = inLine(line, async () => {
       // Its caller has given up, and would not see what a late try to connect did.
       if (hasGivenUp) throw timedOut();
-      const { ticket } = await call(
-        actor,
-        'github_ticket',
-        { p_action: action, ...(action === 'connect' ? { p_org: organization } : {}) },
-        () => Math.min(settings.callMs, left()),
-      );
+      const { ticket } = await ticketOf(() => Math.min(settings.callMs, left()));
       if (hasGivenUp || left() < settings.enoughMs) throw timedOut();
       return service.invoke(
-        WEB_SERVICE,
+        name,
         { ...json, ticket },
         { secrets: [ticket, ...secrets], timeout: left() },
       );
@@ -253,6 +263,39 @@ function createProjectLink({
     return Promise.race([answer, late]).finally(() => clearTimeout(timer));
   }
 
+  async function askGitHubAccess(actor, json, options) {
+    const { action, organization } = json;
+    if (!ACTIONS.has(action)) throw new TypeError('An action of the GitHub access is required');
+    const args = { p_action: action, ...(action === 'connect' ? { p_org: organization } : {}) };
+    return throughEntrance(
+      {
+        ...{ line: `${actor} ${action}`, name: 'threatlint-github-web', json },
+        ticketOf: ms => call(actor, 'github_ticket', args, ms),
+      },
+      options,
+    );
+  }
+
+  /** The service opens the model that the organization allows on the web, whatever else is asked for. */
+  async function openWebModel(actor, { action, organization, purpose }, options) {
+    if (action !== 'open' || !PURPOSES.has(purpose) || typeof organization !== 'string')
+      throw new TypeError('The web gateway only opens the model of an organization');
+    return throughEntrance(
+      {
+        ...{ line: `${actor} model ${organization}`, name: 'threatlint-credentials-web' },
+        json: { action, purpose },
+        ticketOf: ms => call(actor, 'web_model_ticket', { p_org: organization }, ms),
+      },
+      options,
+    );
+  }
+
+  /** By the name of the service for the desktop app, which the modules use. */
+  const SERVICES = {
+    'threatlint-github': askGitHubAccess,
+    'threatlint-credentials': openWebModel,
+  };
+
   // ── One person ────────────────────────────────────────────────────────────────────────────────
 
   function forPerson(githubId) {
@@ -266,8 +309,9 @@ function createProjectLink({
         return call(githubId, twin, args);
       },
       async invoke(name, json, options) {
-        if (name !== SERVICE) throw new TypeError('The web gateway asks the GitHub access only');
-        return askService(githubId, json, options);
+        if (!Object.hasOwn(SERVICES, name))
+          throw new TypeError('A service that the web gateway may ask is required');
+        return SERVICES[name](githubId, json, options);
       },
       syncPerson: async ({ login = null, name = null, freshAt = null } = {}) =>
         call(githubId, 'sync_person', { p_login: login, p_name: name, p_fresh_at: freshAt }),

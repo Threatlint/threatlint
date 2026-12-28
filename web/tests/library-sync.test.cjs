@@ -1300,7 +1300,8 @@ describe('Feature: the bounded worker transport', () => {
     const worker = { port: 1, workerPort: 3000, token: 'x' };
     await assert.rejects(workerFetch(worker, '/api/agents'), /gateway-internal/);
     await assert.rejects(workerFetch(worker, '/internal/a\r\nHost: evil'), /gateway-internal/);
-    await assert.rejects(workerFetch(worker, '/internal/x', { method: 'POST' }), /GET or DELETE/);
+    await assert.rejects(workerFetch(worker, '/internal/x', { method: 'POST' }), /POST with JSON/);
+    await assert.rejects(workerFetch(worker, '/internal/x', { json: {} }), /POST with JSON/);
   });
 
   it('Scenario: Given answers larger than the limit, declared or streamed, when fetched then each fails as worker_response_too_large', async t => {

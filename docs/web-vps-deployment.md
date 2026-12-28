@@ -168,7 +168,7 @@ The key stays in `web.env`, readable only by root and the service group. Never p
 
 ## Store invitations in Supabase
 
-Invitations and organization creation also need the team library's Supabase project ([invitations and organizations in Supabase](web-app.md#invitations-and-organizations-in-supabase)). Without it the app runs, but nobody can be invited and nobody can create an organization.
+Invitations and organization creation also need the team library's Supabase project ([invitations and organizations in Supabase](web-app.md#invitations-and-organizations-in-supabase)). Without it the app runs, but nobody can be invited and nobody can create an organization. Skip this part when the gateway [shares the organizations of the desktop app](web-app.md#organizations-in-supabase): it does not start with the project's secret key then.
 
 1. Apply `deploy/supabase/migrations/0001_threatlint_shared_library.sql` and then `0002_threatlint_gateway_directory.sql` to the project, as [deploy/supabase/README.md](../deploy/supabase/README.md) describes in step 1, and run its checks.
 2. Generate the encryption key on a trusted machine:
