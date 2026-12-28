@@ -5,13 +5,19 @@
  * them has the model it reviews with (deploy/supabase/organizations-contract.md §11 and §15). Every
  * member reads it; an administrator changes it, and the project decides that again on every call.
  *
- *   createOrganizationIntegrations() -> { of(place) }
+ *   createOrganizationIntegrations({ can, kinds }) -> { of(place) }
+ *   can    what the app that asks may do besides, { allowWeb, openSaved }. What is not stated as true is
+ *          refused, whoever asks:
+ *     allowWeb     allow the web app to use the organization's model. Ending that is always possible
+ *     openSaved    open a saved secret
+ *   kinds  the kinds of connections this is about ('model', ...), or null for every kind. One of another
+ *          kind is not listed, and is refused as one that is not there. Not stated: none
  *   place = { org, name, role, reader, call, change, credentials }
  *     name, role   what the organization is called, and the person's role in it, as known here
  *     reader       the person's GitHub number, a string
  *     call(function, args)            asks the project; functions are named without their prefix
  *     change({ send, read, shown })   sends a change and answers read() after it
- *                                     (shared-library/organization-turns.cjs)
+ *                                     (shared-library/change-and-read.cjs)
  *     credentials  the project's credential service (deploy/supabase/functions/threatlint-credentials),
  *                  the only place with the key of the saved secrets:
  *       ready()        whether it is there. Without it secrets cannot be saved, and everything else can
@@ -46,6 +52,7 @@
  *               page showed
  *   choosesModel  false for a project without migration 0009. Its connections have no model fields, and
  *               everything else works
+ *   organization also has { can, kinds } when something is limited, so that a page offers nothing else
  *
  * form is what the connection dialog sends (integration-providers.cjs checkedConnection()), with the id
  * and the revision it was opened with when it changes one. With useForOrganization it is also chosen
@@ -109,6 +116,13 @@ const outdated = what =>
     'library_outdated',
   );
 const labelOf = (rows, name) => rows.find(row => row.name === name)?.label ?? name;
+
+const desktopOnly = () =>
+  refusal(
+    'This can be done only in the Threatlint desktop app, in Settings → Integrations.',
+    403,
+    'desktop_only',
+  );
 
 /** Whether the project has no credential service, or one without a usable key. */
 const isServiceMissing = error => ['NOT_FOUND', 'http_404', 'not_configured'].includes(error?.code);
@@ -309,7 +323,14 @@ function requireSecretAgain(previous, value) {
   }
 }
 
-function createOrganizationIntegrations() {
+function createOrganizationIntegrations({ can: stated = {}, kinds = [] } = {}) {
+  const can = { allowWeb: stated.allowWeb === true, openSaved: stated.openSaved === true };
+  const limits = kinds === null && can.allowWeb && can.openSaved ? {} : { can, kinds };
+  const isOffered = provider => kinds === null || kinds.includes(providerOf(provider)?.kind);
+  /** What a form sends, checked. A provider of another kind is refused as an unknown one. */
+  const checked = form =>
+    checkedConnection(isOffered(form.provider) ? form : { ...form, provider: undefined });
+
   /** The typed secrets, sealed for this connection by the credential service. */
   async function sealed(place, id, { provider, fields, secrets }) {
     const names = Object.keys(secrets);
@@ -328,6 +349,15 @@ function createOrganizationIntegrations() {
     const told = work => work.catch(error => Promise.reject(toldAs(error, place)));
     const call = (called, args) => told(place.call(called, args));
 
+    /** The connections of these kinds, and since when the person is a member. */
+    async function offered() {
+      const { integrations, memberSince } = await call('integrations');
+      return {
+        integrations: integrations.filter(({ provider }) => isOffered(provider)),
+        memberSince,
+      };
+    }
+
     /**
      * The people who may no longer use a connection and what their computers received, or null from a
      * project with an earlier 0005, which has all the rest: its connections and settings stay readable.
@@ -335,7 +365,14 @@ function createOrganizationIntegrations() {
     async function receivers() {
       if (!canChange) return [];
       try {
-        return (await place.call('received_secrets')).people;
+        const { people } = await place.call('received_secrets');
+        if (kinds === null) return people;
+        return people
+          .map(each => ({
+            ...each,
+            secrets: each.secrets.filter(({ provider }) => isOffered(provider)),
+          }))
+          .filter(({ secrets }) => secrets.length > 0);
       } catch (error) {
         if (isFunctionMissing(error)) return null;
         throw toldAs(error, place);
@@ -369,7 +406,7 @@ function createOrganizationIntegrations() {
 
     /** What the project answers: { integrations, memberSince, model, web, people, savesSecrets }. */
     async function load() {
-      const { integrations, memberSince } = await call('integrations');
+      const { integrations, memberSince } = await offered();
       const model = await organizationModel();
       const web = await webModel();
       const people = await receivers();
@@ -421,11 +458,14 @@ function createOrganizationIntegrations() {
           ...{ id: org, name, role, canChange, savesSecrets, choosesModel },
           moved: moved.map(({ id, at, text }) => ({ id, at, text })),
           received: people?.map(shownReceiver) ?? null,
+          ...limits,
         },
         organizationModel: model.organizationModel,
         webModel: web,
         connections: integrations.map(entry => shownConnection(entry, choosesModel)),
-        providers: choosesModel ? ORGANIZATION_PROVIDERS : ORGANIZATION_PROVIDERS.map(withoutModel),
+        providers: ORGANIZATION_PROVIDERS.filter(({ id }) => isOffered(id)).map(provider =>
+          choosesModel ? provider : withoutModel(provider),
+        ),
       };
     }
 
@@ -437,6 +477,12 @@ function createOrganizationIntegrations() {
     function requireId(id) {
       if (typeof id !== 'string' || !UUID.test(id)) throw gone();
       return id.toLowerCase();
+    }
+    /** The id of a connection of these kinds. Whether it is there is for the project to say. */
+    async function requireOffered(raw) {
+      const id = requireId(raw);
+      if (kinds !== null && !entryIn(await offered(), id)) throw gone();
+      return id;
     }
     /** The revision or id that a change says it started from. */
     function requireNumber(value) {
@@ -450,7 +496,7 @@ function createOrganizationIntegrations() {
 
     async function chooseModel({ integration: raw, from = null }) {
       requireChange();
-      const integration = raw === null ? null : requireId(raw);
+      const integration = raw === null ? null : await requireOffered(raw);
       if (from !== null) requireNumber(from);
       const after = await send(
         'set_organization_model',
@@ -463,6 +509,7 @@ function createOrganizationIntegrations() {
     async function allowWebModel({ allowed, from = null }) {
       requireChange();
       if (typeof allowed !== 'boolean') throw new HttpError('allowed must be true or false');
+      if (allowed && !can.allowWeb) throw desktopOnly();
       // Ending it needs no choice: it must always be possible.
       if (allowed) requireNumber(from);
       const after = await send(
@@ -493,12 +540,12 @@ function createOrganizationIntegrations() {
       ...form
     }) {
       requireChange();
-      const value = checkedConnection(form);
+      const value = checked(form);
       requireNumber(revision);
       if (typeof useForOrganization !== 'boolean')
         throw new HttpError('useForOrganization must be true or false');
       if (organizationModelFrom !== null) requireNumber(organizationModelFrom);
-      const { integrations } = await call('integrations');
+      const { integrations } = await offered();
       const previous = opened === undefined ? null : entryIn({ integrations }, requireId(opened));
       if (previous === undefined) throw gone();
       if (previous && previous.provider !== value.provider)
@@ -556,15 +603,19 @@ function createOrganizationIntegrations() {
       if (service?.kind !== 'model') throw new HttpError('Choose a model service');
       // The model is not chosen yet: only the address, the kind of model and the key count here.
       const { model: _model, effort: _effort, ...rest } = form;
-      const { fields, secrets } = checkedConnection({
+      const { fields, secrets } = checked({
         ...rest,
         ...{ provider, kind: 'model', name: service.label },
       });
       if (secrets.apiKey) return { provider, ...fields, ...secrets };
+      if (!can.openSaved)
+        throw new HttpError(
+          'Enter the API key to load its models. A saved key is opened only in the desktop app.',
+        );
       if (opened === undefined || opened === null)
         throw new HttpError('Enter the API key to load its models');
       const id = requireId(opened);
-      const previous = entryIn(await call('integrations'), id);
+      const previous = entryIn(await offered(), id);
       if (!previous) throw gone();
       if (previous.provider !== provider)
         throw new HttpError('Create a new connection to change its provider');
@@ -580,7 +631,8 @@ function createOrganizationIntegrations() {
     }
 
     async function use(raw, purpose) {
-      const id = requireId(raw);
+      if (!can.openSaved) throw desktopOnly();
+      const id = await requireOffered(raw);
       const opened = await place.credentials
         .open({ integration: id, purpose })
         .catch(error => Promise.reject(toldOfUse(error, place)));
@@ -598,12 +650,12 @@ function createOrganizationIntegrations() {
       save,
       async remove(raw) {
         requireChange();
-        const id = requireId(raw);
+        const id = await requireOffered(raw);
         return change('remove_integration', { p_integration: id }, after => !entryIn(after, id));
       },
       async setDefault(raw) {
         requireChange();
-        const id = requireId(raw);
+        const id = await requireOffered(raw);
         return change(
           'set_default_integration',
           { p_integration: id },
@@ -617,11 +669,13 @@ function createOrganizationIntegrations() {
       modelConnection,
       use,
       async list() {
-        return (await call('integrations')).integrations.map(entry => shownConnection(entry));
+        return (await offered()).integrations.map(entry => shownConnection(entry));
       },
       async history(raw) {
         const id = requireId(raw);
         const { name: called, ...found } = await call('integration_history', { p_integration: id });
+        // A removed connection has a history too, so its own provider says which kind it was.
+        if (!isOffered(found.provider)) throw gone();
         const provider = providerOf(found.provider);
         return {
           id,

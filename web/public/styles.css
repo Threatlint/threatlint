@@ -6898,20 +6898,18 @@
 }
 .model-card input:not([type="radio"]):not([type="checkbox"]),
 .model-card select,
-#management-connection-model select {
+.management-connection-model select {
   border-color: #647a75;
 }
 .model-card .field-note,
-#management-connection-model .field-note {
+.management-connection-model .field-note {
   margin-top: 7px;
   font-size: 13px;
 }
-#model-more,
-#management-model-more {
+.model-more {
   margin: 16px 0;
 }
-#model-more summary,
-#management-model-more summary {
+.model-more summary {
   cursor: pointer;
   font-size: 14px;
 }

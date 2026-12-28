@@ -5,12 +5,13 @@
 // key and chooses one. Here an administrator also allows the web app to use that model, which
 // nobody can do in the web app itself. The server decides who may change it and never answers a key
 // (web/lib/routes/organization-integrations.cjs). A library without it keeps its connections: then
-// this part shows one sentence and sends nothing. management.js calls createModelPanel once and
-// passes, by name, every page global and helper these functions use; no browser global but window
-// is defined here (see eslint.config.cjs).
+// this part shows one sentence and sends nothing. management-connection-view.js calls
+// createModelPanel once for each view and passes, by name, every page global and helper these functions
+// use; no browser global but window is defined here (see eslint.config.cjs).
 (window.ThreatlintManagement ||= {}).createModelPanel = function createModelPanel({
   $,
-  document,
+  idOf,
+  path,
   confirm,
   state,
   api,
@@ -68,8 +69,8 @@
     }
     const label = node('label', 'checkbox-label');
     const use = Object.assign(node('input'), { type: 'checkbox', checked: allowed });
-    use.id = 'organization-model-web';
-    note.id = 'organization-model-web-note';
+    use.id = idOf('organization-model-web');
+    note.id = idOf('organization-model-web-note');
     use.setAttribute('aria-describedby', note.id);
     note.textContent = [
       'The web app’s server then receives the key for each review, and keeps it in memory until a set of reviews ends. It does not save it.',
@@ -86,7 +87,7 @@
     control.disabled = true;
     try {
       organization.take(
-        await api(organization.placed('/api/management/connections/web-model'), {
+        await api(organization.placed(`${path}/connections/web-model`), {
           method: 'POST',
           // The choice that this page shows: another one by now is refused.
           body: { allowed, from: state.organizationModel.id },
@@ -128,7 +129,7 @@
       control.disabled = true;
       try {
         organization.take(
-          await api(organization.placed('/api/management/connections/organization-model'), {
+          await api(organization.placed(`${path}/connections/organization-model`), {
             method: 'POST',
             body: { integration: connection.id, from: state.organizationModel?.id ?? null },
           }),
@@ -150,7 +151,7 @@
   let open = null;
   // The latest load; an answer to an earlier one, or for another service, is dropped.
   let loads = 0;
-  const families = () => [...document.querySelectorAll('input[name=management-model-family]')];
+  const families = () => [...$('management-model-family').querySelectorAll('input')];
   const model = () => $('management-model-id').value.trim() || $('management-model').value;
 
   /** Lists `models` in the select, with the saved one, which this key may not list. */
@@ -224,7 +225,7 @@
     $('management-connection-error').textContent = '';
     $('management-model-source').textContent = 'Loading models…';
     try {
-      const { models } = await api(organization.placed('/api/management/connections/models'), {
+      const { models } = await api(organization.placed(`${path}/connections/models`), {
         method: 'POST',
         body,
       });

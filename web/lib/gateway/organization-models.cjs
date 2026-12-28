@@ -86,7 +86,8 @@ function createOrganizationModels({
   timings = {},
 }) {
   const { pollMs, restMs } = { ...TIMINGS, ...timings };
-  const integrations = createOrganizationIntegrations();
+  // For a run, which needs the opened model. The project opens only the one that is allowed on the web.
+  const integrations = createOrganizationIntegrations({ can: { openSaved: true }, kinds: null });
   const shutdown = new AbortController();
 
   /** What the project says of the person in their organization now: { number, id, name, role, suspended }. */
