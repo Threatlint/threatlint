@@ -131,7 +131,7 @@
       button('Stop', 'button secondary', async () => {
         stop.disabled = true;
         try {
-          await post(`/api/sidekick/jobs/${id}/cancel`, {});
+          await post(`/api/sidekick/jobs/${encodeURIComponent(id)}/cancel`, {});
         } catch (e) {
           toast(e.message, true);
         }
@@ -154,7 +154,7 @@
       await new Promise(resolve => setTimeout(resolve, 1000));
       let job;
       try {
-        job = await api(`/api/sidekick/jobs/${id}`);
+        job = await api(`/api/sidekick/jobs/${encodeURIComponent(id)}`);
       } catch (error) {
         status.textContent = error.message;
         break;
@@ -235,7 +235,7 @@
           result.append(
             note(`${fmt(done.rows)} repositories · ${fmt(done.failed)} failed.`),
             button('Download workbook', 'button secondary', () => {
-              const url = `/api/sidekick/runs/${done.runId}/workbook`;
+              const url = `/api/sidekick/runs/${encodeURIComponent(done.runId)}/workbook`;
               window.location.href = window.ThreatlintProfile?.url?.(url) || url;
             }),
             ...(done.failed
@@ -496,13 +496,15 @@
                   w.append(
                     button('Rows', 'button secondary small-button', () => rows(r.id)),
                     button('Workbook', 'button secondary small-button', () => {
-                      const url = `/api/sidekick/runs/${r.id}/workbook`;
+                      const url = `/api/sidekick/runs/${encodeURIComponent(r.id)}/workbook`;
                       window.location.href = window.ThreatlintProfile?.url?.(url) || url;
                     }),
                     reviewer(
                       button('Delete', 'button secondary small-button', async () => {
                         if (!confirm('Delete this run and its workbook?')) return;
-                        await api(`/api/sidekick/runs/${r.id}`, { method: 'DELETE' });
+                        await api(`/api/sidekick/runs/${encodeURIComponent(r.id)}`, {
+                          method: 'DELETE',
+                        });
                         refresh();
                       }),
                     ),
@@ -519,7 +521,7 @@
       const out = el('div');
       async function load() {
         const { rows: data } = await api(
-          `/api/sidekick/runs/${id}/rows?repository=${encodeURIComponent(repo.value)}&limit=200`,
+          `/api/sidekick/runs/${encodeURIComponent(id)}/rows?repository=${encodeURIComponent(repo.value)}&limit=200`,
         );
         out.replaceChildren(
           table(

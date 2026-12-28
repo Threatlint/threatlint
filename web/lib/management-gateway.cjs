@@ -21,6 +21,9 @@ const TRACKER_REQUEST =
 const AVIT_REQUEST =
   /^\/api\/(?:sidekick\/(?!jobs\/).+|sidekick\/jobs|scanners\/[^/]+\/resolve|mcp)\/?$/i;
 
+/** How long a worker may take for the whole answer to a private call. */
+const WORKER_CALL_MS = 30_000;
+
 /** A bounded private call into the current user's isolated worker. The organization registry
  * stays at the gateway; source credentials enter only the requesting member's runtime. A body may be an
  * async function: it is asked once the worker runs, as a start may take long. */
@@ -37,6 +40,7 @@ async function workerCall(workers, user, pathname, body) {
       const finish = (error, value) => {
         if (settled) return;
         settled = true;
+        clearTimeout(limit);
         error ? reject(error) : resolve(value);
       };
       const request = http.request(
@@ -81,11 +85,18 @@ async function workerCall(workers, user, pathname, body) {
           });
         },
       );
-      request.setTimeout(30_000, () => {
+      // For the whole answer: one that comes byte by byte would keep the lease for ever.
+      const limit = setTimeout(() => {
         finish(new HttpError('Your profile did not respond in time', 504));
         request.destroy();
+      }, WORKER_CALL_MS);
+      const unreachable = () => finish(new HttpError('Your profile could not be reached', 502));
+      request.on('error', unreachable);
+      // Without this, Node ends the connection of an upgrade that nobody asked for and tells nobody.
+      request.on('upgrade', (_response, socket) => {
+        socket.destroy();
+        unreachable();
       });
-      request.on('error', () => finish(new HttpError('Your profile could not be reached', 502)));
       request.end(payload);
     });
   } finally {

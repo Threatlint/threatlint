@@ -43,7 +43,20 @@
   // The per-launch secret's helpers (launch-secret.js), read at each call; absent in tests and pages
   // that do not load it.
   const launch = () => window.ThreatlintLaunch;
+  /**
+   * Refuses an address whose path the browser would change: one that steps up ('..', also encoded), or with
+   * a character that no path has. An ID in it can be any text that a server answered, and would lead the
+   * person's own request to another route.
+   */
+  function assertPlain(url) {
+    const path = typeof url === 'string' ? url.split(/[?#]/, 1)[0] : '';
+    const isPlain =
+      /^[\w\-.~%!$&'()*+,;=:@/[\]]*$/.test(path) &&
+      !path.split('/').some(segment => /^(?:\.|%2e){1,2}$/i.test(segment));
+    if (!isPlain) throw new Error('This address cannot be used.');
+  }
   profile.url = url => {
+    assertPlain(url);
     // Local mode: a navigation or download of an /api/ path carries the per-launch secret as launch=.
     if (!profile.web) return launch()?.withLaunch?.(url) ?? url;
     if (!identityResolved) return url;
@@ -58,6 +71,7 @@
     return `${target.pathname}${target.search}${target.hash}`;
   };
   profile.fetch = async (url, options = {}) => {
+    assertPlain(url);
     // Local mode: a same-origin request carries the per-launch secret as X-Threatlint-Launch.
     if (!profile.web) return fetch(url, launch()?.withHeader?.(url, options) ?? options);
     if (!identityResolved) return fetch(url, options);

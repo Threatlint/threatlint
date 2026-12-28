@@ -14,6 +14,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const net = require('node:net');
+const { once } = require('node:events');
 const express = require('express');
 const { WebSocket, WebSocketServer } = require('ws');
 const { createWebApp } = require('../web-server.cjs');
@@ -35,8 +37,8 @@ const PAGE_FILES = Object.fromEntries(
 );
 const REFUSED = JSON.stringify({ error: 'Use the configured same-origin web app' });
 /**
- * Client headers that a worker never receives: a proxy credential, and headers a server may trust
- * for the caller's address or the request's URL.
+ * Client headers that a worker never receives: a proxy credential, headers a server may trust for the
+ * caller's address or the request's URL, and those between the client and the gateway alone.
  */
 const WORKER_NEVER_RECEIVES = Object.freeze({
   'Proxy-Authorization': 'Basic Zml4dHVyZTpmaXh0dXJl',
@@ -48,6 +50,9 @@ const WORKER_NEVER_RECEIVES = Object.freeze({
   'X-Original-URL': '/internal/activity',
   'X-Rewrite-URL': '/internal/activity',
   'X-Original-Host': 'evil.example',
+  'Keep-Alive': 'timeout=5',
+  TE: 'trailers',
+  'X-Unknown': 'x',
 });
 
 function deferred() {
@@ -140,9 +145,12 @@ async function startGateway(t, options = {}) {
     liveSessions: [],
   };
   const upstream = http.createServer((req, res) => {
-    req.resume();
+    let body = '';
+    req.on('data', chunk => {
+      body += chunk;
+    });
     req.on('end', () => {
-      seen.http.push({ method: req.method, url: req.url, headers: req.headers });
+      seen.http.push({ method: req.method, url: req.url, headers: req.headers, body });
       const status = options.workerStatus || 200;
       res.writeHead(status, {
         'Content-Type': 'application/json',
@@ -289,6 +297,7 @@ async function startGateway(t, options = {}) {
         },
         response => {
           const chunks = [];
+          response.on('error', reject);
           response.on('data', chunk => chunks.push(chunk));
           response.on('end', () =>
             resolve({
@@ -558,8 +567,18 @@ describe('Feature: the origin guard refuses look-alike hosts and origins', () =>
   });
 });
 
-describe('Feature: the worker proxy drops forwarding, Threatlint, proxy, client-address and URL-override request headers', () => {
-  it("Scenario: Given a signed-in request with forwarding variants, look-alike Threatlint headers, proxy credentials, client-address and URL-override headers and hop-by-hop headers, when it is proxied, then forwarded*, x-threatlint-* (except the gateway's worker token), the proxy, client-address and URL-override headers are removed and the hop-by-hop headers reach the worker unchanged", async t => {
+describe('Feature: a worker receives only the request headers that the API needs', () => {
+  it('Scenario: Given a signed-in request with forwarding variants, look-alike Threatlint headers, proxy credentials, client-address, URL-override and hop-by-hop headers, when it is proxied, then the worker receives what describes the body and the download, what MCP needs, its own token and address, and nothing else', async t => {
+    const passed = {
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+      'if-modified-since': 'Mon, 28 Dec 2026 00:00:00 GMT',
+      'if-none-match': '"1"',
+      'if-range': '"1"',
+      'mcp-protocol-version': '2025-06-18',
+      'mcp-session-id': 'one',
+      range: 'bytes=0-1',
+    };
     const gateway = await startGateway(t);
     const alice = await gateway.login('github|alice');
     const response = await gateway.raw('GET', '/api/agents', {
@@ -572,34 +591,58 @@ describe('Feature: the worker proxy drops forwarding, Threatlint, proxy, client-
       'X-THREATLINT-WORKER': 'forged-worker-token',
       'X-Threatlint-User': 'github|boss',
       ...WORKER_NEVER_RECEIVES,
-      'Keep-Alive': 'timeout=5',
-      TE: 'trailers',
+      ...passed,
     });
     assert.equal(response.status, 200);
     assert.equal(gateway.seen.http.length, 1);
-    const received = gateway.seen.http[0].headers;
-    for (const name of [
-      'cookie',
-      'forwarded-for',
-      'x-forwarded-port',
-      'x-forwarded-prefix',
-      'x-threatlint-workerx',
-      'x-threatlint-worker-token',
-      'x-threatlint-user',
-      ...Object.keys(WORKER_NEVER_RECEIVES).map(header => header.toLowerCase()),
-    ])
-      assert.equal(received[name], undefined, `${name} reached the worker`);
-    assert.equal(received['x-threatlint-worker'], WORKER_TOKEN);
-    assert.equal(received.host, `127.0.0.1:${WORKER_PORT}`);
-    assert.equal(received.origin, undefined, 'no Origin is added when the browser sent none');
-    // Pinned as it is today: hop-by-hop and framing headers pass through; the handshake and the body
-    // framing depend on them, so stripping them needs a real browser to prove.
-    assert.equal(received['keep-alive'], 'timeout=5');
-    assert.equal(received.te, 'trailers');
-    assert.equal(received.connection, 'close');
+    // No Origin is added when the browser sent none, and Connection is the gateway's own.
+    assert.deepEqual(gateway.seen.http[0].headers, {
+      ...passed,
+      'x-threatlint-worker': WORKER_TOKEN,
+      host: `127.0.0.1:${WORKER_PORT}`,
+      connection: 'keep-alive',
+    });
   });
 
-  it('Scenario: Given a signed-in WebSocket upgrade with proxy credentials, client-address and URL-override headers, when it is relayed, then the worker receives none of them and still gets the handshake headers', async t => {
+  for (const [what, method, headers, body, received] of [
+    ['a Trailer and no body', 'GET', ['Trailer: x'], '', ''],
+    ['a Trailer next to a Content-Length', 'POST', ['Trailer: x', 'Content-Length: 2'], '{}', '{}'],
+    ['an Expect', 'POST', ['Expect: 100-continue', 'Content-Length: 2'], '{}', '{}'],
+    [
+      'a body in chunks and a trailer after it',
+      'POST',
+      ['Trailer: x', 'Transfer-Encoding: chunked'],
+      '2\r\n{}\r\n0\r\nx: y\r\n\r\n',
+      '{}',
+    ],
+    ['neither a body nor its length', 'POST', [], '', ''],
+  ])
+    it(`Scenario: Given a signed-in request with ${what}, when it is proxied, then the worker gets the body as it was sent, the client the answer, and another person still gets one`, async t => {
+      const gateway = await startGateway(t);
+      const alice = await gateway.login('github|alice');
+      const bob = await gateway.login('github|bob');
+      const client = rawClient(gateway, `${method} /api/agents`, [
+        `Origin: ${gateway.origin}`,
+        `Cookie: ${alice.cookie}`,
+        'Connection: close',
+        ...headers,
+      ]);
+      client.write(body);
+      let answer = '';
+      client.on('data', chunk => {
+        answer += chunk;
+      });
+      await within(once(client, 'close'), 'the end of the answer');
+      assert.match(answer, /HTTP\/1\.1 200 OK\r\n/);
+      assert.deepEqual(
+        gateway.seen.http.map(seen => [seen.method, seen.body, seen.headers.trailer]),
+        [[method, received, undefined]],
+      );
+      const other = await gateway.raw('GET', '/api/agents', { Cookie: bob.cookie });
+      assert.equal(other.status, 200);
+    });
+
+  it('Scenario: Given a signed-in WebSocket upgrade with proxy credentials, client-address, URL-override and hop-by-hop headers, when it is relayed, then the worker receives none of them and still gets the handshake headers', async t => {
     const gateway = await startGateway(t);
     const alice = await gateway.login('github|alice');
     const response = await gateway.upgrade('/', {
@@ -621,7 +664,7 @@ describe('Feature: the worker proxy drops forwarding, Threatlint, proxy, client-
 });
 
 describe("Feature: the worker proxy relays a worker's reply without its cookies or site-data headers, under the gateway's security headers, and only the handshake headers on an upgrade", () => {
-  it("Scenario: Given a worker reply with several cookies, a report-only CSP, its own framing, sniffing and referrer headers, public caching and CORS, when it is relayed over HTTP, then Set-Cookie and the report-only CSP are dropped, the CSP is the one for a worker's reply, every other security header is the gateway's and the other worker headers are relayed", async t => {
+  it("Scenario: Given a worker reply with several cookies, a report-only CSP, its own framing, sniffing and referrer headers, public caching and CORS, when it is relayed over HTTP, then Set-Cookie, the report-only CSP and CORS are dropped, the CSP is the one for a worker's reply and every other security header is the gateway's", async t => {
     const gateway = await startGateway(t, {
       workerHeaders: {
         'Set-Cookie': ['worker_a=1; Path=/', 'worker_b=2; Path=/'],
@@ -653,7 +696,8 @@ describe("Feature: the worker proxy relays a worker's reply without its cookies 
       assert.equal(response.headers[name], own.get(name), name);
     assert.equal(response.headers['cache-control'], 'no-store');
     assert.equal(response.headers['x-frame-options'], 'DENY');
-    assert.equal(response.headers['access-control-allow-origin'], '*');
+    assert.equal(response.headers['content-type'], 'application/json');
+    assert.equal(response.headers['access-control-allow-origin'], undefined);
   });
 
   for (const [status, answer] of [
@@ -683,22 +727,47 @@ describe("Feature: the worker proxy relays a worker's reply without its cookies 
       await eventually(() => gateway.seen.released.length > 0, 'the lease was not released');
     });
 
-  it('Scenario: Given a worker reply with a mixed-case Clear-Site-Data "cookies" and a Set-Cookie2, when it is relayed over HTTP, then the browser gets neither and the other worker headers are relayed', async t => {
-    const gateway = await startGateway(t, {
-      workerHeaders: {
-        'cLeAr-SiTe-DaTa': '"cookies"',
-        'SET-COOKIE2': 'worker_legacy=1',
-        'Access-Control-Allow-Origin': '*',
-      },
+  // A taken-over worker writes what it likes on its socket, also what Node's own server cannot send.
+  const cutOff = socket => {
+    socket.write('HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc');
+    setTimeout(() => socket.destroy(), 20);
+  };
+  for (const [what, answer, status] of [
+    [
+      'a Trailer next to a Content-Length',
+      'HTTP/1.1 200 OK\r\nTrailer: x\r\nContent-Length: 2\r\n\r\n{}',
+      200,
+    ],
+    ['the status 099', 'HTTP/1.1 099 Odd\r\nContent-Length: 2\r\n\r\n{}', 502],
+    ['the status 600', 'HTTP/1.1 600 Odd\r\nContent-Length: 2\r\n\r\n{}', 502],
+    [
+      'an upgrade that nobody asked for',
+      'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n',
+      502,
+    ],
+    ['less than it announced', cutOff, 'cut off'],
+  ])
+    it(`Scenario: Given a worker that answers with ${what}, when the page's request is relayed, then it ends as ${status}, the lease is released and another person still gets an answer`, async t => {
+      const port = await rawWorker(t, answer);
+      let isTakenOver = true;
+      const gateway = await startGateway(t, {
+        lease: worker => (isTakenOver ? { ...worker, port } : worker),
+      });
+      const alice = await gateway.login('github|alice');
+      const bob = await gateway.login('github|bob');
+      const relayed = gateway.raw('GET', '/api/agents', { Cookie: alice.cookie });
+      if (status === 'cut off')
+        await assert.rejects(within(relayed, 'the end of the answer'), { code: 'ECONNRESET' });
+      else {
+        const response = await within(relayed, 'the end of the answer');
+        assert.equal(response.status, status);
+        assert.equal(response.headers.trailer, undefined);
+      }
+      await eventually(() => gateway.seen.released.length > 0, 'the lease was not released');
+      isTakenOver = false;
+      const other = await gateway.raw('GET', '/api/agents', { Cookie: bob.cookie });
+      assert.deepEqual([other.status, other.body], [200, '{"ok":true}']);
     });
-    const alice = await gateway.login('github|alice');
-    const response = await gateway.raw('GET', '/api/agents', { Cookie: alice.cookie });
-    assert.equal(response.status, 200);
-    assert.equal(gateway.seen.http.length, 1);
-    assert.equal(response.headers['clear-site-data'], undefined);
-    assert.equal(response.headers['set-cookie2'], undefined);
-    assert.equal(response.headers['access-control-allow-origin'], '*');
-  });
 
   it("Scenario: Given an https gateway and a worker reply with Strict-Transport-Security max-age=0, when it is relayed, then the browser gets the gateway's Strict-Transport-Security", async t => {
     const gateway = await startGateway(t, {
@@ -960,6 +1029,33 @@ function removeInStore(gateway, admin, subject) {
   gateway.web.access.removeIdentity(admin.user, { issuer: gateway.provider.issuer, subject });
 }
 
+/** A socket to the gateway on which a request with exactly these header lines was sent. */
+function rawClient(gateway, line, headers) {
+  const client = net.connect(gateway.port, '127.0.0.1');
+  client.on('error', () => {});
+  const head = [`${line} HTTP/1.1`, `Host: 127.0.0.1:${gateway.port}`, ...headers];
+  client.write(`${head.join('\r\n')}\r\n\r\n`);
+  return client;
+}
+
+/** A loopback socket that answers a request with exactly this text, or lets answer(socket) do it. */
+async function rawWorker(t, answer) {
+  const sockets = new Set();
+  const server = net.createServer(socket => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.once('data', () =>
+      typeof answer === 'function' ? answer(socket) : socket.write(answer),
+    );
+  });
+  await listen(server);
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise(resolve => server.close(resolve));
+  });
+  return server.address().port;
+}
+
 /** A loopback server that answers every upgrade with 426, so the gateway sees a non-101 reply. */
 async function refusingWorker(t) {
   const server = http.createServer((_req, res) => res.end());
@@ -1037,6 +1133,33 @@ describe('Feature: the second check after the lease and the proxy failure paths'
     assert.deepEqual([...new Set(gateway.seen.released)], [member.user.id]);
     assert.deepEqual(gateway.seen.upgrades, []);
   });
+
+  for (const [what, isRefused] of [
+    ['waiting in a slow workers.acquire', false],
+    ['refused for its Origin', true],
+  ])
+    it(`Scenario: Given a WebSocket upgrade ${what}, when its client resets the connection, then no lease is left and the gateway still answers`, async t => {
+      const gateway = await startGateway(t);
+      const alice = await gateway.login('github|alice');
+      const held = gateway.hold(alice.user.id);
+      const client = rawClient(gateway, 'GET /', [
+        `Origin: ${isRefused ? 'https://evil.example' : gateway.origin}`,
+        `Cookie: ${alice.cookie}`,
+        'Connection: Upgrade',
+        'Upgrade: websocket',
+        'Sec-WebSocket-Version: 13',
+        `Sec-WebSocket-Key: ${Buffer.from('fixture-ws-key16').toString('base64')}`,
+      ]);
+      const refused = once(client, 'data');
+      await within(isRefused ? refused : held.entered, 'the gateway to have the upgrade');
+      client.resetAndDestroy();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      held.release();
+      if (!isRefused)
+        await eventually(() => gateway.seen.released.length > 0, 'the lease was never released');
+      assert.deepEqual(gateway.seen.upgrades, []);
+      assert.equal((await gateway.call('/healthz')).status, 200);
+    });
 
   it('Scenario: Given a worker that answers an upgrade with 426, when a signed-in socket is opened, then the browser gets 502 and the lease is released', async t => {
     const refusing = await refusingWorker(t);
@@ -1150,6 +1273,30 @@ describe('Feature: the gateway shuts down in a fixed order', () => {
     assert.deepEqual(gateway.seen.events, []);
     await closing;
     assert.deepEqual(gateway.seen.events, ['workers.close']);
+  });
+
+  it('Scenario: Given refused upgrades with a body, one whose client has closed and one whose client has not, when close() is called, then the first is gone already and the second does not keep the gateway from stopping', async t => {
+    const gateway = await startGateway(t);
+    const refused = async () => {
+      const client = rawClient(gateway, 'GET /', ['Connection: Upgrade', 'Upgrade: websocket']);
+      // It does not close its side when the gateway closes the other.
+      client.allowHalfOpen = true;
+      client.write(Buffer.alloc(300_000));
+      t.after(() => client.destroy());
+      await within(once(client, 'data'), 'the refusal');
+      return client;
+    };
+    let count;
+    const isClosed = () => {
+      gateway.web.server.getConnections((_error, value) => {
+        count = value;
+      });
+      return count === 0;
+    };
+    (await refused()).end();
+    await eventually(isClosed, 'the refused connection is still open');
+    await refused();
+    await within(gateway.web.close(), 'the gateway to stop', 3000);
   });
 
   it('Scenario: Given an organization operation in flight, when close() is called, then workers.close waits for organizations.close', async t => {

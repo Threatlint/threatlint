@@ -365,6 +365,12 @@ function createWebApp(options = {}) {
   app.disable('x-powered-by');
   const server = http.createServer(app);
   server.headersTimeout = 15_000;
+  // Every open connection, for close(): the HTTP server forgets one that asks for an upgrade.
+  const sockets = new Set();
+  server.on('connection', socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
   const { limit, admitSignIn } = createRateLimiter({
     trustProxy: options.trustProxy ?? process.env.THREATLINT_WEB_TRUST_PROXY === '1',
   });
@@ -688,8 +694,9 @@ function createWebApp(options = {}) {
       () => workers.close(),
       async () => {
         if (server.listening) {
-          server.closeAllConnections();
-          await new Promise(resolve => server.close(resolve));
+          const closed = new Promise(resolve => server.close(resolve));
+          for (const socket of sockets) socket.destroy();
+          await closed;
         }
       },
       () => sets?.close(),
@@ -797,6 +804,29 @@ function shutdownFailure(error) {
   return error?.reported ? null : `The gateway did not stop cleanly: ${error?.message || error}`;
 }
 
+/**
+ * Serves web at host and port. An address that cannot be served ends the gateway. Once it listens, an
+ * error is about a connection that could not be accepted, such as with too many open files, and the
+ * gateway goes on for everybody else.
+ */
+function serve(web, { port, host }) {
+  const { server } = web;
+  server.on('error', error => {
+    console.error(error.message);
+    if (server.listening) return;
+    web
+      .close()
+      .catch(closeError => {
+        const failure = shutdownFailure(closeError);
+        if (failure) console.error(failure);
+      })
+      .finally(() => {
+        process.exitCode = 1;
+      });
+  });
+  server.listen(port, host, () => console.log(`Threatlint web app: ${web.origin}`));
+}
+
 async function main() {
   const host = process.env.THREATLINT_WEB_HOST || '127.0.0.1';
   if (process.env.THREATLINT_PROFILE_MODE === 'process' && !LOOPBACK_HOSTS.has(host))
@@ -856,21 +886,7 @@ async function main() {
     console.error('Stopped before the gateway started.');
     process.exit(exitCode);
   }
-  web.server.listen(Number(process.env.PORT || 3000), host, () =>
-    console.log(`Threatlint web app: ${web.origin}`),
-  );
-  web.server.once('error', error => {
-    console.error(error.message);
-    web
-      .close()
-      .catch(closeError => {
-        const failure = shutdownFailure(closeError);
-        if (failure) console.error(failure);
-      })
-      .finally(() => {
-        process.exitCode = 1;
-      });
-  });
+  serve(web, { port: Number(process.env.PORT || 3000), host });
 }
 
 if (require.main === module) {
@@ -879,4 +895,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = { createWebApp, webOrigin };
+module.exports = { createWebApp, serve, webOrigin };

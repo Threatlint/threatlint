@@ -448,7 +448,14 @@ A worker's answers cannot act as the person whose worker it is:
 
 - The gateway serves the page and all its files (`web/lib/routes/page-files.cjs`). A worker receives only the page's own requests below `/api/` and its WebSocket. The gateway answers 404 to anything else, such as an `/api/` address that a page loads as a script, a style or a frame.
 - A worker's answer runs no script when a browser opens it: its `Content-Security-Policy` is `default-src 'none'; sandbox allow-downloads; frame-ancestors 'none'`, which still allows downloads.
-- A worker cannot send the browser to another address. The gateway answers 502 in place of a redirect.
+- A worker cannot send the browser to another address. The gateway answers 502 in place of a redirect, and of any status that is not a normal answer.
+- Of a worker's answer headers the browser gets only those that describe the content: type, length, range, file name, `ETag` and `Last-Modified`. All others are the gateway's own, so a worker can give the browser or a reverse proxy no instruction.
+- Of a request's headers the worker gets only what the API needs: the type, length and encoding of the body, `Accept`, the MCP session and version, the range and version of a download, and the handshake of a WebSocket. Cookies, tokens, addresses and the headers of the connection itself stay at the gateway.
+- An odd request, or an answer that a worker breaks off or that cannot be sent on, ends that one request. The gateway goes on for everybody else. It also goes on when a database connection breaks in the middle of a change, which then fails and is rolled back, and when the system has no room for one more connection.
+- A connection that has ended keeps nothing: when the browser leaves, the request to the worker ends too. A WebSocket that is refused, or that the browser closes, is gone after at most 5 seconds. One whose computer lost the network is gone after about a minute and a half, when it has not answered the worker's pings. A worker has 30 seconds to accept one; otherwise the browser gets 502. A request has no such limit, because a report can take long.
+- A profile can have 32 WebSockets at a time, one for each open tab. The gateway answers 429 to one more, so one person cannot use up the connections for everybody. A tab over the limit connects once another one is closed.
+- Open connections do not keep the gateway from stopping: it closes them all, then saves its records.
+- The page refuses an address that an ID in a worker's answer would turn into another one (`..` in the path), so a click on a run or a job cannot change something else.
 
 The page loads before the worker has started. When the worker cannot start, for example because every place is in use, the page says why. Reload it to try again. The page may connect only to the web app's own host and the Auth0 tenant (`connect-src`).
 

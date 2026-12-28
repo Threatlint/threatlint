@@ -2,12 +2,15 @@
 
 /**
  * Specification of the gateway's worker proxy (web/lib/gateway/worker-proxy.cjs) over fakes: the refusals
- * that happen before a worker is leased, what is passed on to one, and the second session check after the lease. The full proxy paths
+ * that happen before a worker is leased, what is passed on to one, the second session check after the lease,
+ * and that nothing is left of what has ended. The full proxy paths
  * over real loopback sockets are pinned by gateway-boundary-pins and server-core-gateway-invariants.
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const http = require('node:http');
+const { Duplex, PassThrough } = require('node:stream');
 const { pausedAccess, unknownAccess } = require('../lib/gateway/membership.cjs');
 const { createWorkerProxy, relayedHeaders } = require('../lib/gateway/worker-proxy.cjs');
 
@@ -38,17 +41,24 @@ function deps(overrides = {}) {
   return { calls, deps: { ...base, ...overrides } };
 }
 
-function socket() {
-  return {
-    destroyed: false,
-    written: '',
-    end(text) {
-      this.written += text;
-      this.destroyed = true;
-    },
-    once() {},
-  };
+/** A client's connection. It stays open after end(), as one whose client does not close its side. */
+class Connection extends EventEmitter {
+  destroyed = false;
+  isRead = false;
+  written = '';
+  resume() {
+    this.isRead = true;
+  }
+  end(text) {
+    this.written += text;
+    this.writableEnded = true;
+  }
+  destroy() {
+    this.destroyed = true;
+    this.emit('close');
+  }
 }
+const socket = () => new Connection();
 
 function response() {
   const res = { destroyed: false, headers: {}, once() {} };
@@ -72,18 +82,40 @@ const request = (originalUrl, { method = 'GET', headers = {} } = {}) => ({
   method,
   originalUrl,
   headers,
-  aborted: false,
+  socket: socket(),
   threatlintSession: { user: { id: 'u1' } },
-  once() {},
   pipe() {},
 });
+
+/** The requests to a worker while the test runs, as their emitters. No request leaves. */
+function workerRequests(t) {
+  const made = [];
+  t.mock.method(http, 'request', () => {
+    const sent = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      end() {},
+      // As in Node, one that is destroyed before its answer says so.
+      destroy() {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.emit('error', new Error('socket hang up'));
+      },
+    });
+    made.push(sent);
+    return sent;
+  });
+  return made;
+}
+
+/** An upgrade of the page, whose origin is right. */
+const upgradeRequest = () => ({ url: '/', headers: { origin: ORIGIN.origin } });
 
 /** The paths that are asked of a worker while the test runs. No request leaves. */
 function requestsSent(t) {
   const sent = [];
   t.mock.method(http, 'request', options => {
     sent.push(options.path);
-    return { on() {} };
+    return { on() {}, end() {} };
   });
   return sent;
 }
@@ -243,11 +275,7 @@ describe('Feature: the worker proxy checks the session again after the lease', (
 
   it('Scenario: Given an admitted upgrade with beforeUpgrade when its socket stays open then the hand-off runs again every refresh period, and never once the socket closes', async t => {
     t.mock.timers.enable({ apis: ['setInterval'] });
-    const request = http.request;
-    http.request = () => ({ on() {}, end() {} });
-    t.after(() => {
-      http.request = request;
-    });
+    workerRequests(t);
     let handed = 0;
     const { deps: options } = deps({
       beforeUpgrade: async () => {
@@ -255,11 +283,7 @@ describe('Feature: the worker proxy checks the session again after the lease', (
       },
       handoffRefreshMs: 1000,
     });
-    const closers = [];
-    const target = {
-      ...socket(),
-      once: (event, listener) => event === 'close' && closers.push(listener),
-    };
+    const target = socket();
     await createWorkerProxy(options).upgrade(
       { url: '/', headers: { origin: ORIGIN.origin } },
       target,
@@ -268,7 +292,7 @@ describe('Feature: the worker proxy checks the session again after the lease', (
     assert.equal(handed, 1);
     t.mock.timers.tick(2000);
     assert.equal(handed, 3);
-    for (const close of closers) close();
+    target.destroy();
     t.mock.timers.tick(5000);
     assert.equal(handed, 3);
   });
@@ -288,13 +312,33 @@ describe('Feature: the worker proxy checks the session again after the lease', (
     assert.deepEqual([calls.acquired, calls.released, sent], [1, 1, []]);
   });
 
-  it('Scenario: Given a request whose client left while the worker was leased when acquire returns then the lease is released and nothing is answered', async () => {
-    const { calls, deps: options } = deps();
-    const res = response();
-    const req = { ...request('/api/x'), aborted: true };
-    await createWorkerProxy(options).forward(req, res, error => assert.fail(error));
-    assert.equal(res.statusCode, undefined);
-    assert.equal(calls.released, 1);
+  for (const during of ['the lease', 'the second look at the session'])
+    it(`Scenario: Given a request whose client leaves during ${during}, when it is forwarded, then the lease is released, nothing is answered and no request reaches the worker`, async t => {
+      const sent = requestsSent(t);
+      const res = response();
+      const req = request('/api/x');
+      const { calls, deps: options } = deps({
+        verifiedSession: async () => {
+          req.socket.destroy();
+          return { user: { id: 'u1' } };
+        },
+      });
+      if (during === 'the lease') req.socket.destroy();
+      await createWorkerProxy(options).forward(req, res, error => assert.fail(error));
+      assert.deepEqual([res.statusCode, calls.released, sent], [undefined, 1, []]);
+    });
+
+  it('Scenario: Given an upgrade whose client leaves while its session is looked up, when the session is known, then no tunnel is tracked and no worker is leased', async () => {
+    const target = socket();
+    const { calls, deps: options } = deps({
+      verifiedSession: async () => {
+        target.destroyed = true;
+        return { user: { id: 'u1' } };
+      },
+    });
+    const req = { url: '/', headers: { origin: ORIGIN.origin } };
+    await createWorkerProxy(options).upgrade(req, target, Buffer.alloc(0));
+    assert.deepEqual([calls.tracked, calls.acquired, target.written], [0, 0, '']);
   });
 
   it('Scenario: Given workers.acquire that fails when a request is forwarded then the error goes to next and no lease is released', async () => {
@@ -315,6 +359,127 @@ describe('Feature: the worker proxy checks the session again after the lease', (
   });
 });
 
+describe('Feature: what has ended keeps no connection, no request to the worker and no lease', () => {
+  it('Scenario: Given an upgrade that is refused, when its client goes on sending and does not close, then what it sends is read and the connection ends after 5 s', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { deps: options } = deps({ allowed: () => false });
+    const target = socket();
+    await createWorkerProxy(options).upgrade(upgradeRequest(), target, Buffer.alloc(0));
+    assert.deepEqual([target.isRead, target.destroyed], [true, false]);
+    t.mock.timers.tick(5000);
+    assert.equal(target.destroyed, true);
+  });
+
+  for (const [what, ends, answer] of [
+    ['whose worker answers without a 101', ({ sent }) => sent.emit('response'), '502 Bad Gateway'],
+    [
+      'whose worker does not answer in time',
+      ({ t }) => t.mock.timers.tick(1000),
+      '502 Bad Gateway',
+    ],
+    ['whose client leaves before the 101', ({ target }) => target.destroy(), null],
+  ])
+    it(`Scenario: Given an upgrade ${what}, when that happens, then the request to the worker ends and the lease is released`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const made = workerRequests(t);
+      const { calls, deps: options } = deps({ handshakeMs: 1000 });
+      const target = socket();
+      await createWorkerProxy(options).upgrade(upgradeRequest(), target, Buffer.alloc(0));
+      const [sent] = made;
+      assert.deepEqual([sent.destroyed, calls.released], [false, 0]);
+      ends({ t, sent, target });
+      // The real lease is idempotent.
+      assert.deepEqual([sent.destroyed, calls.released > 0], [true, true]);
+      assert.equal(target.written, answer ? refusal(answer) : '');
+    });
+
+  it('Scenario: Given an upgrade that the worker accepted, when the time for the handshake is over, then the WebSocket stays open', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const made = workerRequests(t);
+    const { calls, deps: options } = deps({ handshakeMs: 1000 });
+    const [target, upstream] = [new PassThrough(), new PassThrough()];
+    await createWorkerProxy(options).upgrade(upgradeRequest(), target, Buffer.alloc(0));
+    made[0].emit('upgrade', { headers: {} }, upstream, Buffer.alloc(0));
+    t.mock.timers.tick(1000);
+    assert.deepEqual([target.destroyed, upstream.destroyed, calls.released], [false, false, 0]);
+    target.destroy();
+  });
+
+  it('Scenario: Given an open WebSocket whose worker does not close, when its browser does, then both sides end after 5 s and the lease is released', async t => {
+    const made = workerRequests(t);
+    const { calls, deps: options } = deps();
+    // Two connections that stay open after the other side has ended, as the server's do.
+    const [target, upstream] = [0, 1].map(
+      () => new Duplex({ read() {}, write: (_chunk, _encoding, done) => done() }),
+    );
+    await createWorkerProxy(options).upgrade(upgradeRequest(), target, Buffer.alloc(0));
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    made[0].emit('upgrade', { headers: {} }, upstream, Buffer.alloc(0));
+    target.push(null);
+    const settled = () => new Promise(resolve => setImmediate(resolve));
+    await settled();
+    t.mock.timers.tick(4999);
+    await settled();
+    assert.deepEqual([target.destroyed, calls.released], [false, 0]);
+    t.mock.timers.tick(1);
+    await settled();
+    assert.deepEqual([target.destroyed, upstream.destroyed, calls.released], [true, true, 1]);
+  });
+
+  it('Scenario: Given a profile with 32 WebSockets, when it opens one more, then that one gets 429, another profile still gets one, and so does the first once one has closed', async t => {
+    workerRequests(t);
+    let id = 'u1';
+    const { calls, deps: options } = deps({ verifiedSession: async () => ({ user: { id } }) });
+    const { upgrade } = createWorkerProxy(options);
+    const open = async () => {
+      const target = socket();
+      await upgrade(upgradeRequest(), target, Buffer.alloc(0));
+      return target;
+    };
+    const first = await open();
+    for (let count = 1; count < 32; count++) assert.equal((await open()).written, '');
+    assert.equal((await open()).written, refusal('429 Too Many Requests'));
+    assert.equal(calls.acquired, 32);
+    id = 'u2';
+    assert.equal((await open()).written, '');
+    id = 'u1';
+    first.destroy();
+    assert.equal((await open()).written, '');
+    assert.equal((await open()).written, refusal('429 Too Many Requests'));
+  });
+
+  it('Scenario: Given a request that waits behind another answer on its connection, when that connection closes, then its request to the worker ends, the lease is released and no listener is left', async t => {
+    const made = workerRequests(t);
+    const { calls, deps: options } = deps({
+      access: { permissionsFor: () => ({ role: 'viewer', permissions: { read: true } }) },
+    });
+    const req = request('/api/x');
+    // response() tells nothing of the connection, as the answer of a request that waits.
+    await createWorkerProxy(options).forward(req, response(), error => assert.fail(error));
+    assert.equal(calls.released, 0);
+    req.socket.destroy();
+    assert.deepEqual([made[0].destroyed, calls.released > 0], [true, true]);
+    assert.equal(req.socket.listenerCount('close'), 0);
+  });
+
+  it('Scenario: Given requests one after another on a kept connection, when each is answered, then none leaves a listener on it', async t => {
+    workerRequests(t);
+    const { calls, deps: options } = deps({
+      access: { permissionsFor: () => ({ role: 'viewer', permissions: { read: true } }) },
+    });
+    const { forward } = createWorkerProxy(options);
+    const connection = socket();
+    for (let count = 1; count <= 3; count++) {
+      const res = Object.assign(new EventEmitter(), response(), {
+        once: EventEmitter.prototype.once,
+      });
+      await forward({ ...request('/api/x'), socket: connection }, res, error => assert.fail(error));
+      res.emit('finish');
+      assert.deepEqual([calls.released >= count, connection.listenerCount('close')], [true, 0]);
+    }
+  });
+});
+
 describe('Feature: the headers the worker proxy relays from a worker reply', () => {
   const policy = "default-src 'none'; sandbox allow-downloads; frame-ancestors 'none'";
   const gateway = Object.freeze({
@@ -323,24 +488,30 @@ describe('Feature: the headers the worker proxy relays from a worker reply', () 
     'X-Frame-Options': 'DENY',
     'Strict-Transport-Security': 'max-age=31536000',
   });
+  /** What a download or an answer of the API says about its content. */
+  const content = {
+    'accept-ranges': 'bytes',
+    'content-disposition': 'attachment; filename="report.pdf"',
+    'content-length': '4',
+    'content-range': 'bytes 0-3/9',
+    'content-type': 'application/pdf',
+    etag: 'W/"9-1"',
+    'last-modified': 'Mon, 28 Dec 2026 00:00:00 GMT',
+  };
 
-  it("Scenario: Given a worker reply that sets the gateway's security headers, cookies and policies when it is relayed then the gateway's values win, the policy is the one of a worker's reply, the cookies and the report-only policy are dropped and the other headers are kept", () => {
+  it("Scenario: Given a worker reply that sets the gateway's security headers when it is relayed then the gateway's values win, the policy is the one of a worker's reply and what describes the content is kept", () => {
     const relayed = relayedHeaders(
       {
         'cache-control': 'public, max-age=60',
         'x-frame-options': 'ALLOWALL',
         'strict-transport-security': 'max-age=0',
-        'set-cookie': ['a=1', 'b=2'],
         'content-security-policy': 'default-src *',
-        'content-security-policy-report-only': 'default-src *',
-        'content-type': 'application/json',
-        'x-worker-marker': 'kept',
+        ...content,
       },
       gateway,
     );
     assert.deepEqual(relayed, {
-      'content-type': 'application/json',
-      'x-worker-marker': 'kept',
+      ...content,
       'cache-control': 'no-store',
       'x-frame-options': 'DENY',
       'strict-transport-security': 'max-age=31536000',
@@ -366,26 +537,77 @@ describe('Feature: the headers the worker proxy relays from a worker reply', () 
     assert.equal(relayed['x-frame-options'], 'DENY');
   });
 
-  it('Scenario: Given a worker reply with Clear-Site-Data, Set-Cookie2, Location or Refresh in any spelling when it is relayed then none reaches the browser', () => {
-    for (const reply of [
-      { 'clear-site-data': '"cookies"', 'set-cookie2': 'a=1' },
-      { 'Clear-Site-Data': '"*"', 'Set-Cookie2': 'a=1' },
-      { 'CLEAR-SITE-DATA': '"storage"', 'sEt-CoOkIe2': 'a=1' },
-      { location: '/auth/logout', refresh: '0; url=/auth/logout' },
-      { Location: 'https://evil.example/', REFRESH: '0' },
-    ]) {
-      const relayed = relayedHeaders({ ...reply, 'content-type': 'text/plain' }, gateway);
-      for (const name of Object.keys(reply))
-        assert.equal(relayed[name.toLowerCase()], undefined, name);
-      assert.equal(relayed['content-type'], 'text/plain');
-    }
+  it('Scenario: Given a worker reply with headers that tell the browser or a proxy to do something, in any spelling, when it is relayed then none is passed on, also without a value of the gateway', () => {
+    for (const name of [
+      'Set-Cookie',
+      'sEt-CoOkIe2',
+      'CLEAR-SITE-DATA',
+      'Location',
+      'refresh',
+      'Content-Security-Policy-Report-Only',
+      'Strict-Transport-Security',
+      // A proxy removes the fields that Connection names, the gateway's policy among them.
+      'Connection',
+      'Keep-Alive',
+      'Transfer-Encoding',
+      'Trailer',
+      'Upgrade',
+      'X-Accel-Redirect',
+      'NEL',
+      'Report-To',
+      'Alt-Svc',
+      'Access-Control-Allow-Origin',
+      'WWW-Authenticate',
+      'X-Threatlint-Auth',
+      'X-Unknown',
+    ])
+      assert.deepEqual(
+        relayedHeaders(
+          { [name]: 'x', 'content-type': 'text/plain' },
+          { 'X-Frame-Options': 'DENY' },
+        ),
+        {
+          'content-type': 'text/plain',
+          'x-frame-options': 'DENY',
+          'content-security-policy': policy,
+        },
+        name,
+      );
+  });
+});
+
+describe('Feature: what cannot be sent ends one request only', () => {
+  it('Scenario: Given a request with a body whose header Node refuses to write, when it is forwarded, then the error goes to next and the lease is released', async t => {
+    const refused = new Error('refused by Node');
+    t.mock.method(http, 'request', () => ({
+      on() {},
+      flushHeaders() {
+        throw refused;
+      },
+    }));
+    const { calls, deps: options } = deps({
+      access: { permissionsFor: () => ({ role: 'viewer', permissions: { read: true } }) },
+    });
+    let passed;
+    const req = request('/api/x', { headers: { 'content-length': '2' } });
+    await createWorkerProxy(options).forward(req, response(), error => {
+      passed = error;
+    });
+    assert.deepEqual([passed, calls.released], [refused, 1]);
   });
 
-  it('Scenario: Given a gateway without a value for a header (no HSTS on plain http) when a worker sends it then the worker value is relayed', () => {
-    const relayed = relayedHeaders(
-      { 'strict-transport-security': 'max-age=0' },
-      { 'X-Frame-Options': 'DENY' },
-    );
-    assert.equal(relayed['strict-transport-security'], 'max-age=0');
+  it('Scenario: Given an answer with a header that Node refuses to write, when it is relayed, then the connection is closed and nothing is thrown', async t => {
+    let answered;
+    t.mock.method(http, 'request', (_options, listener) => {
+      answered = listener;
+      return { on() {}, end() {}, destroy() {} };
+    });
+    const { deps: options } = deps({
+      access: { permissionsFor: () => ({ role: 'viewer', permissions: { read: true } }) },
+    });
+    const res = new http.ServerResponse({ method: 'GET' });
+    await createWorkerProxy(options).forward(request('/api/x'), res, error => assert.fail(error));
+    answered({ statusCode: 200, headers: { 'content-type': '\u0100' } });
+    assert.deepEqual([res.destroyed, res.headersSent], [true, false]);
   });
 });
