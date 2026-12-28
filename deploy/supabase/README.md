@@ -27,7 +27,7 @@ The first two create:
 | schema `threatlint_private` | Helper functions. Never add it to Exposed schemas. |
 | bucket `threatlint-reports` | Private. 32 MiB a file. Markdown, PDF and Word only. |
 
-A fourth migration, [migrations/0004_threatlint_organizations.sql](migrations/0004_threatlint_organizations.sql), applied after the first three (it does not need 0003), replaces this library with GitHub sign-in and organizations; once it is applied, 0001 and 0003 refuse to run again. Do not apply it to a project members use until a Threatlint release supports it: see [step 8](#8-organizations-migration-0004). A fifth, [migrations/0005_threatlint_organization_data.sql](migrations/0005_threatlint_organization_data.sql), adds the organizations' connections and settings to it: see [Connections and settings](#connections-and-settings-migration-0005). A sixth, [migrations/0006_threatlint_organization_decisions.sql](migrations/0006_threatlint_organization_decisions.sql), adds their triage decisions: see [Triage decisions](#triage-decisions-migration-0006). A seventh, [migrations/0007_threatlint_found_counts.sql](migrations/0007_threatlint_found_counts.sql), counts how often each finding was found: see [Found counts](#found-counts-migration-0007). An eighth, [migrations/0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql), lets the members of a GitHub organization into the Threatlint organization it is connected to: see [Members of a GitHub organization](#members-of-a-github-organization-migration-0008). A ninth, [migrations/0009_threatlint_organization_model.sql](migrations/0009_threatlint_organization_model.sql), lets an administrator choose the organization's model: see [The organization's model](#the-organizations-model-migration-0009). A tenth, [migrations/0010_threatlint_web_organizations.sql](migrations/0010_threatlint_web_organizations.sql), is for a web app that uses the same organizations: see [Organizations in the web app](#organizations-in-the-web-app-migration-0010). An eleventh, [migrations/0011_threatlint_web_model.sql](migrations/0011_threatlint_web_model.sql), lets an administrator allow such a web app to use the organization's model, and lets only confirmed people open saved keys: see [The organization's model in the web app](#the-organizations-model-in-the-web-app-migration-0011).
+A fourth migration, [migrations/0004_threatlint_organizations.sql](migrations/0004_threatlint_organizations.sql), applied after the first three (it does not need 0003), replaces this library with GitHub sign-in and organizations; once it is applied, 0001 and 0003 refuse to run again. Do not apply it to a project members use until a Threatlint release supports it: see [step 8](#8-organizations-migration-0004). A fifth, [migrations/0005_threatlint_organization_data.sql](migrations/0005_threatlint_organization_data.sql), adds the organizations' connections and settings to it: see [Connections and settings](#connections-and-settings-migration-0005). A sixth, [migrations/0006_threatlint_organization_decisions.sql](migrations/0006_threatlint_organization_decisions.sql), adds their triage decisions: see [Triage decisions](#triage-decisions-migration-0006). A seventh, [migrations/0007_threatlint_found_counts.sql](migrations/0007_threatlint_found_counts.sql), counts how often each finding was found: see [Found counts](#found-counts-migration-0007). An eighth, [migrations/0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql), lets the members of a GitHub organization into the Threatlint organization it is connected to: see [Members of a GitHub organization](#members-of-a-github-organization-migration-0008). A ninth, [migrations/0009_threatlint_organization_model.sql](migrations/0009_threatlint_organization_model.sql), lets an administrator choose the organization's model: see [The organization's model](#the-organizations-model-migration-0009). A tenth, [migrations/0010_threatlint_web_organizations.sql](migrations/0010_threatlint_web_organizations.sql), is for a web app that uses the same organizations: see [Organizations in the web app](#organizations-in-the-web-app-migration-0010). An eleventh, [migrations/0011_threatlint_web_model.sql](migrations/0011_threatlint_web_model.sql), lets an administrator allow such a web app to use the organization's model, and lets only confirmed people open saved keys: see [The organization's model in the web app](#the-organizations-model-in-the-web-app-migration-0011). A twelfth, [migrations/0012_threatlint_confirmed_configuration.sql](migrations/0012_threatlint_confirmed_configuration.sql), lets only confirmed administrators in the desktop app change connections and the model: see [Who may change connections and the model](#who-may-change-connections-and-the-model-migration-0012).
 
 ## 0. Before you start
 
@@ -293,7 +293,7 @@ select version, applied_at from threatlint_private.schema_version;
 
 ### Connections and settings (migration 0005)
 
-Migration 0005 keeps what an organization has configured: its connections to GitHub, trackers, scanners and model providers, their saved secrets, and its settings. Administrators change the connections; analysts and viewers see them, and no page shows a secret. Threatlint no longer shows or changes the settings: what was saved stays in the database and is not used. When an administrator or analyst uses a connection, their computer receives its secrets ([Saved tokens](#saved-tokens-the-credential-service)). Apply it after 0004, as the `postgres` role, the same way: paste [0005_threatlint_organization_data.sql](migrations/0005_threatlint_organization_data.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0005_threatlint_organization_data.sql`. Without 0004 it refuses and changes nothing. It ends with the same checks as 0004, and you can apply it again at any time until migration [0009](#the-organizations-model-migration-0009) is applied, which it refuses to run after. A project that took an earlier version of this file is brought up to date by applying it again; do that, and then apply [0006](#triage-decisions-migration-0006), before the Threatlint release that needs them is out. Until then, administrators of such a project see no list of the tokens to replace after someone leaves, or one without the people who were made a viewer. Once it is applied, 0004 refuses to run, and `schema_version` has a second row, `0005`.
+Migration 0005 keeps what an organization has configured: its connections to GitHub, trackers, scanners and model providers, their saved secrets, and its settings. Administrators change the connections (with [migration 0012](#who-may-change-connections-and-the-model-migration-0012) only confirmed ones); analysts and viewers see them, and no page shows a secret. Threatlint no longer shows or changes the settings: what was saved stays in the database and is not used. When an administrator or analyst uses a connection, their computer receives its secrets ([Saved tokens](#saved-tokens-the-credential-service)). Apply it after 0004, as the `postgres` role, the same way: paste [0005_threatlint_organization_data.sql](migrations/0005_threatlint_organization_data.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0005_threatlint_organization_data.sql`. Without 0004 it refuses and changes nothing. It ends with the same checks as 0004, and you can apply it again at any time until migration [0009](#the-organizations-model-migration-0009) is applied, which it refuses to run after. A project that took an earlier version of this file is brought up to date by applying it again; do that, and then apply [0006](#triage-decisions-migration-0006), before the Threatlint release that needs them is out. Until then, administrators of such a project see no list of the tokens to replace after someone leaves, or one without the people who were made a viewer. Once it is applied, 0004 refuses to run, and `schema_version` has a second row, `0005`.
 
 The database holds no key. It accepts a secret only already encrypted, and keeps nothing of one that was replaced or removed, or whose organization was deleted, but who set it and when. A database backup made before that still holds the encrypted secret, so revoke a leaked secret at the service it belongs to.
 
@@ -564,7 +564,7 @@ The repository's tests run the function against a GitHub, a database and a sign-
 Migration 0011 does two things:
 
 - **An administrator can allow the web app to use the organization's model.** It is off until they do, for each organization. The web app's server then receives the key of that one connection for each review. It gets no other saved key.
-- **Only a confirmed role opens saved keys**, in both apps. Until now, whoever had the web gateway's login could make themselves an administrator and then open every saved key in the desktop app. A role of administrator or analyst that is given in the web app, or made higher in either app, now has to be confirmed in the desktop app first. Until then the person can do everything else that the role allows.
+- **Only a confirmed role opens saved keys**, in both apps. Until now, whoever had the web gateway's login could make themselves an administrator and then open every saved key in the desktop app. A role of administrator or analyst that is given in the web app, or made higher in either app, now has to be confirmed in the desktop app first. Until then the person can do everything else that the role allows, except, with [migration 0012](#who-may-change-connections-and-the-model-migration-0012), change connections and the model.
 
 Apply it to every project that has migration 0010, also when no organization will use its model on the web: the second part closes a gap.
 
@@ -615,6 +615,71 @@ The repository's tests run the migration on PostgreSQL and the function in Node,
 A set of reviews that runs has the key already and keeps it in memory until it ends. Restart the web gateway to end those as well. Leave the migration applied: without it, roles given in the web app would open saved keys again.
 
 **After a leak** of the gateway's login or its server, every key that was allowed on the web counts as leaked, whether it was used or not: see [Connect the web gateway](#connect-the-web-gateway), steps 7 and 8.
+
+### Who may change connections and the model (migration 0012)
+
+Members' desktop apps send source code and findings where the organization's connections say. Until migration 0012, whoever had the web gateway's login could change these connections, in the name of any administrator or with an account that they made one. Then members' apps would send their work to an address or an account of that person. **Apply it to every project that has migration 0010.**
+
+Since 0012 only an administrator whose role is [confirmed](#the-organizations-model-in-the-web-app-migration-0011) changes connections, their default, the organization's model and settings, and only in the desktop app. That includes removing a connection. The web app changed none of these before either, so nobody misses anything there. Any administrator can still end the model on the web.
+
+On a computer where somebody has not used the desktop app yet, it opens the organization that they opened last. Since 0012 only their own desktop app sets that, not the web app: otherwise the gateway's login could make it an organization of a stranger, with the same name and a model of the stranger.
+
+**Apply the migration.** Apply it after 0011, as the `postgres` role, the same way: paste [0012_threatlint_confirmed_configuration.sql](migrations/0012_threatlint_confirmed_configuration.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0012_threatlint_confirmed_configuration.sql`. Without 0011 it refuses and changes nothing. You can apply it while people work: it waits for the requests that have begun, and new ones wait for it. When one takes longer than 5 seconds, or somebody is signing in at that moment, it fails (`lock timeout` or `could not obtain lock`) and changes nothing: apply it again. It ends with a check of its functions, and `schema_version` then has a row `0012`. The first time, it also forgets which organization each person opened last, because the gateway could set that too: a desktop app on a new computer then asks once which one to open. You can apply it again at any time, and 0002 and 0006 to 0011 after it. No app and no function has to be updated for it.
+
+**If it fails again and again**, a connection of the web gateway may hold a transaction open. End its connections, and apply the migration right after. The web gateway connects again by itself:
+
+```sql
+select pg_terminate_backend(pid) from pg_stat_activity where usename = 'threatlint_gateway';
+```
+
+If it still fails, cut the gateway off first, with steps 2 and 3 under [Connect the web gateway](#connect-the-web-gateway).
+
+An administrator who is not confirmed is told so when they change a connection. When an organization has no confirmed administrator, nobody there can change one: [confirm people](#the-organizations-model-in-the-web-app-migration-0011) first.
+
+**Look at what was changed before.** The migration changes no connection, choice or setting, so a connection that a stranger saved stays in use until you find it. Look after you applied it: then no change made without its rule can still be on its way. This lists every change since you applied 0010, the newest first. It only reads:
+
+```sql
+select e.at, o.slug, e.kind, p.login as by_name, e.actor as github_number,
+  i.provider, r.name as connection, e.reason as setting_or_secret,
+  i.deleted_at is null and r.enabled as in_use,
+  (select string_agg(f.name || ' = ' || f.value, ', ' order by f.name)
+    from threatlint_private.integration_fields f
+    where f.integration_id = i.id and f.revision = i.revision) as goes_to_now
+from threatlint_private.events e
+  join threatlint_private.organizations o on o.id = e.org_id
+  left join threatlint_private.people p on p.github_id = e.actor
+  left join threatlint_private.integrations i on i.id = e.integration_id
+  left join threatlint_private.integration_revisions r
+    on r.integration_id = i.id and r.revision = i.revision
+where o.deleted_at is null
+  and e.kind in ('integration_saved', 'integration_secret_set', 'integration_default_set',
+    'integration_removed', 'organization_model_set', 'organization_model_cleared', 'setting_set')
+  and e.at >= (select v.applied_at from threatlint_private.schema_version v where v.version = '0010')
+order by e.id desc;
+```
+
+`goes_to_now` is what the connection says today, and `in_use` whether it is there and turned on; both are empty for a setting. A name in `by_name` proves nothing: the gateway could name any administrator. So ask each of them, in person or by phone, whether they made these changes, and compare the address and the account with what they expect. A new key (`integration_secret_set`) matters as much as a new address: with somebody else's key, the work goes to that person's account.
+
+**When nobody knows a change:**
+
+1. Have a confirmed administrator remove that connection in the desktop app, under **Settings → Integrations**, and create it anew with a new key. Correcting only its address is not enough. Then have them choose the default and the organization's model again. For a change of the default or the model alone, choosing again is enough.
+2. Count what was sent there since as disclosed: source code for a model service, findings for a tracker. This lists who used a connection with a saved key since then, at most once an hour for each person. For one without a key nothing is recorded:
+
+   ```sql
+   select e.at, p.login, r.name as connection, e.reason as used_for
+   from threatlint_private.events e
+     join threatlint_private.integrations i on i.id = e.integration_id
+     join threatlint_private.integration_revisions r
+       on r.integration_id = i.id and r.revision = i.revision
+     left join threatlint_private.people p on p.github_id = e.actor
+   where e.kind = 'credential_used' and r.name = '<connection>'
+   order by e.id desc;
+   ```
+
+3. A setting (`setting_set`) is not used by a current release. Have everybody update who still has one from before the [organization's model](#the-organizations-model-migration-0009).
+4. Somebody had the gateway's login, or the account of an administrator. Cut the gateway off as in [Connect the web gateway](#connect-the-web-gateway), and look there at who was added.
+
+Leave the migration applied.
 
 ### Sign-in with GitHub only
 
@@ -735,7 +800,7 @@ The migration creates the Postgres role `threatlint_gateway` without a login. A 
 
 4. Set the string as `THREATLINT_ORGANIZATIONS_DATABASE_URL`, with `THREATLINT_WEB_ORGANIZATIONS=supabase`, as in [Organizations in Supabase](../../docs/web-app.md#organizations-in-supabase). Give this gateway no secret key of the project: it does not start with one.
 
-Whoever has this string can act in every organization as any of its members, so treat a leak as an emergency. With [migration 0011](#the-organizations-model-in-the-web-app-migration-0011) they open only the keys of models that an administrator allowed on the web; without it, every saved key. Whoever has the server too gets every saved key when the [Site URL](#the-site-url) is the web app. **To cut the gateway off**, also when its server is no longer yours, do all of this:
+Whoever has this string can act in every organization as any of its members, so treat a leak as an emergency. With [migration 0011](#the-organizations-model-in-the-web-app-migration-0011) they open only the keys of models that an administrator allowed on the web; without it, every saved key. With [migration 0012](#who-may-change-connections-and-the-model-migration-0012) they can neither change the connections and the model of your organizations nor choose which organization a member's desktop app opens; without it, they can do both. They can still make an organization of their own with the same name as yours and put your members in it. A member who chooses that one sends code and findings where its connections say, so look for it in step 7. Whoever has the server too gets every saved key when the [Site URL](#the-site-url) is the web app. **To cut the gateway off**, also when its server is no longer yours, do all of this:
 
 1. If the gateway also had the project's secret key (`THREATLINT_SUPABASE_SECRET_KEY`), as before it shared the organizations or in a copy of its settings, replace that first: it can do more than this role, and the other steps do not touch it. A gateway may have, or keep in a copy of its settings, the key of another project, the one of its invitations by email: then do steps 2 and 3 first, and replace the key in that project, not in this one. If it was the key of this project, every saved key counts as leaked: see step 7. Create a new secret key in Project Settings → API Keys, then delete the old one. If it was the older `service_role` key, turn the legacy keys off there. Afterwards check that the project's Edge Functions still answer, and deploy them again if not.
 
@@ -779,7 +844,25 @@ Whoever has this string can act in every organization as any of its members, so 
      ```
 
    - The query under **Confirm people** ([migration 0011](#the-organizations-model-in-the-web-app-migration-0011)) lists the administrators and analysts who accepted and are not confirmed. Have the administrators remove whom they do not know, and confirm nobody before they have asked them. It leaves out viewers, who can read every report, and people who have not accepted yet. Find those in the events of step 6 (`member_added`, `invitation_created`, `role_set`), and have the administrators remove or revoke whom they do not know. Look at the administrators and analysts that were added before you applied 0011 too.
+   - This lists the organizations made since you applied 0010, the newest first, and who is in them. Look for one that nobody knows, above all one with the name of another. It has a different `slug`:
+
+     ```sql
+     select o.created_at, o.slug, o.name, p.login as made_by, e.actor as github_number,
+       (select string_agg(coalesce(q.login, m.github_id::text), ', ' order by q.login)
+         from threatlint_private.memberships m
+           left join threatlint_private.people q on q.github_id = m.github_id
+         where m.org_id = o.id and m.ended_at is null) as members
+     from threatlint_private.events e
+       join threatlint_private.organizations o on o.id = e.org_id
+       left join threatlint_private.people p on p.github_id = e.actor
+     where e.kind = 'organization_created' and o.deleted_at is null
+       and e.at >= (select v.applied_at from threatlint_private.schema_version v where v.version = '0010')
+     order by e.id desc;
+     ```
+
+     Have its members choose the right organization in the desktop app and leave that one. Ask them whether they worked in it: count what they reviewed there as disclosed.
    - If the project did not have 0011 at that time, or if you find that a stranger was confirmed, count every saved key of that organization as leaked, not only those of models.
+   - If the project did not have 0012 at that time, or if a stranger was confirmed, look at every change of connections and models with the query of [migration 0012](#who-may-change-connections-and-the-model-migration-0012), and do what it says there about an unknown one.
    - If the gateway, or a copy of its settings, had the secret key of this project (step 1), count every saved key of every organization in the project as leaked, whatever the queries show: with that key somebody can act as the service.
 8. If it was the server, look at the project's [Site URL](#the-site-url) and Redirect URLs. If one of them was the web app while somebody else had the server, that server could get Supabase sign-ins of whoever opened the web app:
 
@@ -960,5 +1043,5 @@ Only the publishable key belongs in the repository, and only as the Actions secr
 | "… one member may keep there" (migration 0004) | The texts of every version the member published in that organization, deleted reports included, reached their share, twice its byte quota (step 8, [Limits and organizations](#limits-and-organizations)): raise the organization's `byte_quota`, which raises every member's share, or redact the member's deleted reports there ([Deleted reports](#deleted-reports)). |
 | "… of this organization's reports …" (migration 0004) | The texts of every version of the organization's reports, deleted ones included, reached ten times its byte quota (step 8, [Limits and organizations](#limits-and-organizations)): raise the organization's `byte_quota`, or redact deleted reports there ([Deleted reports](#deleted-reports)). |
 | "… you already keep … reports across your organizations", "… this organization already holds … reports", "… would take your reports past …" or "… would take this organization past …" (migration 0004) | A quota on the current versions of live reports (step 8, [Limits and organizations](#limits-and-organizations)): members delete reports they no longer need, or you raise `person_report_quota` or `person_byte_quota` in `threatlint_private.settings`, or the organization's `report_quota` or `byte_quota`. The reports of an organization the person created and deleted keep counting toward their own quotas, and only raising those makes room for them. |
-| "Your access to … has to be confirmed first", or "Your role in … does not allow this" from an older release (migration 0011) | The person's role was given in the web app, made higher, or given since 0010 was applied, or they were invited by username and signed in to the web app before the desktop app, and nobody has confirmed it: an administrator does that in the desktop app ([Confirm people](#the-organizations-model-in-the-web-app-migration-0011)). |
+| "Your access to … has to be confirmed first", or "Your role in … does not allow this" from an older release (migrations 0011 and 0012), also when an administrator changes a connection | The person's role was given in the web app, made higher, or given since 0010 was applied, or they were invited by username and signed in to the web app before the desktop app, and nobody has confirmed it: an administrator does that in the desktop app ([Confirm people](#the-organizations-model-in-the-web-app-migration-0011)). |
 | "Verification failed: … is in the supabase_realtime publication" (migration 0004) | A table of 0002 or 0004 is in Realtime's publication: take it out (`alter publication supabase_realtime drop table <table>`) and apply 0004 again (step 8, [Apply it](#apply-it)). |

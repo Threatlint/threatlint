@@ -20,6 +20,7 @@
  * - A record that exists means that this computer has made its choice: active null then means "ask".
  *   The project's lastOrgId is read only for a person without a record, once
  *   (personRecordAfterSync), so an organization opened on another device never moves this computer.
+ *   Only the person's own desktop app sets it (0012), never the web app's server.
  * - An organization that ends is never replaced by another one: active becomes null and lost says
  *   which it was, over later syncs and restarts, until the person chooses, signs in again
  *   (atNewSignIn) or the project lists it as accepted again.

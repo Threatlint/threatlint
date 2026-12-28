@@ -17,7 +17,7 @@
  *   work and the late answers of a session that has ended do nothing.
  * - The record of the person's organizations is in memory. Which one is open is the browser session's to
  *   say, because the person's worker and reports go by it: a new object always starts with that one, and
- *   never with the project's lastOrgId, which another device may have set.
+ *   never with the project's lastOrgId, which is the desktop app's.
  * - A step of the modules (open, create, accept, leave, "Not now") or a sync may change what is open here.
  *   openChange() says so afterwards: null, or { organization: id | null, isLost } with isLost for a loss
  *   that the person did not ask for. The gateway then replaces or ends the browser session

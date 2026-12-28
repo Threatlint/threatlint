@@ -304,11 +304,11 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
         assert.deepEqual((await act(db, DAVE, 'integrations', { p_org: beta })).integrations, []);
       });
 
-      it(`Scenario: Given the ${entrance} entrance when an administrator saves, reads, sets a default, uses, sets a setting and removes then every member sees the same`, async t => {
+      it(`Scenario: Given the ${entrance} entrance when an administrator saves, sets a default, sets a setting and removes in the desktop app, and everybody reads and uses there, then every member sees the same`, async t => {
         const { db, acme } = await project(t);
         const id = crypto.randomUUID();
         const connection = jira();
-        const saved = await act(db, ALICE, 'save_integration', {
+        const saved = await desk(db, ALICE, 'save_integration', {
           p_org: acme,
           p_integration: id,
           p_revision: 0,
@@ -336,11 +336,11 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
         assert.deepEqual(secrets, { token: { setBy: alice, setAt: changedAt } });
 
         assert.equal(
-          (await act(db, ALICE, 'set_default_integration', { p_org: acme, p_integration: id }))
+          (await desk(db, ALICE, 'set_default_integration', { p_org: acme, p_integration: id }))
             .isDefault,
           true,
         );
-        const footer = await act(db, ALICE, 'set_setting', {
+        const footer = await desk(db, ALICE, 'set_setting', {
           p_org: acme,
           p_name: 'report_footer',
           p_value: 'Acme internal',
@@ -378,7 +378,7 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
           'token-1',
         );
         assert.deepEqual(
-          await act(db, ALICE, 'remove_integration', { p_org: acme, p_integration: id }),
+          await desk(db, ALICE, 'remove_integration', { p_org: acme, p_integration: id }),
           { id },
         );
         assert.deepEqual((await act(db, CAROL, 'integrations', { p_org: acme })).integrations, []);

@@ -4209,7 +4209,7 @@ describe('Feature: organizations in Supabase (migration 0004)', { skip: SKIP }, 
       assert.equal(entryOf(await signIn(db, EVE), evil.id)?.role, 'viewer');
     });
 
-    it('Scenario: Given Bob, an accepted viewer of Acme, also has an invitation there by his login when his sign-in holds Acme while it waits for that invitation and he opens Acme on the web meanwhile then the opening waits for the sign-in and both succeed, with no deadlock', async t => {
+    it('Scenario: Given Bob, an accepted viewer of Acme, also has an invitation there by his login when his sign-in holds Acme while it waits for that invitation and he opens Acme on another computer meanwhile then the opening waits for the sign-in and both succeed, with no deadlock', async t => {
       const db = await project(t);
       const acme = await organization(db, ALICE, 'Acme');
       await join(db, ALICE, acme.id, BOB, 'viewer');
@@ -4222,16 +4222,13 @@ describe('Feature: organizations in Supabase (migration 0004)', { skip: SKIP }, 
         [acme.id],
       );
       const sync = await transaction(db, personRole(BOB));
-      const opening = await transaction(db, GATEWAY_ROLE);
+      const opening = await transaction(db, personRole(BOB));
       let synced;
       let opened;
       try {
         const pendingSync = callIn(sync, 'threatlint_sync_me', {});
         assert.ok(await waitsForLock(db, sync.pid), 'the sign-in waits for the invitation');
-        const pendingOpen = callIn(opening, 'threatlint_gw_open_organization', {
-          p_actor: BOB.githubId,
-          p_org: acme.id,
-        });
+        const pendingOpen = callIn(opening, 'threatlint_open_organization', { p_org: acme.id });
         assert.ok(await waitsForLock(db, opening.pid), 'the opening waits');
         await release();
         synced = await pendingSync;
@@ -6222,7 +6219,7 @@ describe('Feature: organizations in Supabase (migration 0004)', { skip: SKIP }, 
       assert.ok(
         (await gw(db, 'open_organization', { p_actor: BOB.githubId, p_org: acme.id })).opened,
       );
-      assert.equal((await peopleRow(db, BOB)).last_org_id, acme.id);
+      assert.equal((await peopleRow(db, BOB)).last_org_id, null, 'only the desktop app sets it');
       await gw(db, 'invite', {
         p_actor: actor,
         p_org: acme.id,

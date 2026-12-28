@@ -167,6 +167,26 @@ describe('Feature: the organization’s connections, as an administrator', () =>
     }
   });
 
+  it('Scenario: Given an administrator whom nobody confirmed, when a connection or the choice of model is changed, then the answer says who confirms them, and nothing is changed', async t => {
+    const { save, api, setDefault, remove, saveModel, choose, project } = await inAcme(t);
+    const { id } = (await save({ isDefault: false })).body.connections[0];
+    const { organizationModel } = (await saveModel({ useForOrganization: true })).body;
+    const before = (await api(BASE)).body;
+    project.confirmedRoles.splice(0);
+    for (const change of [
+      () => save({ name: 'Another' }),
+      () => save({ id, revision: 1, name: 'Changed', isDefault: false }),
+      () => setDefault(id),
+      () => choose(null, organizationModel.id),
+      () => remove(id),
+    ]) {
+      const { status, body } = await change();
+      assert.deepEqual([status, body.code], [403, 'not_confirmed'], `${change}: ${body.error}`);
+      assert.match(body.error, /has to be confirmed first.*desktop app, in Settings → Access/);
+      assert.deepEqual((await api(BASE)).body, before, String(change));
+    }
+  });
+
   it('Scenario: Given two connections of a provider, when one becomes the default and is removed, then the list follows, and the history says who did what without a secret', async t => {
     const { save, api, setDefault, remove } = await inAcme(t);
     const { id } = (await save({ token: MARKER, isDefault: false })).body.connections[0];

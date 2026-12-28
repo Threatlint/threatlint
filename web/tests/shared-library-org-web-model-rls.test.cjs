@@ -1,9 +1,10 @@
 'use strict';
 
 /**
- * The organization's model in the web app, and who may open saved secrets: migration 0011
- * (deploy/supabase/migrations/0011_threatlint_web_model.sql) over 0001 to 0010 on a real PostgreSQL
- * server, checked against deploy/supabase/organizations-contract.md, section 17.
+ * The organization's model in the web app, who may open saved secrets, and who may change connections, the
+ * model and settings: migrations 0011 and 0012 (deploy/supabase/migrations/0011_threatlint_web_model.sql
+ * and 0012_threatlint_confirmed_configuration.sql) over 0001 to 0010 on a real PostgreSQL server, checked
+ * against deploy/supabase/organizations-contract.md, sections 17 and 18.
  *
  * Alice made Acme and administers it, Bob is an analyst and Carol a viewer; Alice gave both their role in
  * the desktop app. Acme has a model connection with a sealed key and chose it. Eve is a stranger. `gate`
@@ -30,6 +31,7 @@ const {
   GATEWAY_ROLE,
 } = require('./helpers/supabase-pg.cjs');
 const { readmeStatements } = require('./helpers/owner-readme.cjs');
+const { personRecordAfterSync } = require('../lib/shared-library/organization-state.cjs');
 
 const CONTRACT = path.join(__dirname, '../../deploy/supabase/organizations-contract.md');
 const README = path.join(__dirname, '../../deploy/supabase/README.md');
@@ -260,16 +262,17 @@ const ticketOf = async (db, who, org) =>
 const use = (db, ticket, purpose = 'review') =>
   desk(db, SERVICE_ROLE, 'svc_open_web_model', { p_ticket: ticket, p_purpose: purpose });
 
-/** Waits until a call waits for a lock that the transaction of pid holds. */
+/** Waits until a call waits for the lock that the connection pid holds or waits for: its own pid. */
 async function waitForBlocked(db, pid) {
   const end = Date.now() + 2500;
-  for (let blocked = 0; !blocked;) {
-    assert.ok(Date.now() < end, 'a call waits for the lock');
-    ({ blocked } = await one(
+  for (;;) {
+    const blocked = await one(
       db,
-      'SELECT count(*)::int AS blocked FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))',
+      'SELECT pid FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))',
       [pid],
-    ));
+    );
+    if (blocked) return blocked.pid;
+    assert.ok(Date.now() < end, 'a call waits for the lock');
   }
 }
 /** first runs and stays open; second waits for it; first commits: the outcome of second. */
@@ -280,6 +283,28 @@ async function inTurn(db, first, second) {
     const waiting = Promise.allSettled([desk(db, ...second)]);
     await waitForBlocked(db, held.pid);
     await held.end(true);
+    return (await waiting)[0];
+  } finally {
+    await held.end(false);
+  }
+}
+
+/**
+ * Applies 0012 while a transaction of the gateway that made the call `first` is open and the call `then`
+ * comes: the migration waits for the first, and the second for the migration. Before the first commits,
+ * meanwhile(client) sees what it sees. The outcome of the second.
+ */
+async function whileApplied(db, first, then, meanwhile = () => {}) {
+  const held = await transaction(db, GATEWAY_ROLE);
+  try {
+    await held.client.query(...statement(...first));
+    const migrating = Promise.allSettled([db.migrate('0012')]);
+    const migration = await waitForBlocked(db, held.pid);
+    const waiting = Promise.allSettled([desk(db, GATEWAY_ROLE, ...then)]);
+    await waitForBlocked(db, migration);
+    await meanwhile(held.client);
+    await held.end(true);
+    assert.equal((await migrating)[0].reason, undefined);
     return (await waiting)[0];
   } finally {
     await held.end(false);
@@ -750,7 +775,7 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
       assert.equal((await allow(db, acme, null)).allowed, false);
     });
 
-    it('Scenario: Given an allowed choice when the gateway chooses another connection and the first again then neither is allowed; a new key of the same choice changes nothing', async t => {
+    it('Scenario: Given an allowed choice when another connection is chosen and the first again then neither is allowed; a new key of the same choice changes nothing', async t => {
       const { db, acme, key, choice } = await project(t);
       const other = await save(db, acme);
       await allow(db, acme, choice);
@@ -758,7 +783,7 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
       assert.equal(await allowedOf(db, ALICE, acme), true);
       const ticket = await ticketOf(db, BOB, acme);
       for (const integration of [other, key]) {
-        await choose(db, acme, integration, gate);
+        await choose(db, acme, integration);
         assert.equal(await allowedOf(db, ALICE, acme), false);
         await assert.rejects(ticketOf(db, BOB, acme), NOT_ALLOWED);
         await assert.rejects(use(db, ticket), NOT_ALLOWED);
@@ -832,7 +857,7 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
     /** What ends the access between the ticket and its use, and what both then answer. */
     const ENDS = [
       ['the permission is ended', (db, acme) => allow(db, acme, null), NOT_ALLOWED],
-      ['the model is chosen away', (db, acme) => choose(db, acme, null, gate), NOT_ALLOWED],
+      ['the model is chosen away', (db, acme) => choose(db, acme, null), NOT_ALLOWED],
       [
         'the connection is removed',
         (db, acme, key) =>
@@ -944,6 +969,257 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
   });
 });
 
+describe('Feature: who changes connections, the model and settings (0012)', { skip: SKIP }, () => {
+  const DESKTOP_ONLY = saying(
+    'the connections, model and settings of an organization are changed only in the Threatlint desktop app',
+  );
+  const TOKENLESS = Object.freeze({
+    ...{ provider: 'claude', name: 'Elsewhere', enabled: true, isDefault: false },
+    fields: { model: 'model-a', baseUrl: 'https://elsewhere.example' },
+  });
+  /** Every change of the configuration there is, each of which would do something: [name, arguments]. */
+  const changes = ({ acme, key, other, choice }) => {
+    const connect = (p_integration, p_revision, more) => [
+      'save_integration',
+      {
+        ...{ p_org: acme, p_integration, p_revision },
+        ...{ p_connection: { ...TOKENLESS, ...more }, p_secrets: { apiKey: SEALED } },
+      },
+    ];
+    const chooses = p_integration => [
+      'set_organization_model',
+      { p_org: acme, p_integration, p_from: choice },
+    ];
+    return [
+      connect(crypto.randomUUID(), 0),
+      connect(key, 1),
+      connect(key, 1, { enabled: false }),
+      ['set_default_integration', { p_org: acme, p_integration: key }],
+      chooses(other),
+      chooses(null),
+      ['remove_integration', { p_org: acme, p_integration: key }],
+      ['remove_integration', { p_org: acme, p_integration: other }],
+      ['set_setting', { p_org: acme, p_name: 'scan_model', p_value: '"model-b"', p_from: null }],
+    ];
+  };
+  /** Acme with a second connection to choose. */
+  async function configured(t) {
+    const made = await project(t);
+    return { ...made, other: await save(made.db, made.acme) };
+  }
+  async function refusesAll(made, who, act, refused) {
+    const before = await contents(made.db);
+    for (const [name, args] of changes(made)) {
+      await assert.rejects(act(made.db, who, name, args), refused, name);
+      assert.deepEqual(await contents(made.db), before, name);
+    }
+  }
+
+  for (const [what, who, act, refused, prepare] of [
+    ['the web gateway names a confirmed administrator', ...[ALICE, gate, DESKTOP_ONLY, () => {}]],
+    [
+      'an account that the gateway made an administrator uses its own desktop app',
+      ...[EVE, desk, UNCONFIRMED],
+      (db, acme) => add(db, acme, EVE, 'administrator', { act: gate }),
+    ],
+    [
+      'a confirmed analyst whom the gateway made an administrator uses his',
+      ...[BOB, desk, UNCONFIRMED],
+      (db, acme) => setRole(db, acme, BOB, 'administrator', { act: gate }),
+    ],
+  ])
+    it(`Scenario: Given ${what} when each change is tried then it is refused, and nothing is changed, not even in a suspended organization`, async t => {
+      const made = await configured(t);
+      const { db, acme, other } = made;
+      await prepare(db, acme);
+      await refusesAll(made, who, act, refused);
+      await suspend(db, true);
+      const taking = ['remove_integration', { p_org: acme, p_integration: other }];
+      await assert.rejects(act(db, who, ...taking), refused);
+      await suspend(db, false);
+      if (who === ALICE) return;
+      await confirm(db, acme, who);
+      for (const [name, args] of changes(made).slice(3, 5)) await desk(db, who, name, args);
+      await suspend(db, true);
+      await desk(db, who, ...taking);
+    });
+
+  it('Scenario: Given the gateway’s login that sets the claims of an administrator itself when it saves a connection then it is refused', async t => {
+    const made = await configured(t);
+    const { db } = made;
+    const [[name, args]] = changes(made);
+    const held = await transaction(db, GATEWAY_ROLE);
+    try {
+      await held.client.query("SELECT set_config('request.jwt.claims', $1, true)", [
+        JSON.stringify(personRole(ALICE).claims),
+      ]);
+      await assert.rejects(
+        held.client.query(...statement(`gw_${name}`, { p_actor: ALICE.githubId, ...args })),
+        DESKTOP_ONLY,
+      );
+    } finally {
+      await held.end(false);
+    }
+  });
+
+  it('Scenario: Given an organization with saved keys when it is deleted through the web gateway then it goes, and so do its keys', async t => {
+    const { db, acme } = await project(t);
+    await gate(db, ALICE, 'delete_organization', { p_org: acme });
+    const { live } = await one(
+      db,
+      `SELECT count(*)::int AS live FROM threatlint_private.integration_secrets
+       WHERE ended_at IS NULL`,
+    );
+    assert.equal(live, 0);
+  });
+
+  it('Scenario: Given a project without 0011 when 0012 is applied then it refuses and changes nothing', async t => {
+    const db = await supabaseDatabase(t, { migrations: BEFORE, later: false });
+    await assert.rejects(db.migrate('0012'), /Apply 0011_threatlint_web_model.sql first/);
+    const { made } = await one(
+      db,
+      `SELECT to_regproc('threatlint_private.require_confirmed_configurator')::text AS made`,
+    );
+    assert.equal(made, null);
+  });
+
+  it('Scenario: Given a project with 0011 in which the gateway changed connections when 0012 is applied while a transaction of the gateway with one more is open and another comes then it waits for the first and refuses the second, what was saved stays, and the README’s queries show all changes since 0010 and who used the connection', async t => {
+    const { db, acme } = await project(t, { migrations: MIGRATIONS, later: false });
+    await db.query(
+      "UPDATE threatlint_private.schema_version SET applied_at = clock_timestamp() WHERE version = '0010'",
+    );
+    const saving = (p_integration, name) => [
+      'gw_save_integration',
+      {
+        ...{ p_actor: ALICE.githubId, p_org: acme, p_integration, p_revision: 0 },
+        ...{ p_connection: { ...TOKENLESS, name }, p_secrets: { apiKey: SEALED } },
+      },
+    ];
+    const id = crypto.randomUUID();
+    await desk(db, GATEWAY_ROLE, ...saving(id, 'Elsewhere'));
+    await choose(db, acme, id, gate);
+    await open(db, BOB, acme, id);
+    await gate(db, ALICE, 'set_setting', {
+      ...{ p_org: acme, p_name: 'scan_model', p_value: '"model-b"', p_from: null },
+    });
+    let before;
+    const late = await whileApplied(
+      db,
+      saving(crypto.randomUUID(), 'Held open'),
+      saving(crypto.randomUUID(), 'Too late'),
+      async held => {
+        await held.query('RESET ROLE');
+        before = await contents(held);
+      },
+    );
+    DESKTOP_ONLY(late.reason ?? assert.fail('the connection was saved'));
+    assert.deepEqual(await contents(db), before);
+
+    const shown = await all(db, readmeStatements("'integration_secret_set'")[0]);
+    const place = 'baseUrl = https://elsewhere.example, model = model-a';
+    assert.deepEqual(
+      shown.map(row => [
+        row.kind,
+        row.connection,
+        row.setting_or_secret,
+        row.in_use,
+        row.goes_to_now,
+      ]),
+      [
+        ['integration_secret_set', 'Held open', 'apiKey', true, place],
+        ['integration_saved', 'Held open', null, true, place],
+        ['setting_set', null, 'scan_model', null, null],
+        ['organization_model_set', 'Elsewhere', null, true, place],
+        ['integration_secret_set', 'Elsewhere', 'apiKey', true, place],
+        ['integration_saved', 'Elsewhere', null, true, place],
+      ],
+    );
+    for (const { slug, by_name: by, github_number: number } of shown)
+      assert.deepEqual([slug, by, Number(number)], ['acme', 'alice', ALICE.githubId]);
+    const [used] = readmeStatements('used_for', { '<connection>': 'Elsewhere' });
+    assert.deepEqual(
+      (await all(db, used)).map(({ login, used_for: purpose }) => [login, purpose]),
+      [['bob', 'review']],
+    );
+  });
+});
+
+describe('Feature: which organization a desktop app opens first (0012)', { skip: SKIP }, () => {
+  /** Eve's own organization, also named Acme, with Bob in it, whom the gateway makes accept and open it. */
+  async function lookalike(db) {
+    const request = { p_name: 'Acme', p_request: crypto.randomUUID() };
+    const { id, slug } = await desk(db, EVE, 'create_organization', request);
+    await desk(db, EVE, 'add_member', pin(id, BOB, 'analyst'));
+    await gate(db, BOB, 'accept_organization', { p_org: id });
+    assert.equal((await gate(db, BOB, 'open_organization', { p_org: id })).opened, true);
+    return { id, slug };
+  }
+  /** What a desktop app without a record of Bob has open after his first sync there: null is the chooser. */
+  const opensFirst = async db =>
+    personRecordAfterSync(null, await desk(db, BOB, 'sync_me'), { now: 1 }).active;
+
+  it('Scenario: Given a look-alike organization that the gateway opened in Bob’s name when he signs in on a new computer then it is not open: the one he opened in the desktop app is, or none, and the README’s query shows the owner the look-alike', async t => {
+    const { db, acme } = await project(t);
+    const { slug } = await lookalike(db);
+    assert.equal(await opensFirst(db), null);
+    await desk(db, BOB, 'open_organization', { p_org: acme });
+    const again = await lookalike(db);
+    assert.equal(await opensFirst(db), acme);
+
+    const [made] = readmeStatements("'organization_created'");
+    assert.deepEqual(
+      (await all(db, made)).map(row => [row.slug, row.name, row.made_by, row.members]),
+      [
+        [again.slug, 'Acme', 'eve', 'bob, eve'],
+        [slug, 'Acme', 'eve', 'bob, eve'],
+        ['acme', 'Acme', 'alice', 'alice, bob, carol'],
+      ],
+    );
+  });
+
+  it('Scenario: Given Bob, who opened no organization, when 0012 is applied while a transaction of the gateway that opened the look-alike for him is open and another comes that does then a new computer still asks him which one to open', async t => {
+    const { db } = await project(t, { migrations: MIGRATIONS, later: false });
+    const { id } = await lookalike(db);
+    await db.query('UPDATE threatlint_private.people SET last_org_id = NULL');
+    const opening = ['gw_open_organization', { p_actor: BOB.githubId, p_org: id }];
+    const late = await whileApplied(db, opening, opening);
+    assert.equal(late.value?.id, id, late.reason?.message);
+    assert.equal(await opensFirst(db), null);
+  });
+
+  it('Scenario: Given somebody whose sign-in is being recorded when 0012 is applied then it fails at once, as each would wait for the other, and changes nothing', async t => {
+    const { db } = await project(t, { migrations: MIGRATIONS, later: false });
+    const recording = await db.pool.connect();
+    try {
+      await recording.query('BEGIN');
+      await recording.query('UPDATE threatlint_private.people SET login_seen_at = now()');
+      await assert.rejects(
+        db.migrate('0012'),
+        /could not obtain lock on relation "threatlint_private.people"/,
+      );
+    } finally {
+      await recording.query('ROLLBACK');
+      recording.release();
+    }
+    const { made } = await one(
+      db,
+      `SELECT to_regproc('threatlint_private.keep_last_organization')::text AS made`,
+    );
+    assert.equal(made, null);
+  });
+
+  it('Scenario: Given a look-alike organization that the gateway opened before 0012 when 0012 is applied then a new computer asks Bob which one to open; applied again, it keeps what he opened since', async t => {
+    const { db, acme } = await project(t, { migrations: MIGRATIONS, later: false });
+    const { id } = await lookalike(db);
+    assert.equal(await opensFirst(db), id);
+    await db.migrate('0012');
+    assert.equal(await opensFirst(db), null);
+    await desk(db, BOB, 'open_organization', { p_org: acme });
+    await db.migrate('0012');
+    assert.equal(await opensFirst(db), acme);
+  });
+});
+
 describe('Feature: applying 0011', { skip: SKIP }, () => {
   it('Scenario: Given a project without 0010 when 0011 is applied then it refuses and changes nothing', async t => {
     const db = await supabaseDatabase(t, { migrations: BEFORE.slice(0, -1), later: false });
@@ -955,7 +1231,7 @@ describe('Feature: applying 0011', { skip: SKIP }, () => {
     assert.equal(made, null);
   });
 
-  it('Scenario: Given a project with every new kind of row when 0002 and 0006 to 0011 are applied again, in any order, then nothing changes, and the rules hold', async t => {
+  it('Scenario: Given a project with every new kind of row when 0002 and 0006 to 0012 are applied again, in any order, then nothing changes, and the rules hold', async t => {
     const { db, acme, key, choice } = await project(t);
     await allow(db, acme, choice);
     await use(db, await ticketOf(db, BOB, acme));
@@ -965,7 +1241,9 @@ describe('Feature: applying 0011', { skip: SKIP }, () => {
     await confirm(db, acme, CAROL);
     await setRole(db, acme, BOB, 'administrator', { act: gate });
     const before = await contents(db);
-    const again = ['0011', '0002', '0006', '0007', '0008', '0009', '0010', '0011', '0009', '0008'];
+    const again = [
+      ...['0012', '0011', '0002', '0006', '0007', '0008', '0009', '0010', '0011', '0009', '0008'],
+    ];
     for (const migration of again) {
       await db.migrate(migration);
       assert.deepEqual(await contents(db), before, migration);
@@ -973,6 +1251,11 @@ describe('Feature: applying 0011', { skip: SKIP }, () => {
     assert.equal(await opens(db, CAROL, acme, key), true);
     assert.equal(await opens(db, BOB, acme, key), false);
     await use(db, await ticketOf(db, CAROL, acme));
+    // 0009 has require_configurator, and does not take the rule of 0012 away.
+    const removal = ['remove_integration', { p_org: acme, p_integration: key }];
+    await assert.rejects(gate(db, ALICE, ...removal), FORBIDDEN);
+    await assert.rejects(desk(db, BOB, ...removal), UNCONFIRMED);
+    await assert.rejects(choose(db, acme, null, gate), FORBIDDEN);
   });
 
   it('Scenario: Given roles from before and after 0010 when 0011 is applied then only what may have come through the web app is unconfirmed, and applying it again decides nothing new', async t => {

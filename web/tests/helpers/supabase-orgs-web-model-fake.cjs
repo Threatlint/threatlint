@@ -13,8 +13,8 @@
  * role. A context has `session`: 'authenticated', 'threatlint_gateway' or 'service_role'. The helpers of
  * the fake give a role as the project's owner would, so theirs is confirmed.
  *
- * project.webModelPermissions = null makes it a project without 0011: its functions are PGRST202, and
- * every role opens what it did before.
+ * project.webModelPermissions = null makes it a project without 0011 and 0012: the functions are PGRST202,
+ * every role opens what it did before, and every administrator changes the configuration.
  */
 const crypto = require('node:crypto');
 

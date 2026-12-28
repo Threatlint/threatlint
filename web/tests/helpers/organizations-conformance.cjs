@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * The contract of 0004 to 0011 as the desktop's clients meet it over HTTP, as one list of cases that
+ * The contract of 0004 to 0012 as the desktop's clients meet it over HTTP, as one list of cases that
  * runs against two projects: the one in memory (helpers/supabase-orgs-fake.cjs with
  * helpers/supabase-orgs-data-fake.cjs, helpers/supabase-orgs-decisions-fake.cjs,
  * helpers/supabase-orgs-github-fake.cjs, helpers/supabase-orgs-web-model-fake.cjs and
@@ -42,6 +42,7 @@
  *                             the project in memory to refuse at once what PostgreSQL refuses after 3 s
  *   counts()                  { <table>: rows } of the organizations' tables, for the transcript
  *   gatewayQuery(statement)   a statement of the web gateway's login: its rows, or it throws as pg does
+ *   web                       true when the web gateway is in the middle (below)
  *
  * Cases that say { web: true } run a second time with the web gateway in the middle: what an actor asks
  * is sent as project-link.cjs writes it, wherever the gateway has a function for it.
@@ -549,6 +550,7 @@ const throughWeb = ({ name: where, skip, start }) => ({
   ...{ name: `${where}, through the web gateway`, skip },
   async start(t) {
     const side = await start(t);
+    side.web = true;
     const { as } = side;
     side.as = async person => {
       const actor = await as(person);
@@ -737,6 +739,9 @@ const ADMINISTRATORS_ONLY = [
   ...['set_organization_model', 'set_web_model', 'confirm_member'],
 ];
 // ── The cases: people, organizations, members and invitations ────────────────
+
+/** The lastOrgId of who opened org: none on the web, where the gateway only says who did (0012). */
+const openedLast = (side, org) => (side.web ? null : org.id);
 
 const CASES = [];
 /** One case: Given/when/then, and what it does on a side; web: also through the web gateway. */
@@ -975,7 +980,7 @@ given(
     refused(await alice.rpc('leave_organization', place), 'last_admin');
     await octocat.ask('open_organization', place);
     await octocat.ask('open_organization', place);
-    assert.equal((await octocat.ask('sync_me')).lastOrgId, acme.id);
+    assert.equal((await octocat.ask('sync_me')).lastOrgId, openedLast(side, acme));
     assert.equal((await octocat.rpc('leave_organization', place)).status, 204);
     const after = await octocat.ask('sync_me');
     assert.deepEqual([after.organizations, after.lastOrgId], [[], null]);
@@ -2738,12 +2743,32 @@ given(
     assert.equal(await uses(dave), false);
     for (const person of [BOB_GITHUB, DAVE]) refused(await confirm(bob, person), 'forbidden');
     refused(await bob.rpc('set_web_model', { ...place, p_choice: 1 }), 'forbidden');
+    // Nor does she change where anything is sent; what changes nothing is answered.
+    const row = { ...place, p_integration: CONNECTION };
+    const connection = { p_connection: ANTHROPIC, p_secrets: { apiKey: SEALED } };
+    const configuring = [
+      ['save_integration', { ...row, ...connection, p_revision: 1 }],
+      ['save_integration', { ...row, ...connection, p_revision: 0, p_integration: OTHER }],
+      ['set_default_integration', row],
+      ['set_setting', { ...place, ...DATA_CALLS.set_setting }],
+      ['remove_integration', row],
+      ['set_organization_model', row],
+    ];
+    const kept = await side.snapshot();
+    for (const [name, args] of configuring) refused(await bob.rpc(name, args), 'forbidden');
+    assert.equal(
+      (await bob.ask('set_organization_model', { ...row, p_integration: null })).model,
+      null,
+    );
+    assert.deepEqual(await side.snapshot(), kept);
 
     refused(await confirm(alice, BOB_GITHUB, { p_role: 'analyst' }), 'conflict');
     refused(await confirm(alice, { githubId: '999' }), 'not_found');
     await confirm(alice, BOB_GITHUB, { p_role: 'administrator' });
     await confirm(alice, BOB_GITHUB);
     assert.equal(await uses(bob), true);
+    // Only the connections: PostgreSQL does not give the number of a refused setting or choice again.
+    for (const [name, args] of configuring.slice(0, 3)) await bob.ask(name, args);
     await confirm(bob, CAROL_GITHUB);
     assert.equal(await uses(carol), true);
     // Back to what he was confirmed for. Raised by Alice herself, he is confirmed after that.
@@ -3501,7 +3526,7 @@ given(
     assert.equal((await alice.publish(acme, published)).status, 200);
     const file = fileName(acme, published);
     assert.equal((await octocat.download(file)).status, 200);
-    const active = [[acme.id], [], acme.id];
+    const active = [[acme.id], [], openedLast(side, acme)];
     const paused = [[], [acme.id], null];
     const over = [[], [], null];
     await side.later(59 * MINUTE);
