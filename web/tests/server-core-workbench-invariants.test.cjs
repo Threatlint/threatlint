@@ -8,8 +8,10 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
+const { once } = require('node:events');
 const express = require('express');
 const { startWorkbench } = require('./helpers/workbench.cjs');
+const { registerPageFiles, registerPageShell } = require('../lib/routes/page-files.cjs');
 const { unhandledRejectionsDuring, barrier } = require('./helpers/concurrent-probes.cjs');
 const { localRequest, takeWorkerToken, handle, activeRequestCount } = require('../lib/http.cjs');
 const { withEnvironment } = require('./helpers/fs-env.cjs');
@@ -367,36 +369,40 @@ describe('Feature: Workbench body-size limits depend on parser order', () => {
 
 describe('Feature: Workbench files are served from installs under dot directories', () => {
   it(
-    'Scenario: Given vendor files and the app shell, when they are served, then each is its own ' +
-      'file and sendFile allows dot directories in the install path',
+    'Scenario: Given an install below a dot directory, when vendor files and the app shell are requested, ' +
+      'then each is served, and the shell is not read again for a request',
     async t => {
-      const original = express.response.sendFile;
-      const served = [];
-      express.response.sendFile = function recordSendFile(file, settings, ...rest) {
-        served.push({ name: path.basename(file), settings });
-        return original.call(this, file, settings, ...rest);
-      };
-      t.after(() => {
-        express.response.sendFile = original;
-      });
-      const harness = await startWorkbench(t, { env: { THREATLINT_PROFILE_WORKER: undefined } });
-      for (const [route, type] of [
-        ['/vendor/marked.js', 'text/javascript'],
-        ['/vendor/purify.js', 'text/javascript'],
-        ['/vendor/swagger-ui.js', 'text/javascript'],
-        ['/vendor/swagger-ui.css', 'text/css'],
-        ['/workspace/deep/link', 'text/html'],
-      ]) {
-        const response = await fetch(harness.base + route);
-        await response.arrayBuffer();
-        assert.equal(response.status, 200, route);
-        assert.equal(response.headers.get('content-type'), `${type}; charset=utf-8`, route);
+      const install = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-install-'));
+      t.after(() => fs.rmSync(install, { recursive: true, force: true }));
+      const webRoot = path.join(install, '.local/web');
+      const files = [
+        ['/vendor/marked.js', 'text/javascript', 'node_modules/marked/lib/marked.umd.js'],
+        ['/vendor/purify.js', 'text/javascript', 'node_modules/dompurify/dist/purify.min.js'],
+        [
+          '/vendor/swagger-ui.js',
+          'text/javascript',
+          'node_modules/swagger-ui-dist/swagger-ui-bundle.js',
+        ],
+        ['/vendor/swagger-ui.css', 'text/css', 'node_modules/swagger-ui-dist/swagger-ui.css'],
+        ['/workspace/deep/link', 'text/html', 'public/index.html'],
+      ];
+      for (const [, , file] of files) {
+        fs.mkdirSync(path.dirname(path.join(webRoot, file)), { recursive: true });
+        fs.writeFileSync(path.join(webRoot, file), file);
       }
-      assert.deepEqual(
-        served.map(entry => entry.name),
-        ['marked.umd.js', 'purify.min.js', 'index.html'],
-      );
-      for (const entry of served) assert.equal(entry.settings.dotfiles, 'allow', entry.name);
+      const app = express();
+      registerPageFiles(app, { webRoot });
+      registerPageShell(app, { webRoot });
+      fs.rmSync(path.join(webRoot, 'public/index.html'));
+      const server = app.listen(0, '127.0.0.1');
+      t.after(() => server.close());
+      await once(server, 'listening');
+      for (const [route, type, file] of files) {
+        const response = await fetch(`http://127.0.0.1:${server.address().port}${route}`);
+        assert.equal(await response.text(), file, route);
+        assert.equal(response.headers.get('content-type'), `${type}; charset=utf-8`, route);
+        assert.equal(response.headers.get('cache-control'), 'public, max-age=0', route);
+      }
     },
   );
 });

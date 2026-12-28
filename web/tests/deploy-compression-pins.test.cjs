@@ -176,16 +176,11 @@ const RESPONSE_CALLS = {
       'gateway adds only its fixed security headers',
   },
   'lib/routes/page-files.cjs': {
-    "res.sendFile(path.join(webRoot, 'node_modules/marked/lib/marked.umd.js'), SEND_FILE),":
-      'static file (script)',
-    "res.sendFile(path.join(webRoot, 'node_modules/dompurify/dist/purify.min.js'), SEND_FILE),":
-      'static file (script)',
-    "app.use(route, express.static(path.join(webRoot, 'node_modules/swagger-ui-dist', file)));":
-      'static files (script and stylesheet)',
+    "app.use(route, express.static(path.join(webRoot, 'node_modules', file)));":
+      'static files (scripts and a stylesheet)',
     "app.use(express.static(path.join(webRoot, 'public')));":
       'static files: index.html, login.html and their assets',
-    "return res.sendFile(path.join(webRoot, 'public/index.html'), SEND_FILE);":
-      'static file: index.html',
+    "return res.type('html').send(page);": 'static file: index.html',
   },
   'lib/gateway/account-routes.cjs': {
     'res.sendFile(': 'static file: the Auth0 SPA SDK',

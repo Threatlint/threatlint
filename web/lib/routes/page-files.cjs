@@ -11,35 +11,33 @@
  *
  * webRoot is the install's web/ folder.
  */
+const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 
-// Express 5 (send@1) applies dotfiles 'ignore' to the whole absolute path; these files are fixed paths
-// inside the install, which may itself sit under a dot directory (for example ~/.local).
-const SEND_FILE = { dotfiles: 'allow' };
+/** The libraries that the page loads, each under one fixed address. Swagger UI is for api-explorer.html. */
+const VENDOR_FILES = Object.freeze({
+  '/vendor/marked.js': 'marked/lib/marked.umd.js',
+  '/vendor/purify.js': 'dompurify/dist/purify.min.js',
+  '/vendor/swagger-ui.js': 'swagger-ui-dist/swagger-ui-bundle.js',
+  '/vendor/swagger-ui.css': 'swagger-ui-dist/swagger-ui.css',
+});
 
 function registerPageFiles(app, { webRoot }) {
-  app.get('/vendor/marked.js', (_req, res) =>
-    res.sendFile(path.join(webRoot, 'node_modules/marked/lib/marked.umd.js'), SEND_FILE),
-  );
-  app.get('/vendor/purify.js', (_req, res) =>
-    res.sendFile(path.join(webRoot, 'node_modules/dompurify/dist/purify.min.js'), SEND_FILE),
-  );
-  // Swagger UI, for the API explorer (public/api-explorer.html).
-  for (const [route, file] of [
-    ['/vendor/swagger-ui.js', 'swagger-ui-bundle.js'],
-    ['/vendor/swagger-ui.css', 'swagger-ui.css'],
-  ])
-    app.use(route, express.static(path.join(webRoot, 'node_modules/swagger-ui-dist', file)));
+  for (const [route, file] of Object.entries(VENDOR_FILES))
+    app.use(route, express.static(path.join(webRoot, 'node_modules', file)));
   app.use(express.static(path.join(webRoot, 'public')));
 }
 
 function registerPageShell(app, { webRoot }) {
+  // Read once: every address without a file of its own gets it, so none of them reads the disk.
+  const page = fs.readFileSync(path.join(webRoot, 'public/index.html'), 'utf8');
   // Express 5 (path-to-regexp 8): a wildcard must be named; the braces make it match "/" too.
   app.get('/{*spa}', (req, res, next) => {
     // In any case, as every reader of the path takes it.
     if (/^\/api(?:\/|$)/i.test(req.path)) return next();
-    return res.sendFile(path.join(webRoot, 'public/index.html'), SEND_FILE);
+    if (!res.get('Cache-Control')) res.set('Cache-Control', 'public, max-age=0');
+    return res.type('html').send(page);
   });
 }
 
