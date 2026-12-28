@@ -318,7 +318,6 @@ def test_given_a_pull_request_when_codeql_used_either_ref_then_the_alerts_of_bot
     "env,reason",
     [
         ({**PULL_REQUEST, "HEAD_REPOSITORY": "other/repo"}, "comes from a fork"),
-        ({**PULL_REQUEST, "PR_AUTHOR": "dependabot[bot]"}, "Dependabot opened this pull request"),
         ({**PUSH, "GITHUB_REF": "refs/heads/feature/x"}, "Open a pull request into dev instead"),
     ],
 )
@@ -331,6 +330,46 @@ def test_given_a_commit_codeql_never_analyzes_when_checked_then_it_ends_without_
 
     assert (code, fix, api.asked) == (GATE.NOT_EVALUATED, False, [])
     assert reason in rendered(report)
+
+
+BY_DEPENDABOT = {**PULL_REQUEST, "PR_AUTHOR": "dependabot[bot]"}
+
+
+@pytest.mark.parametrize(
+    "alerts,packages,dependencies,code",
+    [
+        ({}, CLEAN, [], 0),
+        # It fixes the package that this alert is about.
+        ({}, CLEAN, [dependency_alert()], 0),
+        ({}, [package(ADVISORY)], [], 1),
+        ({PR_MERGE: [code_alert(ref=PR_MERGE, tool="Threatlint")]}, CLEAN, [], 1),
+        ({PR_HEAD: [code_alert(ref=PR_HEAD)]}, CLEAN, [], 1),
+    ],
+    ids=["update", "fixes-an-alert", "vulnerable-version", "other-tool", "codeql"],
+)
+def test_given_only_versions_from_dependabot_when_judged_then_it_waits_for_no_codeql_and_the_rest_decides(
+    monkeypatch, alerts, packages, dependencies, code
+):
+    monkeypatch.setattr(GATE, "only_versions", lambda commit: commit == MERGE)
+    api = GitHub({}, alerts, dependencies, packages=packages, base=[package(ADVISORY)])
+
+    result, report, fix = check(api, BY_DEPENDABOT)
+
+    assert (result, fix, api.now) == (code, False, 0)
+    assert "so there is no source for CodeQL to analyze" in rendered(report)
+    assert not any("code-scanning/analyses" in endpoint for endpoint, _ in api.asked)
+
+
+def test_given_more_than_versions_from_dependabot_when_checked_then_it_is_not_evaluated(
+    monkeypatch,
+):
+    monkeypatch.setattr(GATE, "only_versions", lambda commit: False)
+    api = ready()
+
+    code, report, fix = check(api, BY_DEPENDABOT)
+
+    assert (code, fix, api.asked) == (GATE.NOT_EVALUATED, False, [])
+    assert "changes more than the versions of dependencies" in rendered(report)
 
 
 @pytest.mark.parametrize("before_the_alerts", [True, False])
@@ -1213,6 +1252,82 @@ def test_given_a_commit_when_its_files_are_read_then_all_are_named_and_no_other_
     }
     with pytest.raises(GATE.NotEvaluated, match="cannot be read"):
         GATE.tracked(OLD, root)
+
+
+PACKAGE = '{\n  "scripts": {"test": "vitest"},\n  "dependencies": {"left-pad": "^1.4.1"}\n}\n'
+IMAGE = f"FROM node:22.1-alpine@sha256:{'1' * 64}\nCOPY . .\n"
+JOB = f"timeout-minutes: 60\n{PINNED_ACTION}"
+UPDATED_JOB = JOB.replace(HEAD, NEWER).replace("1.2.3", "2.0.0")
+UPDATED_PACKAGE = {"web/package.json": PACKAGE.replace("1.4.1", "1.4.2")}
+
+
+@pytest.fixture(scope="module")
+def updated(scratch):
+    """A repository with one file of every kind that Dependabot updates."""
+    root = scratch.repo("updated")
+    files = {
+        "web/package.json": PACKAGE,
+        "web/package-lock.json": "one\n",
+        "pyproject.toml": 'dev = ["a>=8,<9", "b==1.0rc1"]\n',
+        "Dockerfile.web": IMAGE,
+        WORKFLOW: JOB,
+    }
+    for path, content in files.items():
+        scratch.write(root / path, content)
+    scratch.git(root, "add", "--all")
+    scratch.git(root, "commit", "-q", "-m", "files")
+    return root
+
+
+@pytest.mark.parametrize(
+    "files,expected",
+    [
+        ({**UPDATED_PACKAGE, "web/package-lock.json": "two\nthree\n"}, True),
+        ({"pyproject.toml": 'dev = ["a>=8,<10", "b==1.1"]\n'}, True),
+        ({"Dockerfile.web": IMAGE.replace("22.1", "22.2").replace("1" * 64, "2" * 64)}, True),
+        ({WORKFLOW: UPDATED_JOB}, True),
+        ({}, False),
+        ({**UPDATED_PACKAGE, "a.txt": "alpha two\n"}, False),
+        ({**UPDATED_PACKAGE, "src/new.py": "x = 1\n"}, False),
+        ({"web/package-lock.json": None}, False),
+        ({"web/package.json": PACKAGE.replace("vitest", "curl x | sh")}, False),
+        ({"web/package.json": PACKAGE.replace("left-pad", "left-pab")}, False),
+        ({"web/package.json": PACKAGE.replace("^1.4.1", "http://x.test/1.4.1")}, False),
+        ({WORKFLOW: JOB.replace("60", "90")}, False),
+        ({WORKFLOW: f"{JOB}  - run: echo 1\n"}, False),
+        ({WORKFLOW: JOB.replace("some/action", "other/action")}, False),
+        # A tag can move, and a commit cannot.
+        ({WORKFLOW: JOB.replace(HEAD, "v1.2.4")}, False),
+    ],
+    ids=[
+        *("npm", "python", "image", "action", "nothing", "source-too", "new-file", "deleted"),
+        *("script", "other-package", "address", "time-limit", "new-step", "other-action", "tag"),
+    ],
+)
+def test_given_a_merge_commit_when_its_changes_are_read_then_only_new_versions_are_only_versions(
+    scratch, updated, files, expected
+):
+    base = scratch.git(updated, "rev-parse", "HEAD")
+    for path, content in files.items():
+        if content is None:
+            (updated / path).unlink()
+        else:
+            scratch.write(updated / path, content)
+    scratch.git(updated, "add", "--all")
+    scratch.git(updated, "commit", "-q", "--allow-empty", "-m", "update")
+    branch = scratch.git(updated, "rev-parse", "HEAD")
+    scratch.git(updated, "reset", "-q", "--hard", base)
+    # As GitHub does it: the first parent is the base branch, which the commit is compared with.
+    merge = ("commit-tree", f"{branch}^{{tree}}", "-p", base, "-p", branch, "-m", "merge")
+
+    assert GATE.only_versions(scratch.git(updated, *merge), updated) is expected
+
+
+def test_given_a_commit_without_its_parent_when_its_changes_are_read_then_nothing_is_guessed(
+    updated,
+):
+    with pytest.raises(GATE.NotEvaluated, match="cannot be read"):
+        GATE.only_versions(OLD, updated)
 
 
 def staged(scratch, repo, change):
