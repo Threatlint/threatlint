@@ -3,9 +3,12 @@
 /**
  * The Supabase project and GitHub as the web app sees them, for tests: the project in memory of
  * supabase-orgs-fake.cjs, asked by the real link (lib/web-organizations/project-link.cjs) through its
- * gateway functions, with the real GitHub access service in front; GitHub is a fake.
+ * gateway functions, with the real GitHub access service and the real entrance for the web of the credential
+ * service in front; GitHub is a fake.
  *
- *   startWebProject(t) -> { project, stub, access, link, lookup, now, log, logs, github, advance, callsOf }
+ *   startWebProject(t) -> { project, stub, access, fetchImpl, opened, link, lookup, now, log, logs, github,
+ *                           advance, callsOf }
+ *     fetchImpl reaches the project and its services, and opened has what the credential service was asked.
  *     access is startGithubAccess()'s, github.down makes GitHub's search fail, advance(ms) moves the clock,
  *     callsOf(name) has the project's calls, named as the desktop names them (callName()).
  *     At the end of the test what closers holds is closed, then the link, and nothing logged may name a
@@ -15,6 +18,8 @@
  *     The web gateway itself over that project, with the Auth0 fixture and one fake worker for each profile:
  *     workers.running (id -> { user, sockets }), .acquired and .stopped (ids), .handed (id -> the
  *     connections it was given last). One is started by a request only, and a stop ends its sockets.
+ *     workers.modelOf(id) is the organization model in the worker of a profile (lib/model-questions.cjs), which
+ *     the gateway answers over the real routes; workers.asked has the bodies of those answers, by id.
  *     tokenOf(person, { claims }) is an access token of the Auth0 fixture, given to person just now.
  *     signIn(person) -> a browser: { cookie, user, get(route), post(route, json), socket() }. An answer is
  *     { status, body, cookie }, and the browser goes on with the cookie that came last. socket() opens the
@@ -26,16 +31,21 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const express = require('express');
 const { WebSocket, WebSocketServer } = require('ws');
 const { createWebApp } = require('../../web-server.cjs');
 const { createAuth0Fixture } = require('./auth0.cjs');
 const { boundPort } = require('./ports.cjs');
+const { webCredentialService } = require('./credential-service.cjs');
+const { createModelQuestions, createWorkerModel } = require('../../lib/model-questions.cjs');
+const { registerModelQuestionRoutes } = require('../../lib/routes/organization-model.cjs');
 const { createGitHubLookup } = require('../../lib/github-lookup.cjs');
 const { createProjectLink } = require('../../lib/web-organizations/project-link.cjs');
 const { OCTOCAT, ALICE_GITHUB } = require('./supabase-auth-stub.cjs');
 const { startOrganizationsProject, BOB_GITHUB, CAROL_GITHUB } = require('./supabase-orgs-fake.cjs');
 const { startGithubAccess } = require('./supabase-orgs-github-fake.cjs');
 
+const CREDENTIALS_PATH = '/functions/v1/threatlint-credentials-web';
 const PEOPLE = [OCTOCAT, ALICE_GITHUB, BOB_GITHUB, CAROL_GITHUB];
 
 async function startWebProject(t) {
@@ -45,6 +55,13 @@ async function startWebProject(t) {
   const now = () => time;
   stub.now = now;
   const access = await startGithubAccess(project);
+  const openModel = await webCredentialService(stub.fetchImpl);
+  const opened = [];
+  const fetchImpl = async (url, init) => {
+    if (new URL(String(url)).pathname !== CREDENTIALS_PATH) return access.fetchImpl(url, init);
+    opened.push(JSON.parse(init.body));
+    return openModel(new Request(url, init));
+  };
   const logs = [];
   const log = message => logs.push(message);
   const github = { down: false };
@@ -58,7 +75,7 @@ async function startWebProject(t) {
   });
   const link = createProjectLink({
     config: { url: stub.url, key: stub.key, database: {} },
-    ...{ fetchImpl: access.fetchImpl, createPool: project.gatewayPool, log },
+    ...{ fetchImpl, createPool: project.gatewayPool, log },
   });
   const closers = [];
   t.after(async () => {
@@ -69,7 +86,7 @@ async function startWebProject(t) {
       for (const personal of [login, githubId]) assert.equal(logged.includes(personal), false);
   });
   return {
-    ...{ project, stub, access, link, lookup, now, log, logs, github, closers },
+    ...{ project, stub, access, fetchImpl, opened, link, lookup, now, log, logs, github, closers },
     advance: ms => (time += ms),
     callsOf: name => stub.calls.filter(call => call.name === name),
   };
@@ -85,9 +102,25 @@ const shut = server => {
 /** The workers of the profiles: one server for all, which tells them apart by the worker's own token. */
 async function startWorkers() {
   const running = new Map();
-  const [acquired, stopped, handed] = [[], [], new Map()];
+  const [acquired, stopped, handed, asked] = [[], [], new Map(), new Map()];
+  let onReady = null;
+  /** The part of a worker that asks for the organization's model. */
+  function questionsOf(id) {
+    const questions = createModelQuestions();
+    const app = express();
+    app.use(express.json(), (req, _res, next) => {
+      if (req.method === 'POST') asked.set(id, [...(asked.get(id) ?? []), req.body]);
+      next();
+    });
+    registerModelQuestionRoutes(app, { questions });
+    return { questions, app };
+  }
   const ownerOf = req => req.headers['x-threatlint-worker'];
   const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/internal/organization-model/')) {
+      const app = running.get(ownerOf(req))?.app;
+      return app ? app(req, res) : req.destroy();
+    }
     let text = '';
     req.on('data', chunk => (text += chunk));
     req.on('end', () => {
@@ -100,15 +133,16 @@ async function startWorkers() {
   const wss = new WebSocketServer({ server });
   wss.on('connection', (socket, req) => running.get(ownerOf(req))?.sockets.add(socket));
   const port = await listen(server);
-  const lease = ({ user }) => ({
-    ...{ user, worker: { port, workerPort: port, token: user.id } },
-    release() {},
-  });
+  const lease = ({ user, worker }) => ({ user, worker, release() {} });
+  const isIn = entry => running.get(entry.user.id) === entry;
   const workers = {
     async acquire(user) {
       acquired.push(user.id);
-      const entry = running.get(user.id) ?? { sockets: new Set() };
+      const known = running.get(user.id);
+      const entry = known ?? { sockets: new Set(), ...questionsOf(user.id) };
+      entry.worker ??= { port, workerPort: port, token: user.id, alive: () => isIn(entry) };
       running.set(user.id, Object.assign(entry, { user }));
+      if (!known) onReady(user, entry.worker);
       return lease(entry);
     },
     leaseIfReady: id => (running.has(id) ? lease(running.get(id)) : null),
@@ -118,37 +152,52 @@ async function startWorkers() {
       const entry = running.get(id);
       running.delete(id);
       stopped.push(id);
+      entry?.questions.close();
       for (const socket of entry?.sockets ?? []) socket.terminate();
       return Boolean(entry);
     },
     async close() {
+      for (const { questions } of running.values()) questions.close();
       for (const socket of wss.clients) socket.terminate();
       wss.close();
       await shut(server);
     },
   };
-  return { workers, running, acquired, stopped, handed };
+  const start = hooks => {
+    ({ onReady } = hooks);
+    return workers;
+  };
+  const modelOf = id => createWorkerModel(running.get(id).questions);
+  return { workers, start, running, acquired, stopped, handed, asked, modelOf };
 }
 
 async function startWebGateway(t) {
   const context = await startWebProject(t);
-  const { project, stub, access, lookup, now, log, logs, closers } = context;
+  const { project, stub, fetchImpl, lookup, now, log, logs, closers } = context;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-web-gateway-'));
   const provider = createAuth0Fixture();
   /** fail(address) answers instead of the sign-in service, or throws, unless it is null. */
   const signInService = { fail: null };
   const auth0Fetch = async (...request) =>
     signInService.fail?.(String(request[0])) ?? provider.fetch(...request);
-  const { workers, ...seen } = await startWorkers();
+  const { workers, start, ...seen } = await startWorkers();
   const bound = await boundPort();
   const origin = `http://127.0.0.1:${bound.port}`;
   const web = createWebApp({
-    ...{ directory, origin, workers, log, mode: 'process', companies: [], supabaseUsers: false },
+    ...{
+      directory,
+      origin,
+      workers: start,
+      log,
+      mode: 'process',
+      companies: [],
+      supabaseUsers: false,
+    },
     ...{ auth0: provider.configuration, auth0Fetch },
     adminSubjects: [`github|${BOB_GITHUB.githubId}`],
     webOrganizations: {
       config: { url: stub.url, key: stub.key, host: 'project.example', database: {} },
-      ...{ createPool: project.gatewayPool, fetchImpl: access.fetchImpl, lookup, now },
+      ...{ createPool: project.gatewayPool, fetchImpl, lookup, now },
     },
   });
   await bound.serveOn(web.server);

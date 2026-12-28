@@ -2154,8 +2154,8 @@ small adapter each for the web app and the open organization of a team library),
 organization is open: who changed what, a connection's history),
 `management-github-access.js` (the GitHub organization that the open
 organization is connected to, on Roles & access),
-`management-models.js` (the organization's model: its line, tag and button, and
-the model part of the connection dialog),
+`management-models.js` (the organization's model: its line, tag and button,
+whether the web app may use it, and the model part of the connection dialog),
 `management-connections.js` (the saved connections and the connection
 dialog), `management-integrations.js` (the grouped Integrations rows, the
 connect sub-card and the Secret source controls), `management-tickets.js`

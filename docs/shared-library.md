@@ -162,7 +162,7 @@ A report belongs to the organization that was open when its work **started** (a 
 
 ### What each role can do
 
-- **Administrators** do everything. Those who joined [through a GitHub organization](#members-of-a-github-organization) have three limits.
+- **Administrators** do everything. Those who joined [through a GitHub organization](#members-of-a-github-organization) have four limits.
 - **Analysts** start work, decide findings, and see and delete every report. They can read the configuration, but not change it.
 - **Viewers** see and download everything, and start, change and delete nothing. They can still switch organizations, leave, sign out and change their own preferences. Cards and forms for starting work are not shown to them, and one line at the top of the page says why.
 
@@ -178,6 +178,15 @@ The role applies in Threatlint Desktop as in the browser, while the organization
 4. Tell the person to sign in to Threatlint with GitHub. Threatlint sends no email. They join when they accept.
 
 **Save role** changes a role, **Remove access** removes someone, and **Revoke** takes an invitation back. What a removed person made for the organization stays there. What an administrator had added or invited, and nobody has accepted, ends when they are removed or get another role; the page then says who that was. An organization keeps at least one administrator. To leave yourself, use **Leave** in the organization's menu.
+
+**Confirm a role.** When the library has [migration 0011](../deploy/supabase/README.md#the-organizations-model-in-the-web-app-migration-0011), an administrator or analyst who got that role in a [web app that shares your organizations](web-app.md#organizations-in-supabase) cannot use the organization's saved connections and model at first. The same goes for one who got it from an administrator who is not confirmed, whose role was made higher, or who was invited by username and signed in to the web app before the desktop app. Whoever signs in to the desktop app first needs no confirmation when a confirmed administrator invited them. Everything else works for them. The list says **Cannot use saved connections yet** at that person.
+
+1. Ask the person for the number of their GitHub account, without reading out the one you see. They find it in Threatlint Desktop, at the top right when they point at their name, and as `id` at `api.github.com/users/<username>`.
+2. In Threatlint Desktop, or with `npm start`, choose **Confirm** at that person, and compare the number in the question with theirs. The name and username may be only what the web app said.
+
+When you give somebody a higher role there with **Save role**, Threatlint asks the same question and confirms the new role with it.
+
+You can confirm others when you are an administrator who is confirmed yourself and who did not join through GitHub. The web app has no such button, so that nobody who breaks into its server can open your keys that way. For that, the library owner must also keep the project's [Site URL](../deploy/supabase/README.md#the-site-url) off the web app. A viewer needs no confirmation. Whoever gets a higher role later, or is removed and added again in the web app, has to be confirmed anew.
 
 ### Members of a GitHub organization
 
@@ -198,9 +207,11 @@ An organization can be connected to one GitHub organization. Its members then ge
 3. Choose the role its members get. **Administrator** is chosen at first: every member of the GitHub organization then becomes an administrator, who can change members, connections and settings and delete reports. Choose analyst or viewer if that is too much.
 4. Choose **Connect**. In the web app a small window then signs you in with GitHub anew, with the account you use there; it may close without a question. The members get in when they use Threatlint next.
 
-The block then says which GitHub organization it is, who connected it and when. A new role there counts for those who join from then on; to change someone's role, use the list of members. A role you set there stays, also if the person leaves the GitHub organization and comes back.
+Connect it in the desktop app if its members are to use saved connections: with a confirmed administrator, they need no further step there. Administrators and analysts who get in through a connection made in the web app are [confirmed one by one](#see-and-change-the-members). To change that, a confirmed administrator disconnects it and connects it again in the desktop app, which counts for those who join from then on.
 
-**Administrators who joined through GitHub** can do everything but three things: delete the organization, change the connection to GitHub, and make someone a permanent administrator. For the last one, the choice is off when they add someone or change the role of a member who did not join through GitHub. So an organization always keeps an administrator who does not depend on GitHub.
+The block then says which GitHub organization it is, who connected it and when. A new role there counts for those who join from then on; to change someone's role, use the list of members. A role you set there stays, also if the person leaves the GitHub organization and comes back; an administrator or analyst then has to be confirmed again.
+
+**Administrators who joined through GitHub** can do everything but four things: delete the organization, change the connection to GitHub, confirm someone for the saved connections, and make someone a permanent administrator. For the last one, the choice is off when they add someone or change the role of a member who did not join through GitHub. So an organization always keeps an administrator who does not depend on GitHub.
 
 **The list of members** says **Joined through GitHub** for these people. To keep someone also without GitHub, add their username under **Add a member**: they are a permanent member at once, with the role you choose.
 
@@ -271,10 +282,16 @@ An administrator can choose one model for the whole organization. Members then s
 
 To choose another connection later, press **Use for the organization** on it. The line above the services names the current **Organization model**. If you remove or turn off its connection, or take away its model, the organization has no model until you choose another; Threatlint asks first.
 
+**To use it in the web app too (administrators):** a [web app that shares your organizations](web-app.md#organizations-in-supabase) cannot use the model until you allow it. In Threatlint Desktop, tick **Also use it on the web** above the model services. The library needs [migration 0011](../deploy/supabase/README.md#the-organizations-model-in-the-web-app-migration-0011).
+
+- **The web app's server then receives the key** for each review or conversation. It keeps the key in memory until that ends, for a whole set of reviews if it is one, and never saves it. Somebody who breaks into that server can get this key, and no other of the organization when the library owner has set the [Site URL](../deploy/supabase/README.md#the-site-url) as described. Use a key made for this, with a spending limit at its service.
+- **It is for the model that is chosen now.** When another one is chosen, the web app stops until you allow it again. A new key for the same connection changes nothing.
+- **To end it**, clear the tick, or choose **Stop using it on the web** in the web app under **Settings → General**. It applies to every member at once; a review that runs can finish.
+
 **What members see:** **Settings → General** shows the organization's model, whose key it runs with and where code is sent. Each person can [use their own model instead](model-providers.md#use-the-organization-model). Viewers see it too, but cannot start reviews.
 
-- **The computer of whoever starts a review receives the key**, as with every other connection: the library records it, and Threatlint does not show it or write it to disk. It is asked for again for each run. Limit and watch the key at its service, since all its use is paid there.
-- **Reviews, independent reviews (as the main model), chat, triage, scanner sets, imports and \*-Shell reviews** can run with it. Closing Semgrep findings as false positives works only with an Anthropic key without a gateway address.
+- **The computer of whoever starts a review receives the key**, as with every other connection: the library records it, and Threatlint does not show it or write it to disk. For a review in the web app its server receives the key, not the person's computer. It is asked for again for each run. Limit and watch the key at its service, since all its use is paid there.
+- **Reviews, independent reviews (as the main model), chat, triage, scanner sets, imports and \*-Shell reviews** can run with it. Closing Semgrep findings as false positives works only with an Anthropic key without a gateway address, and not in the web app.
 - **The CLI and Threatlint's MCP tools** do not use it; they keep their own provider.
 - **If the service refuses the key or the model**, the page says so, and nothing runs with another key.
 
@@ -334,6 +351,7 @@ The numbers are kept in memory only. Threatlint drops them when you open another
 - If the library does not have migration 0006, the pages say that it cannot keep shared decisions yet, and nothing can be decided while an organization is open.
 - **Metrics** of an organization does not count tracker findings or runtime scans yet, and dashboards of your own cannot be made there yet.
 - If the library does not have migration 0009, no organization model can be chosen, and each person uses a model of their own. The pages say so.
+- If the library does not have migration 0011, the organization model cannot be used in the web app. Roles given there then open saved connections without a confirmation.
 - Scanners still use the keys and sign-ins of this computer, also while an organization is open, and so does a model of your own. Repositories do not: a review set reads them with the organization's connections only, and fails for a repository that none of them covers. The organization's saved connections for DefectDojo, SonarQube, Semgrep and ServiceNow are not used yet. A connection to a model service is used only as the organization model.
 - **History** is on the card of a connection, so the page does not show the history of one that was removed.
 - If the library does not have migration 0005, **Integrations** says so while an organization is open, and shows no connections.

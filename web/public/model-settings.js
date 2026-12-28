@@ -2,7 +2,8 @@
 
 // Settings > General: which model runs the person's reviews. Two cards: the model the open
 // organization chose (GET /api/organization-model, which holds no secret) and the person's own,
-// with its setup. This module owns the person's model preferences and session keys (state.preferences,
+// with its setup. On the web the first runs only while an administrator of the organization allows it,
+// which is done in the desktop app; here it can only be ended. This module owns the person's model preferences and session keys (state.preferences,
 // state.credentials), says what every request names (runSettings) and how the pages call the model.
 // Nothing applies before its button is pressed, a typed key stays in page memory, and neither card
 // ever stands in for the other. app.js creates it before the workbench-*.js slices.
@@ -10,7 +11,7 @@
   window.ThreatlintModelSettings = Object.freeze({ createModelSettings });
 })(function createModelSettings(env, shell) {
   const { el, modelName } = env.window.ThreatlintKernel;
-  const { document } = env;
+  const { document, window } = env;
   const { $, state, profile, desktop, request, toast, preferencesStorage } = shell;
   const { updateRunControls, showSettingsSection } = shell;
 
@@ -175,7 +176,11 @@
   let saving = false;
   let loads = 0;
 
-  const organization = () => profile?.organization || null;
+  // On the web it is the one of the session; profile.organization is the desktop's.
+  const organization = () => profile?.organization || profile?.webOrganization || null;
+  /** Whether the organization has a model that this web app may not use: it runs only when allowed. */
+  const blocked = () =>
+    !!profile?.web && !!organizationStatus?.model && organizationStatus.web?.allowed !== true;
   const viewer = () => profile?.permissions?.review === false;
   const connectionOf = provider =>
     Object.keys(CONNECTIONS).find(id => CONNECTIONS[id].providers.includes(provider));
@@ -257,7 +262,8 @@
   }
   /** The model ID of a run, as the pages show it, or '' when none is chosen. */
   function displayModel(purpose = 'review') {
-    return usesOrganization() ? organizationStatus?.model?.model || '' : ownModel(purpose);
+    if (!usesOrganization()) return ownModel(purpose);
+    return blocked() ? '' : organizationStatus?.model?.model || '';
   }
   const modelReady = () => !!displayModel();
   /** Who the model is from, beside its ID: a provider, or the organization. */
@@ -271,6 +277,10 @@
     if (provider === 'lmstudio' || state.credentials[provider] || sourceOf(provider)) return '';
     return CONNECTIONS[connectionOf(provider)].way === 'signin' ? 'sign-in' : 'key';
   }
+  const notAllowed = name =>
+    organizationStatus.web
+      ? `${name} does not allow its model on the web yet`
+      : `${name} cannot allow its model on the web yet`;
   /** Why no model is chosen for a run, or ''. */
   function noModel() {
     if (modelReady()) return '';
@@ -278,6 +288,8 @@
     const { name } = organization();
     if (organizationStatus?.error || !organizationStatus)
       return `The model of ${name} could not be read. Try again in Settings.`;
+    if (blocked())
+      return `${notAllowed(name)}. ${organizationStatus.web ? 'Ask an administrator, or set up' : 'Set up'} your own in Settings.`;
     return `${name} has not chosen a model. Set up your own in Settings.`;
   }
   /** What a credential that is missing asks for, in the words of its own way to connect. */
@@ -350,7 +362,7 @@
   function updateProviderDisplay() {
     const { provider } = state.preferences;
     $('stat-provider').textContent = usesOrganization()
-      ? modelName(displayModel()) || 'Not chosen'
+      ? modelName(displayModel()) || (blocked() ? 'Not allowed' : 'Not chosen')
       : {
           lmstudio: localServer() ? 'Local' : 'Remote',
           claude: 'Claude',
@@ -424,6 +436,28 @@
       fix: 'Fix the key',
     },
   };
+  /** The same while the web app may not use the model. What an administrator allows is said before they do. */
+  function blockedText(name, { service }) {
+    const title = notAllowed(name);
+    if (viewer()) return { title, lines: [VIEWER] };
+    if (!organizationStatus.web)
+      return {
+        title,
+        lines: ['The team library is too old for this. The library owner has to update it.'],
+      };
+    if (!organizationStatus.organization?.canChange)
+      return {
+        title,
+        lines: [`Ask an administrator of ${name} to allow it, or use your own model.`],
+      };
+    return {
+      title,
+      lines: [
+        'Allow it in the Threatlint desktop app, in Settings → Integrations.',
+        `This server then receives ${name}’s ${service} key for each review, and does not save it.`,
+      ],
+    };
+  }
   /** What the organization card says: { title, lines, fix }. */
   function organizationText() {
     const { name } = organization();
@@ -441,6 +475,7 @@
         lines: viewer() ? [VIEWER] : [],
         fix: 'Choose one in Integrations',
       };
+    if (blocked()) return blockedText(name, model);
     const shown = modelName(model.model);
     const runs = `Runs with ${name}’s ${model.service} key`;
     if (viewer()) return { title: shown, lines: [runs, VIEWER] };
@@ -474,22 +509,30 @@
     if (card.hidden) return;
     const { title, lines, fix, broken = false } = organizationText();
     const canChange = organizationStatus?.organization?.canChange === true;
+    // The connections of the organization are changed in the desktop app: the web app has others.
+    const web = !!profile?.web;
     const used = usesOrganization() && !viewer();
     const model = organizationStatus?.model;
     $('organization-model-name').textContent = title;
     say('organization-model-runs', lines[0] || '');
     say('organization-model-sent', lines[1] || '');
     $('organization-model-problem').hidden = !broken;
-    const running = used && !!model && !broken;
+    const running = used && !!model && !broken && !blocked();
     $('organization-model-tag').hidden = !running;
     card.classList.toggle('in-use', running);
-    $('organization-model-use').hidden = viewer() || used || !model;
+    $('organization-model-use').hidden = viewer() || used || !model || blocked();
     $('organization-model-use').disabled = saving;
     const change = $('organization-model-change');
-    change.hidden = !canChange || !fix;
+    change.hidden = web || !canChange || !fix;
     change.textContent = fix || '';
     change.className = broken ? 'button primary' : 'text-button';
-    $('organization-model-own').hidden = !broken || canChange;
+    $('organization-model-elsewhere').hidden = !web || !canChange || !fix || viewer();
+    const stuck = broken || (used && blocked());
+    $('organization-model-own').hidden = !stuck || (canChange && !web);
+    // An administrator can always end it, also while the organization is suspended.
+    const { allowed, canStop } = organizationStatus?.web || {};
+    $('organization-model-stop').hidden = !(web && allowed && canStop);
+    $('organization-model-stop').disabled = saving;
     $('organization-model-retry').hidden = !organizationStatus?.error;
   }
   function renderOwn() {
@@ -537,7 +580,8 @@
         ? 'Fix the sign-in'
         : 'Change'
       : 'Set up my own';
-    $('own-model-organization').hidden = !needs || viewer() || !organizationStatus?.model;
+    $('own-model-organization').hidden =
+      !needs || viewer() || !organizationStatus?.model || blocked();
     $('own-model-organization').disabled = saving;
   }
   function render() {
@@ -558,6 +602,44 @@
     organizationStatus = answer;
     updateProviderDisplay();
     render();
+  }
+
+  /** Ends the use of the organization's model by the web app, for every member. */
+  async function stopOnWeb() {
+    const { id, name } = organization();
+    const question = `Stop using the model of ${name} on the web? This applies to every member, until an administrator allows it again in the desktop app. Reviews that already run can finish.`;
+    if (saving || !window.confirm(question)) return;
+    saving = true;
+    $('settings-error').textContent = '';
+    $('model-status').textContent = 'Stopping…';
+    render();
+    let failure = null;
+    try {
+      const answer = await request('/api/shared-library/organizations/web-model/stop', {
+        method: 'POST',
+        body: JSON.stringify({ organization: id }),
+      });
+      // A read that began before this change says what was there before it.
+      statusRead++;
+      organizationStatus = answer;
+    } catch (error) {
+      failure = error;
+    }
+    saving = false;
+    $('model-status').textContent = failure
+      ? ''
+      : `The web app no longer uses the model of ${name}.`;
+    updateProviderDisplay();
+    render();
+    if (failure) {
+      // The role may have changed, or it was stopped and only the answer is missing.
+      await loadOrganization();
+      // The error line is in the own card, which a suspended administrator does not have.
+      if ($('settings-form').hidden) toast(failure.message, true);
+      else $('settings-error').textContent = failure.message;
+    }
+    const stop = $('organization-model-stop');
+    (stop.hidden ? $('organization-model-card') : stop).focus();
   }
 
   // ── The setup of the own model ───────────────────────────────────────────────────────────────
@@ -1029,6 +1111,7 @@
     $('own-model-organization').addEventListener('click', useOrganization);
     $('organization-model-change').addEventListener('click', () => showSettingsSection('models'));
     $('organization-model-own').addEventListener('click', useOwn);
+    $('organization-model-stop').addEventListener('click', stopOnWeb);
     $('organization-model-retry').addEventListener('click', loadOrganization);
     $('own-model-use').addEventListener('click', useOwn);
     $('own-model-change').addEventListener('click', openSetup);

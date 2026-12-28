@@ -18,12 +18,13 @@
  *       seal({ integration, provider, fields, secrets })  -> { <name>: <sealed text> }
  *       open({ integration, purpose })                    -> the connection with its secrets, in plain
  *   of(place) -> { read(), save(form), remove(id), setDefault(id), chooseModel({ integration, from }),
- *                  history(id), list(), organizationModel(), use(id, purpose), modelConnection(form) }
+ *                  allowWebModel({ allowed, from }), history(id), list(), organizationModel(), webModel(),
+ *                  use(id, purpose), modelConnection(form) }
  *
  * read() and the changes answer the whole configuration, read again after a change:
  *
  *   { organization: { id, name, role, canChange, savesSecrets, choosesModel, moved, received },
- *     organizationModel, connections, providers }
+ *     organizationModel, webModel, connections, providers }
  *   connection  the shape of a connection saved on a computer (publicConnection in
  *               integration-management.cjs), and { revision, changedBy, changedAt, secrets: [{ label,
  *               setBy, setAt }] }. A person is their GitHub username, or null
@@ -39,6 +40,10 @@
  *               names only people who left, and no role
  *   organizationModel  { id, integration, setBy, setAt }: the choice, and the id of the connection
  *               whose model it is; null when none is chosen. A change of it names the id it started from
+ *   webModel    { allowed, setBy, setAt }: whether an administrator allowed the web app to use the
+ *               organization's model, and who said so last. A new choice of the model ends it. null for a
+ *               project without migration 0011. allowWebModel() changes it, from the id of the choice that the
+ *               page showed
  *   choosesModel  false for a project without migration 0009. Its connections have no model fields, and
  *               everything else works
  *
@@ -183,6 +188,15 @@ function toldOfChoice(error, place) {
       'invalid',
     );
   return toldAs(error, place);
+}
+
+/** The same for allowing the web app to use the organization's model, and for ending that. */
+function toldOfWebModel(error, place) {
+  if (isFunctionMissing(error)) return outdated('allow its model on the web');
+  // Another model was chosen meanwhile: the permission is only for the one that the page showed.
+  return error?.kind === 'refused' && error.code === 'conflict'
+    ? toldOfChoice(error, place)
+    : toldAs(error, place);
 }
 
 function serverOf(address) {
@@ -342,13 +356,25 @@ function createOrganizationIntegrations() {
       }
     }
 
-    /** What the project answers: { integrations, memberSince, model, people, savesSecrets }. */
+    /** Whether the web app may use that model: { allowed, setBy, setAt }, or null without 0011. */
+    async function webModel() {
+      try {
+        const { allowed, setBy, setAt } = await place.call('web_model');
+        return { allowed: allowed === true, setBy: loginOf(setBy), setAt: setAt ?? null };
+      } catch (error) {
+        if (isFunctionMissing(error)) return null;
+        throw toldAs(error, place);
+      }
+    }
+
+    /** What the project answers: { integrations, memberSince, model, web, people, savesSecrets }. */
     async function load() {
       const { integrations, memberSince } = await call('integrations');
       const model = await organizationModel();
+      const web = await webModel();
       const people = await receivers();
       const savesSecrets = canChange ? await place.credentials.ready() : true;
-      return { integrations, memberSince, model, people, savesSecrets };
+      return { integrations, memberSince, model, web, people, savesSecrets };
     }
 
     /** One such person, and what their computer received that is still saved here. */
@@ -384,7 +410,7 @@ function createOrganizationIntegrations() {
       };
     }
 
-    function answer({ integrations, memberSince, model, people, savesSecrets }) {
+    function answer({ integrations, memberSince, model, web, people, savesSecrets }) {
       const { choosesModel } = model;
       const moved = integrations
         .filter(entry => Object.hasOwn(ANNOUNCED, providerOf(entry.provider)?.kind ?? ''))
@@ -397,6 +423,7 @@ function createOrganizationIntegrations() {
           received: people?.map(shownReceiver) ?? null,
         },
         organizationModel: model.organizationModel,
+        webModel: web,
         connections: integrations.map(entry => shownConnection(entry, choosesModel)),
         providers: choosesModel ? ORGANIZATION_PROVIDERS : ORGANIZATION_PROVIDERS.map(withoutModel),
       };
@@ -430,6 +457,20 @@ function createOrganizationIntegrations() {
         { p_integration: integration, p_from: from },
         ({ model }) => (model.organizationModel?.integration ?? null) === integration,
       ).catch(error => Promise.reject(toldOfChoice(error, place)));
+      return answer(after);
+    }
+
+    async function allowWebModel({ allowed, from = null }) {
+      requireChange();
+      if (typeof allowed !== 'boolean') throw new HttpError('allowed must be true or false');
+      // Ending it needs no choice: it must always be possible.
+      if (allowed) requireNumber(from);
+      const after = await send(
+        'set_web_model',
+        { p_choice: allowed ? from : null },
+        ({ model, web }) =>
+          web?.allowed === allowed && (!allowed || model.organizationModel?.id === from),
+      ).catch(error => Promise.reject(toldOfWebModel(error, place)));
       return answer(after);
     }
 
@@ -570,7 +611,9 @@ function createOrganizationIntegrations() {
         );
       },
       chooseModel,
+      allowWebModel,
       organizationModel,
+      webModel,
       modelConnection,
       use,
       async list() {

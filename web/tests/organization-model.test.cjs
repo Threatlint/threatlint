@@ -442,6 +442,13 @@ describe('Feature: the organization model in Semgrep write-back', () => {
     }
   });
 
+  it('Scenario: Given the web app, when a false positive is tuned with the organization model, then it is refused at once: its key goes to no other program', async () => {
+    const model = { ...modelOf({ provider: 'claude', baseUrl: ANTHROPIC }), fromGateway: true };
+    const { ran, error } = await bridge(model);
+    assert.deepEqual([error.status, ran, model.asked], [412, [], []]);
+    assert.match(error.message, /with the organization model in the web app\. Choose your own/);
+  });
+
   it('Scenario: Given an own choice for a job of the organization model, when it is tuned, then the organization is not asked, and the CLI gets the person’s key', async () => {
     const model = modelOf({});
     const { ran } = await bridge(model, { body: { provider: 'claude', apiKey: PERSONAL } });

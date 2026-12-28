@@ -33,7 +33,10 @@ const {
 } = require('./lib/http.cjs');
 const { registerWorkspaceRoutes } = require('./lib/routes/workspace.cjs');
 const { registerModelPreferenceRoutes } = require('./lib/routes/model-preferences.cjs');
-const { registerOrganizationModelRoutes } = require('./lib/routes/organization-model.cjs');
+const {
+  registerOrganizationModelRoutes,
+  registerModelQuestionRoutes,
+} = require('./lib/routes/organization-model.cjs');
 const { registerUiPreferenceRoutes } = require('./lib/routes/ui-preferences.cjs');
 const { registerSourceRoutes } = require('./lib/routes/sources.cjs');
 const { registerRuntimeRoutes, createRuntimeHistory } = require('./lib/routes/runtime.cjs');
@@ -54,6 +57,7 @@ const { registerTriageRoutes } = require('./lib/routes/triage.cjs');
 const { registerSidekickRoutes } = require('./lib/routes/sidekick.cjs');
 const { registerScanImportRoutes, scanImportBodyParsers } = require('./lib/routes/scan-import.cjs');
 const { createOrganizationModel } = require('./lib/organization-model.cjs');
+const { createModelQuestions, createWorkerModel } = require('./lib/model-questions.cjs');
 const { createScanImports } = require('./lib/scan-import/jobs.cjs');
 const { createDesignInputs } = require('./lib/design-inputs.cjs');
 const {
@@ -201,7 +205,11 @@ function createWorkbench(options = {}) {
   let securityScanner;
   /** The open organization's connections (shared-library/organization-connections.cjs), or null. */
   const organizationRows = async asked => (shared ? shared.connections.rows(asked) : null);
-  const organizationModel = createOrganizationModel(() => shared);
+  // A worker has no organizations: the web gateway knows whose it is, and comes for these questions.
+  const questions = process.env.THREATLINT_PROFILE_WORKER === '1' ? createModelQuestions() : null;
+  const organizationModel = questions
+    ? createWorkerModel(questions)
+    : createOrganizationModel(() => shared);
   const pipeline = createPipeline({
     sessions: store.sessions,
     reports,
@@ -634,6 +642,7 @@ function createWorkbench(options = {}) {
   // manifest of { id, version }, each published report with artifact hashes, the raw artifact
   // bytes, and deleting the local copy when the owner deletes the shared one.
   registerInternalLibraryRoutes(app, { library });
+  registerModelQuestionRoutes(app, { questions });
   app.post('/internal/management/source', async (req, res) => {
     if (process.env.THREATLINT_PROFILE_WORKER !== '1')
       return res.status(404).json({ error: 'Not found' });
@@ -853,6 +862,7 @@ function createWorkbench(options = {}) {
   async function close() {
     launchTokens?.removeSecretFile();
     mcpAccess.close();
+    questions?.close();
     awsLogin.close();
     codexLogin.close();
     pipeline.abortAll();

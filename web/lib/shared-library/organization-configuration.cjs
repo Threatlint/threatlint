@@ -6,8 +6,8 @@
  *
  *   createOrganizationConfiguration({ session, client, organizations, log })
  *   -> { open(), read(org), save(org, form), remove(org, id), setDefault(org, id), history(org, id),
- *        chooseModel(org, choice), organizationModel(org), modelConnection(org, form), list(org),
- *        use(org, id, purpose), settle(), close() }
+ *        chooseModel(org, choice), allowWebModel(org, choice), organizationModel(org),
+ *        modelConnection(org, form), list(org), use(org, id, purpose), settle(), close() }
  *
  *   open()  the open organization { id, name, role }, or null; waits for the saved sign-in to be read
  *   The others are those of integrations.cjs for org, refused 409 organization_changed unless org is
@@ -94,6 +94,7 @@ function createOrganizationConfiguration({ session, client, organizations, log }
     setDefault: step('setDefault'),
     history: step('history'),
     chooseModel: step('chooseModel'),
+    allowWebModel: step('allowWebModel'),
     organizationModel: step('organizationModel'),
     modelConnection: step('modelConnection'),
     list: step('list'),

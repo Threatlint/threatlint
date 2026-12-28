@@ -2,7 +2,8 @@
 
 // The model of the open organization on the Integrations page: which connection to a model service
 // has it, what is said of it there, and the part of the connection dialog that lists the models of a
-// key and chooses one. The server decides who may change it and never answers a key
+// key and chooses one. Here an administrator also allows the web app to use that model, which
+// nobody can do in the web app itself. The server decides who may change it and never answers a key
 // (web/lib/routes/organization-integrations.cjs). A library without it keeps its connections: then
 // this part shows one sentence and sends nothing. management.js calls createModelPanel once and
 // passes, by name, every page global and helper these functions use; no browser global but window
@@ -35,16 +36,77 @@
   /** The company or cloud alone: the row of Anthropic also names Claude. */
   const serviceOf = provider => (providerFor(provider)?.label || provider).replace(/ \(.*\)$/, '');
   const nameOf = ({ provider, model }) => `${modelName(model)} from ${serviceOf(provider)}`;
+  /** The permission is for the choice that counts now, so it ends with it. */
+  const endsWeb = () =>
+    state.webModel?.allowed
+      ? ' The web app then stops using the organization model until you allow it again.'
+      : '';
   /** What choosing another model does to the one before, or '' when there is none. */
   const replaces = () =>
-    chosen() ? `This replaces ${nameOf(chosen())}. People who chose their own model keep it.` : '';
+    chosen()
+      ? `This replaces ${nameOf(chosen())}. People who chose their own model keep it.${endsWeb()}`
+      : '';
   /** What the organization loses when `connection` is removed or turned off, or ''. */
   const losing = connection =>
     isChosen(connection)
-      ? `${nameOf(connection)} is the organization model. ${state.organization.name} then has none, and nobody can review with it until you choose another.`
+      ? `${nameOf(connection)} is the organization model. ${state.organization.name} then has none, and nobody can review with it until you choose another.${endsWeb()}`
       : '';
 
-  /** The line above the model services. */
+  /**
+   * Whether the web app may use the organization's model: a choice for who may change it, else a
+   * sentence. Nothing without a model, or from a library without migration 0011.
+   */
+  function webUse() {
+    if (!chosen() || !state.webModel) return [];
+    const { allowed, setBy, setAt } = state.webModel;
+    const note = node('p', 'field-note small subtle');
+    if (!organization.mayChange()) {
+      note.textContent = allowed
+        ? 'The web app may use it too.'
+        : 'The web app may not use it. An administrator can allow that here.';
+      return [note];
+    }
+    const label = node('label', 'checkbox-label');
+    const use = Object.assign(node('input'), { type: 'checkbox', checked: allowed });
+    use.id = 'organization-model-web';
+    note.id = 'organization-model-web-note';
+    use.setAttribute('aria-describedby', note.id);
+    note.textContent = [
+      'The web app’s server then receives the key for each review, and keeps it in memory until a set of reviews ends. It does not save it.',
+      allowed && setAt ? `Allowed ${organization.signed(setBy, setAt)}.` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    label.append(use, node('span', '', 'Also use it on the web'));
+    use.addEventListener('change', () => void setWebUse(use));
+    return [label, note];
+  }
+  async function setWebUse(control) {
+    const allowed = control.checked;
+    control.disabled = true;
+    try {
+      organization.take(
+        await api(organization.placed('/api/management/connections/web-model'), {
+          method: 'POST',
+          // The choice that this page shows: another one by now is refused.
+          body: { allowed, from: state.organizationModel.id },
+        }),
+      );
+      renderConnections();
+      toast(
+        allowed
+          ? 'The web app may use the organization model now.'
+          : 'The web app no longer uses the organization model.',
+      );
+    } catch (error) {
+      toast(error.message, true);
+      control.checked = !allowed;
+      control.disabled = false;
+    }
+    if (focusLost()) $('organization-model-web')?.focus();
+  }
+
+  /** What stands above the model services: which model it is, and whether the web app may use it. */
   function summary() {
     const line = node('p', 'organization-model-line');
     if (!supported())
@@ -52,7 +114,7 @@
         'This library cannot choose an organization model yet. The library owner has to update it.';
     else if (chosen()) line.append('Organization model: ', node('strong', '', nameOf(chosen())));
     else line.textContent = 'No organization model is chosen.';
-    return line;
+    return [line, ...webUse()];
   }
   const tag = () => node('span', 'model-tag', 'Organization model');
 

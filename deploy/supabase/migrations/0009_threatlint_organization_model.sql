@@ -158,7 +158,8 @@ $$;
 
 -- ── Tables ───────────────────────────────────────────────────────────────────
 
--- (The kinds of 0005 and 0008, and the two of this migration.)
+-- (The kinds of 0005 and 0008, and the two of this migration. The last four are written by 0011; they are
+-- here because this check is set again whenever this migration is applied.)
 alter table threatlint_private.events drop constraint if exists events_kind_check;
 alter table threatlint_private.events add constraint events_kind_check check (kind in (
   'person_synced', 'membership_bound', 'invitation_used', 'invitation_skipped',
@@ -172,7 +173,8 @@ alter table threatlint_private.events add constraint events_kind_check check (ki
   'setting_set',
   'github_linked', 'github_unlinked', 'github_link_suspended', 'github_link_resumed',
   'github_role_set', 'member_joined', 'member_left_github',
-  'organization_model_set', 'organization_model_cleared'
+  'organization_model_set', 'organization_model_cleared',
+  'web_model_allowed', 'web_model_ended', 'web_model_used', 'member_confirmed'
 ));
 
 -- Which connection's model an organization reviews with. The newest row of an organization counts (the

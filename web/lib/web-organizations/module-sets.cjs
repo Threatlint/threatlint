@@ -80,7 +80,7 @@ function createModuleSets({
     const check = createGithubAccessCheck(common);
     const organizations = createOrganizations({ ...told, access: check, pausedText, timers });
     const members = createOrganizationMembers({
-      ...{ ...told, organizations, lookup: finds.forPerson(githubId) },
+      ...{ ...told, organizations, lookup: finds.forPerson(githubId), confirms: false },
     });
     const githubAccess = createGithubAccess({ ...told, organizations, check });
     const parts = [organizations, members, githubAccess];

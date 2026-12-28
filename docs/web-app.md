@@ -123,11 +123,13 @@ This is off unless you turn it on. The gateway can give everyone who signs in wi
 1. In the Supabase project, open **Project Settings → API Keys** and create a secret key (`sb_secret_…`) for the gateway. A legacy `service_role` key also works.
 2. Set `THREATLINT_SUPABASE_URL` to the project URL and `THREATLINT_SUPABASE_SECRET_KEY` to that key in the gateway's restricted service configuration. The key bypasses row-level security: never put it in `org.json`, an installer, the browser or a worker. Profile workers do not receive it.
 3. Set `THREATLINT_SUPABASE_CREATE_USERS=1`. The project and key alone create no users: [invitations](#invitations-and-organizations-in-supabase) use them too. Before this setting existed, they did, so a gateway that has them without the setting says at startup that it creates no users; set it to `0` to leave that line out.
-4. Restart the gateway. A key that is not a secret or `service_role` key, a missing URL, or a URL that is not a Supabase project host (see `THREATLINT_SUPABASE_ALLOWED_HOSTS`), or another value than `1` or `0` for the setting, stops startup with a message that names the setting.
+4. Restart the gateway. It does not start with this key when it [shares the organizations of the desktop app](#organizations-in-supabase). A key that is not a secret or `service_role` key, a missing URL, or a URL that is not a Supabase project host (see `THREATLINT_SUPABASE_ALLOWED_HOSTS`), or another value than `1` or `0` for the setting, stops startup with a message that names the setting.
 
 Only a GitHub sign-in creates a user, and only when GitHub marked the email verified. Enterprise SSO sign-ins do not. An email that already has a user is left as it is. If Supabase cannot be reached or refuses, sign-in still completes, the gateway logs the reason without the email address, and the person's next GitHub sign-in tries again.
 
 ### Invitations and organizations in Supabase
+
+This is for a gateway with organizations in Auth0, the default. One that [shares the organizations of the desktop app](#organizations-in-supabase) must not have the project's secret key.
 
 In production the gateway keeps its organizations and member invitations in the same Supabase project, so every gateway replica and restart sees the same invitations. They are in the tables of [`0002_threatlint_gateway_directory.sql`](../deploy/supabase/migrations/0002_threatlint_gateway_directory.sql): organizations, invitations, each link sent, the accounts waiting for approval, and the history of each invitation.
 
@@ -148,13 +150,13 @@ There are no password-creation commands, local password endpoints or development
 
 The web app can use the organizations of the desktop app: one list, in the team library's Supabase project, with the same members, roles, invitations and [access through a GitHub organization](shared-library.md). `THREATLINT_WEB_ORGANIZATIONS` chooses where the gateway takes its organizations from: `auth0` (the default) or `supabase`.
 
-> Connections and reports on the web are still separate from those of the desktop app, and nobody can be invited by email. An administrator adds people by GitHub username or connects a GitHub organization.
+> Connections and reports on the web are still separate from those of the desktop app. Only the [organization's model](#the-organizations-model-on-the-web) can be used in both, when an administrator allows it. Nobody can be invited by email. An administrator adds people by GitHub username or connects a GitHub organization.
 
 To turn it on:
 
-1. Prepare the project up to [migration 0010](../deploy/supabase/README.md#organizations-in-the-web-app-migration-0010) and [connect the web gateway](../deploy/supabase/README.md#connect-the-web-gateway).
+1. Prepare the project up to [migration 0011](../deploy/supabase/README.md#the-organizations-model-in-the-web-app-migration-0011) and [connect the web gateway](../deploy/supabase/README.md#connect-the-web-gateway). Migration 0010 is enough to start. Without 0011, whoever gets the gateway's connection string can open every saved key of the organizations. The project's [Site URL](../deploy/supabase/README.md#the-site-url) must not be this web app, nor another address on its server: otherwise somebody who breaks into the server can get the Supabase sign-in of a member who opens the web app, and act as that member in the desktop app.
 2. [Count the organizations](#count-the-organizations) that the gateway has now. If there are any, it does not start with these settings: [set them aside](#set-organizations-aside) first, if nobody needs them any more.
-3. Set `THREATLINT_SUPABASE_CREATE_USERS=0`. With `1`, the gateway sends the secret key to the project of `THREATLINT_SUPABASE_URL` when somebody signs in with GitHub, and does not start without that key. When `THREATLINT_SUPABASE_SECRET_KEY` and the encryption keys (the previous ones too) belong to another project, such as one that the gateway used for [invitations by email](#invitations-and-organizations-in-supabase), keep a copy that only root can read and set them to nothing. Nothing here needs them.
+3. Set `THREATLINT_SUPABASE_CREATE_USERS=0` and `THREATLINT_SUPABASE_SECRET_KEY` to nothing. The gateway does not start with a secret key here: with it, somebody who breaks into the server could open every key saved in the project. So it cannot create Supabase users either. If you may go back later, first keep a copy of the key that only root can read, outside this server's settings, and one of the encryption keys (the previous ones too) that the gateway used for [invitations by email](#invitations-and-organizations-in-supabase). Set those to nothing as well. Nothing here needs them.
 4. In the same edit, set `THREATLINT_WEB_ORGANIZATIONS=supabase`, `THREATLINT_ORGANIZATIONS_DATABASE_URL` (the connection string of the login `threatlint_gateway`), `THREATLINT_SUPABASE_URL` and `THREATLINT_SUPABASE_PUBLISHABLE_KEY` on the gateway.
 5. Only now restart the gateway. A missing or wrong setting stops the start with a message that names it and never its value.
 
@@ -169,6 +171,7 @@ What people see:
 - **Settings → Access** has the members and their roles. An administrator adds somebody by GitHub username.
 - **Members of a [connected GitHub organization](shared-library.md#members-of-a-github-organization) get in by themselves.** An administrator who owns the GitHub organization connects it under **Settings → Access → GitHub organization**. **Connect** opens a small window that signs them in with GitHub anew, with the account they use here: the server's own session is not enough to connect. The window closes by itself when the sign-in service still knows them. If it was another account, they switch on github.com and choose **Connect** again. Allow pop-ups for the site. If the window is closed first, nothing is connected and what was typed stays. This needs the [web app's function](../deploy/supabase/README.md#organizations-in-the-web-app-migration-0010) with its three settings; without them the page says that the project is not set up for it.
 - **The same block says how many people the server has room for at a time**, because a connected GitHub organization can bring many at once. Raise [`THREATLINT_MAX_PROFILES`](#build-and-start) before you connect a large one. Whoever finds no room is told so on the sign-in page.
+- **An administrator or analyst whose role was given here is confirmed in the desktop app.** The same goes for those who get in through a GitHub organization that was connected here; connect it in the desktop app to avoid that. Until an administrator does that, they cannot use the organization's saved connections and model, in either app. **Settings → Access** says so at the person. See [See and change the members](shared-library.md#see-and-change-the-members).
 - **When access is paused, cannot be checked or has ended**, the sign-in page says so, and other organizations and the personal workspace can be opened from there.
 
 What is different from organizations in Auth0:
@@ -192,6 +195,21 @@ What the project says of a member holds within seconds. The gateway asks again a
 A review or a chat that runs over a socket ends when that socket is closed. Review sets, scanner sets, imports and jobs are the work in the background. A change of a connection or a tracked finding that waits for another one, or for a provider, is asked about again before it is made. A pause or an outage ends no session: everything opens again when there is an answer, and personal workspaces are not touched by either. Somebody whose organization is paused can still open another one, or `/login?workspace=personal`. The gateway asks GitHub about people who use the web app every 20 minutes, so a membership through GitHub is not paused while GitHub answers.
 
 GitHub answers a gateway without credentials about 60 questions an hour, so administrators share **Find**: 10 usernames an hour for one person and 25 for all, of which the last 10 are for people who have asked fewer than three times. When these are used up, Find says that GitHub does not answer for now. An invitation by username works all the same. Changing or removing somebody who was found that way and has not accepted yet may need a question too, and then has to wait.
+
+### The organization's model on the web
+
+**Settings → General** shows the [organization's model](shared-library.md#the-organization-model) in this web app too. It runs only when an administrator allowed it in the desktop app, under **Settings → Integrations** with **Also use it on the web**. Nothing in the web app can allow it, so somebody who breaks into the server cannot either, as long as the project's [Site URL](../deploy/supabase/README.md#the-site-url) is not the web app. An administrator can end it here with **Stop using it on the web**.
+
+The library owner prepares it once, with [migration 0011 and the function `threatlint-credentials-web`](../deploy/supabase/README.md#the-organizations-model-in-the-web-app-migration-0011). The gateway needs this release and no new setting. It does not start while `THREATLINT_SUPABASE_SECRET_KEY` is set.
+
+- **The server receives the key for each review**, scan set, import or conversation, just before it starts. The key is not saved, and is in no log, page or environment variable. It goes only to the worker of the person who started the work.
+- **A set of reviews asks once and keeps the key in memory until it ends**, which can take hours. Ending the permission stops the next one, not one that runs. Restart the gateway to stop those too.
+- **Each request for the key is decided anew** by the project: the person has to be an administrator or analyst who is confirmed, and the organization must not be suspended.
+- **When the service refuses the key or the model**, the failed review says so. The card in **Settings → General** shows only that a key is missing.
+- **The address of an Anthropic gateway** is refused when it is on a private network, unless you set `THREATLINT_SCM_ALLOW_PRIVATE_HOSTS=1`.
+- **Closing Semgrep findings as false positives** does not work with it here, because another program would get the key. A person's own model does.
+
+Somebody who breaks into the server can get the keys of the models that were allowed. They can get no other saved key, as long as the project's [Site URL](../deploy/supabase/README.md#the-site-url) is not the web app. What to do then is in [Connect the web gateway](../deploy/supabase/README.md#connect-the-web-gateway).
 
 ## Organization access controls
 

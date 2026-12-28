@@ -32,7 +32,7 @@
  *                 person's organizations on a 0004 project (organizations.cjs), what the
  *                 /api/shared-library/organizations routes (lib/routes/shared-organizations.cjs)
  *                 answer, each the status JSON
- *     members: { list(id), find, add, invite, revoke, setRole, remove }: the people of the open
+ *     members: { list(id), find, add, invite, revoke, setRole, confirm, remove }: the people of the open
  *                 organization (organization-members.cjs), what the /api/shared-library/members routes
  *                 (lib/routes/shared-members.cjs) answer: the members answer, not the status
  *     githubAccess: { read(id), connect, setRole, disconnect(id) }: the link of the open organization to
@@ -40,9 +40,9 @@
  *                 routes (lib/routes/shared-github-access.cjs) answer
  *     organizationData(): the open organization's data (organization-reads.cjs), which Metrics counts;
  *                 null with none open
- *     configuration: { open(), read, save, remove, setDefault, chooseModel, history,
- *                 modelConnection }: the connections of the open organization and the choice of its
- *                 model (organization-configuration.cjs), what
+ *     configuration: { open(), read, save, remove, setDefault, chooseModel, allowWebModel, history,
+ *                 modelConnection }: the connections of the open organization, the choice of its
+ *                 model, and whether the web app may use it (organization-configuration.cjs), what
  *                 lib/routes/organization-integrations.cjs answers; organizationModel(org), which
  *                 lib/organization-model.cjs reads; and list(org) and use(org, id, purpose), which
  *                 connections.rows() (organization-connections.cjs) calls for the runs and requests
@@ -424,6 +424,7 @@ function createSharedLibrary({
       invite: async options => build().members.invite(options),
       revoke: async options => build().members.revoke(options),
       setRole: async options => build().members.setRole(options),
+      confirm: async options => build().members.confirm(options),
       remove: async options => build().members.remove(options),
     },
     githubAccess: {
@@ -440,6 +441,7 @@ function createSharedLibrary({
       setDefault: async (org, id) => build().configuration.setDefault(org, id),
       history: async (org, id) => build().configuration.history(org, id),
       chooseModel: async (org, choice) => build().configuration.chooseModel(org, choice),
+      allowWebModel: async (org, choice) => build().configuration.allowWebModel(org, choice),
       organizationModel: async org => build().configuration.organizationModel(org),
       modelConnection: async (org, form) => build().configuration.modelConnection(org, form),
       list: async org => build().configuration.list(org),

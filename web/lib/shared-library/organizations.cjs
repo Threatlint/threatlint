@@ -159,6 +159,13 @@ const unclear = error =>
 const isNotLasting = error =>
   /^you are an administrator through GitHub\b/.test(String(error.message || ''));
 
+/** The project's refusal of somebody whose role nobody has confirmed (its migration 0011). */
+const isNotConfirmed = error =>
+  /^your access has to be confirmed first\b/.test(String(error.message || ''));
+/** The project's refusal of an organization's model that is not allowed on the web. */
+const isNotOnWeb = error =>
+  /^this organization does not allow its model in the web app\b/.test(String(error.message || ''));
+
 /** Why something failed, for a log line: its kind and code, never a token, a name or a body. */
 const reasonOf = error => [error?.kind, error?.code].filter(Boolean).join(' ') || 'error';
 
@@ -207,6 +214,18 @@ function organizationFailure(error, { step = '', name = null, login = null } = {
           403,
           'not_lasting',
         );
+      if (isNotConfirmed(error))
+        return refusal(
+          `Your access to ${org} has to be confirmed first. An administrator of ${org} does that in the Threatlint desktop app, in Settings → Access.`,
+          403,
+          'not_confirmed',
+        );
+      if (isNotOnWeb(error))
+        return refusal(
+          `${Org} does not allow its model on the web yet. Ask an administrator, or set up your own in Settings.`,
+          403,
+          'web_model_not_allowed',
+        );
       return step === 'accept'
         ? refusal(
             `This invitation is no longer valid: the person who added you is no longer an administrator of ${org}. Ask ${org} to add you again.`,
@@ -221,6 +240,12 @@ function organizationFailure(error, { step = '', name = null, login = null } = {
     case 'not_found':
       return refusal('That is no longer there. The list has been updated.', 404, 'not_found');
     case 'conflict':
+      if (step === 'confirm')
+        return refusal(
+          'The role of this person changed after you opened the list. Load the page again, then check it.',
+          409,
+          'changed_meanwhile',
+        );
       return step === 'decline'
         ? refusal(`You are already a member of ${org}. Use Leave instead.`, 409, 'already_accepted')
         : refusal(

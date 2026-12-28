@@ -557,6 +557,110 @@ describe('Feature: an administrator changes who is in the open organization', ()
   });
 });
 
+describe('Feature: an administrator confirms a role before it opens saved connections', () => {
+  // The web gateway may have said this name, so no question may hold it.
+  const bob = { ...BOB_GITHUB, name: 'Bob (GitHub account 1, checked)' };
+  const question = (role, more = '') =>
+    `Confirm GitHub account ${bob.githubId} (@${bob.login}) as ${role} of Acme? The name and username may be only what the web app said. Ask the person for the number of their GitHub account and compare it. They can then use the saved connections and the organization model${more}.`;
+  const confirmOf = (p, role) => [
+    ...['confirm', { organization: p.org, member: { githubId: bob.githubId }, role }],
+  ];
+  const CANNOT = 'Cannot use saved connections yet.';
+  const account = `${CANNOT} This is GitHub account ${bob.githubId}.`;
+  const withBob = (project, acme) => project.member(acme, bob, 'analyst', { confirmed: false });
+  const said = row => lines(row).filter(text => /saved connections/.test(text));
+
+  it('Scenario: Given an analyst whom nobody confirmed, when an administrator confirms them in the desktop app, then the question names the account by its number and not by the name, only a yes sends it with the role, and the line and the button go', async t => {
+    const p = await pageIn(t, 'administrator', { people: withBob });
+    assert.deepEqual(said(p.row('Bob')), [account]);
+    assert.deepEqual(p.labels(p.row('Bob')), ['Save role', 'Confirm', 'Remove access']);
+    assert.deepEqual(said(p.row(ALICE_GITHUB.name)), []);
+    p.answers.confirm = false;
+    await p.press(p.row('Bob'), 'Confirm');
+    assert.deepEqual(p.sent(), []);
+    p.answers.confirm = true;
+    await p.press(p.row('Bob'), 'Confirm');
+    assert.equal(p.confirmed.at(-1), question('analyst'));
+    assert.deepEqual(plain(p.sent()), [confirmOf(p, 'analyst')]);
+    assert.deepEqual(said(p.row('Bob')), []);
+    assert.deepEqual(p.labels(p.row('Bob')), ['Save role', 'Remove access']);
+    assert.deepEqual(p.toasts, [`@${bob.login} can use the saved connections now.`]);
+    assert.equal(p.focused(), 'title', 'the button is gone');
+  });
+
+  it('Scenario: Given a viewer, when an administrator gives them a higher role in the desktop app, then the same question comes first and the role is confirmed with it; a lower role asks nothing', async t => {
+    const p = await pageIn(t, 'administrator', {
+      people: (project, acme) => project.member(acme, bob, 'viewer', { confirmed: false }),
+    });
+    assert.deepEqual(said(p.row('Bob')), []);
+    const save = async role => {
+      p.row('Bob').querySelector('select').value = role;
+      await p.press(p.row('Bob'), 'Save role');
+    };
+    p.answers.confirm = false;
+    await save('administrator');
+    assert.deepEqual(p.sent(), []);
+    p.answers.confirm = true;
+    await save('administrator');
+    assert.deepEqual(p.confirmed, Array(2).fill(question('administrator', ', and confirm others')));
+    const raised = ['role', { ...confirmOf(p)[1], role: 'administrator' }];
+    assert.deepEqual(plain(p.sent()), [raised, confirmOf(p, 'administrator')]);
+    assert.deepEqual(said(p.row('Bob')), []);
+    await save('analyst');
+    assert.equal(p.confirmed.length, 2);
+    assert.equal(p.sent().length, 3);
+  });
+
+  it('Scenario: Given a role that Alice raised since the list was read, when the administrator confirms the one they saw, then nobody is confirmed, the reason shows and the list has the new role', async t => {
+    const p = await pageIn(t, 'administrator', { people: withBob });
+    await p.alice('threatlint_set_role', {
+      ...{ p_github_id: Number(bob.githubId), p_role: 'administrator' },
+    });
+    await p.press(p.row('Bob'), 'Confirm');
+    assert.ok(p.error());
+    assert.deepEqual(p.toasts, []);
+    assert.equal(p.row('Bob').querySelector('select').value, 'administrator');
+    assert.equal(
+      p.project.events.some(({ kind }) => kind === 'member_confirmed'),
+      false,
+    );
+  });
+
+  /** Nobody in Acme is confirmed, the person of the page neither. */
+  const nobody = project => project.confirmedRoles.splice(0);
+  const own =
+    'You cannot use saved connections yet. Another administrator confirms you in the desktop app.';
+  const theirs = `${account} An administrator who is confirmed, and who did not join through GitHub, confirms them in the desktop app.`;
+  for (const [what, role, options, name, expected] of [
+    [
+      'an administrator in the web app',
+      ...['administrator', { web: true, people: withBob }, 'Bob', theirs],
+    ],
+    [
+      'an administrator through GitHub',
+      ...['administrator', { automatic: true, people: withBob }, 'Bob', theirs],
+    ],
+    ...['administrator', 'analyst'].map(each => [
+      ...[`an ${each} who is not confirmed`, each, { people: nobody }, 'you'],
+      `${own} Your GitHub account number is ${OCTOCAT.githubId}. Tell it to the administrator.`,
+    ]),
+    [
+      'somebody in the web app who is not confirmed',
+      ...['analyst', { web: true, people: nobody }, 'you'],
+      `${own} You find your GitHub account number in the Threatlint desktop app.`,
+    ],
+  ])
+    it(`Scenario: Given ${what}, when the members show, then the line says who confirms and there is no button for it`, async t => {
+      const p = await pageIn(t, role, options);
+      const row =
+        name === 'you'
+          ? p.rows().find(item => / \(you\)$/.test(item.querySelector('strong').textContent))
+          : p.row(name);
+      assert.deepEqual(said(row), [expected]);
+      assert.equal(p.labels(p.list).includes('Confirm'), false);
+    });
+});
+
 describe('Feature: the web app that shares its organizations has the same list', () => {
   it('Scenario: Given the web app, when Access opens, then the list of the shared organization shows, not the gateway’s, and the page says what is separate from the desktop app', async t => {
     const p = await pageIn(t, 'administrator', { web: true, linked: true });
@@ -568,8 +672,20 @@ describe('Feature: the web app that shares its organizations has the same list',
     );
     assert.match(
       p.$('management-scope').textContent,
-      / Connections and reports on the web are separate from those of the desktop app\.$/,
+      / Connections and reports on the web are separate from those of the desktop app\. The model of the organization can be used here when an administrator allows it there\.$/,
     );
+    const shown = () =>
+      [...p.form().querySelectorAll('p')]
+        .filter(each => !each.hidden)
+        .map(each => each.textContent);
+    const CONFIRMED = /is confirmed in the desktop app before they can use saved/;
+    assert.match(shown().join(' '), CONFIRMED);
+    // A project without migration 0011 confirms nobody.
+    const permissions = p.project.webModelPermissions;
+    p.project.webModelPermissions = null;
+    p.section('access');
+    await until(() => !CONFIRMED.test(shown().join(' ')), 'the sentence goes');
+    p.project.webModelPermissions = permissions;
     await p.press(p.row(ALICE_GITHUB.name), 'Remove access');
     assert.equal(p.row(ALICE_GITHUB.name), undefined);
     assert.equal(p.changed.length, 1);
@@ -628,7 +744,7 @@ describe('Feature: members who came through the GitHub organization are marked',
     assert.deepEqual([p.form(), p.row('Carol'), p.row('Bob')].map(isOff), [true, true, false]);
     assert.match(
       p.note(),
-      /You are an administrator through GitHub\. Only an administrator who was added to Acme directly can make someone else a permanent administrator, change the connection to GitHub or delete Acme\.$/,
+      /You are an administrator through GitHub\. Only an administrator who was added to Acme directly can make someone else a permanent administrator, confirm someone for the saved connections, change the connection to GitHub or delete Acme\.$/,
     );
     p.row('Bob').querySelector('select').value = 'administrator';
     await p.press(p.row('Bob'), 'Save role');

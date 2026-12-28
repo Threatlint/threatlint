@@ -234,6 +234,7 @@
     state.connections = Array.isArray(answer.connections) ? answer.connections : [];
     state.organization = answer.organization || null;
     state.organizationModel = answer.organizationModel || null;
+    state.webModel = answer.webModel || null;
     renderNote(current() ? noteText(current()) : '');
     renderMoved();
     renderReceived();

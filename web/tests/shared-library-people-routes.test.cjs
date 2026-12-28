@@ -37,6 +37,7 @@ const ROUTES = [
   ['POST', '/members/role', 'members.setRole'],
   ['POST', '/members/remove', 'members.remove'],
   ['GET', '/github-access', 'githubAccess.read'],
+  ['POST', '/members/confirm', 'members.confirm'],
   ['POST', '/github-access/connect', 'githubAccess.connect'],
   ['POST', '/github-access/role', 'githubAccess.setRole'],
   ['POST', '/github-access/disconnect', 'githubAccess.disconnect'],

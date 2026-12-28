@@ -160,7 +160,7 @@ describe('Feature: the files of 0005 and 0009', () => {
     }
   });
 
-  it('Scenario: Given the kinds of events that 0005 and 0008 list when 0009 sets the list then it has every one of them, and its own two', () => {
+  it('Scenario: Given the kinds of events that 0005 and 0008 list when 0009 sets the list then it has every one of them, its own two, and the four of 0011', () => {
     const kindsIn = version =>
       migrationSql(version)
         .match(/check \(kind in \(([^)]+)\)\)/)[1]
@@ -169,7 +169,8 @@ describe('Feature: the files of 0005 and 0009', () => {
         .sort();
     assert.deepEqual(kindsIn('0008'), kindsIn('0005'));
     const own = ['organization_model_cleared', 'organization_model_set'];
-    assert.deepEqual(kindsIn('0009'), [...kindsIn('0008'), ...own].sort());
+    const later = ['member_confirmed', 'web_model_allowed', 'web_model_ended', 'web_model_used'];
+    assert.deepEqual(kindsIn('0009'), [...kindsIn('0008'), ...own, ...later].sort());
   });
 });
 
@@ -251,7 +252,7 @@ describe('Feature: the organization’s model in a real project', { skip: SKIP }
     for (const role of [ANON_ROLE, personRole(ALICE), GATEWAY_ROLE])
       await assert.rejects(runAs(db, role, `SELECT * FROM ${table}`), /permission denied/);
     await assert.rejects(db.query(`DELETE FROM ${table}`), /hard_delete_refused/);
-    await assert.rejects(db.query(`TRUNCATE ${table}`), /hard_delete_refused/);
+    await assert.rejects(db.query(`TRUNCATE ${table} CASCADE`), /hard_delete_refused/);
     await assert.rejects(db.query(`UPDATE ${table} SET set_by = set_by`), /append_only/);
     await assert.rejects(
       call(db, ANON_ROLE, 'organization_model', { p_org: acme }),

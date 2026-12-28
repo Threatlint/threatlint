@@ -372,6 +372,19 @@ describe('Feature: the history of a connection', () => {
 
 describe('Feature: the model of the organization', () => {
   const line = page => page.document.querySelector('.organization-model-line').textContent;
+  const web = page => page.document.querySelector('#organization-model-web');
+  const webNote = page =>
+    page.document.querySelector('.organization-model-line').parentNode.querySelector('.field-note')
+      ?.textContent;
+  /** Ticks or clears the box, and waits for the answer. */
+  const setWeb = async (page, allowed) => {
+    const said = page.toasts.length;
+    web(page).focus();
+    web(page).checked = allowed;
+    web(page).dispatchEvent(new Event('change'));
+    await until(() => page.toasts.length > said, 'the answer');
+    await settle(5);
+  };
   const tagged = card => card.querySelectorAll('.model-tag').length === 1;
   const OPENAI = { provider: 'openai', name: 'OpenAI key', model: 'gpt-6-sol' };
   const idOf = (saved, name) => saved.body.connections.find(item => item.name === name).id;
@@ -501,6 +514,72 @@ describe('Feature: the model of the organization', () => {
     const page = await pageOf(here);
     assert.equal(line(page), 'Organization model: Claude Opus 5.6 from Anthropic');
     assert.deepEqual(page.buttons(page.card('claude')), ['History']);
+    assert.equal(
+      webNote(page),
+      'The web app may not use it. An administrator can allow that here.',
+    );
+    assert.equal(web(page), null);
+    const { model } = await here.alice('threatlint_organization_model', {});
+    await here.alice('threatlint_set_web_model', { p_choice: model.id });
+    page.section('integrations');
+    await until(() => webNote(page) === 'The web app may use it too.', 'what Alice allowed');
+  });
+
+  it('Scenario: Given a model, when an administrator allows it on the web and ends that, then each is sent for Acme and the choice on the page, the page says what it means and who did it, and the keyboard stays', async t => {
+    const { here } = await withModel(t);
+    const page = await pageOf(here);
+    assert.equal(web(page).checked, false);
+    assert.equal(web(page).getAttribute('aria-describedby'), 'organization-model-web-note');
+    assert.match(webNote(page), /receives the key for each review.* It does not save it\.$/);
+    const { id } = (await here.api(BASE)).body.organizationModel;
+    for (const [allowed, said] of [
+      [true, 'The web app may use the organization model now.'],
+      [false, 'The web app no longer uses the organization model.'],
+    ]) {
+      await setWeb(page, allowed);
+      assert.equal(page.toasts.at(-1), said);
+      const { url, body } = page.requests.at(-1);
+      assert.equal(url, `${BASE}/web-model?organization=${here.acme.id}`);
+      assert.deepEqual(plain(body), { allowed, from: id });
+      assert.equal(web(page).checked, allowed);
+      assert.equal(/ Allowed by @octocat on /.test(webNote(page)), allowed);
+      assert.equal(page.document.activeElement, web(page));
+    }
+  });
+
+  it('Scenario: Given a model that is allowed on the web, when another one is to be used, then the question says that the web app stops, and it does', async t => {
+    const { here } = await withModel(t);
+    await here.saveModel(OPENAI);
+    const page = await pageOf(here);
+    await setWeb(page, true);
+    page.press(page.card('openai'), 'Use for the organization');
+    await until(() => page.toasts.length === 2, 'the answer');
+    assert.match(
+      page.confirmed[0],
+      / The web app then stops using the organization model until you allow it again\.$/,
+    );
+    assert.equal(web(page).checked, false);
+  });
+
+  it('Scenario: Given somebody chose another model since the page was read, when the web app is allowed to use it, then nothing is allowed and the page says why', async t => {
+    const { here } = await withModel(t);
+    const openai = idOf(await here.saveModel(OPENAI), 'OpenAI key');
+    const page = await pageOf(here);
+    await here.choose(openai, (await here.api(BASE)).body.organizationModel.id);
+    await setWeb(page, true);
+    assert.match(page.toasts[0], /changed the organization model after you opened it/);
+    assert.equal(web(page).checked, false);
+    assert.equal(web(page).disabled, false);
+    assert.equal((await here.api(BASE)).body.webModel.allowed, false);
+  });
+
+  it('Scenario: Given a library without the permission for the web, when an administrator reads the page, then nothing is said of it', async t => {
+    const { here } = await withModel(t);
+    here.project.webModelPermissions = null;
+    const page = await pageOf(here);
+    assert.equal(line(page), 'Organization model: Claude Opus 5.6 from Anthropic');
+    assert.equal(web(page), null);
+    assert.equal(webNote(page), undefined);
   });
 });
 

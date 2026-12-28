@@ -27,6 +27,8 @@
  * web/lib/organization-data/integration-providers.cjs; the test compares both. An error is
  * { code, message } in the form of the database's. None, and no log line, holds a secret, a token or
  * the key.
+ *
+ * What the web app's entrance (../threatlint-credentials-web/service.mjs) does in the same way is exported.
  */
 import { BINDINGS } from './bindings.mjs';
 
@@ -44,7 +46,7 @@ const BEARER = /^Bearer [A-Za-z0-9._~+/-]+=*$/;
 const encoder = new TextEncoder();
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
-class Refusal extends Error {
+export class Refusal extends Error {
   constructor(status, body) {
     super('refused');
     this.status = status;
@@ -52,9 +54,9 @@ class Refusal extends Error {
   }
 }
 /** A refusal in the form the database raises: P0001 and '<code>: <text>'. */
-const refuse = (code, text, status = 400) =>
+export const refuse = (code, text, status = 400) =>
   new Refusal(status, { code: 'P0001', message: `${code}: ${text}` });
-const invalid = text => refuse('invalid', text);
+export const invalid = text => refuse('invalid', text);
 
 const answer = (status, body) =>
   new Response(JSON.stringify(body), {
@@ -112,6 +114,17 @@ async function readKeys(key, previousKeys) {
   return { current, byId: new Map([...previous, current].map(each => [each.id, each])) };
 }
 
+/** How a service gets its keys, read once. Without a usable one it refuses, before it asks anybody. */
+export function createKeyReader(key, previousKeys) {
+  let keys = null;
+  return async function requireKeys() {
+    keys ??= readKeys(key, previousKeys).catch(() => null);
+    const read = await keys;
+    if (!read) throw refuse('not_configured', 'the credential service has no usable key', 503);
+    return read;
+  };
+}
+
 // ── Sealing ──────────────────────────────────────────────────────────────────────────────────────
 
 /** The text a secret is sealed with: whose it is, and where it is sent and as whom. */
@@ -161,10 +174,32 @@ async function open({ byId }, value, binding) {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(text);
 }
 
+/** The secrets of a connection of the organization, opened; `used` is what the database answers for it. */
+export async function openSecrets(keys, organization, { id: integration, ...used }) {
+  const secrets = {};
+  try {
+    for (const [name, value] of Object.entries(used.secrets))
+      secrets[name] = await open(
+        keys,
+        value,
+        bindingOf({
+          organization,
+          integration,
+          provider: used.provider,
+          name,
+          fields: used.fields,
+        }),
+      );
+  } catch {
+    throw refuse('unreadable', 'a saved secret could not be opened; enter it again', 409);
+  }
+  return secrets;
+}
+
 // ── The service ──────────────────────────────────────────────────────────────────────────────────
 
 /** The JSON object a request holds; it stops reading at the limit, whatever length was declared. */
-async function readBody(request) {
+export async function readBody(request) {
   const decoder = new TextDecoder();
   let size = 0;
   let text = '';
@@ -183,49 +218,67 @@ async function readBody(request) {
   return body;
 }
 
+/** Asks a function of the database with the headers of whoever calls; a refusal goes back as it is. */
+export async function askDatabase({ projectUrl, fetchImpl }, headers, name, args) {
+  let response;
+  let body;
+  try {
+    response = await fetchImpl(`${projectUrl}/rest/v1/rpc/${name}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headers },
+      body: JSON.stringify(args),
+      redirect: 'error',
+      signal: AbortSignal.timeout(ANSWER_MS),
+    });
+    body = await response.json();
+  } catch {
+    throw refuse('unavailable', 'the database did not answer', 503);
+  }
+  if (!response.ok)
+    throw new Refusal(response.status, {
+      code: String(body?.code ?? ''),
+      message: String(body?.message ?? ''),
+    });
+  return body;
+}
+
+/** A handler that answers a POST with what run(request) resolves to, or with its refusal. */
+export const answering = run =>
+  async function handle(request) {
+    try {
+      if (request.method !== 'POST') throw refuse('invalid', 'only POST is answered', 405);
+      // The Workbench asks from its own server. No page of a browser has a reason to.
+      if (request.headers.get('origin'))
+        throw new Refusal(403, { code: '42501', message: 'forbidden: not for a web page' });
+      return answer(200, await run(request));
+    } catch (error) {
+      if (error instanceof Refusal) return answer(error.status, error.body);
+      // The error itself is not logged: it could name what was sent.
+      console.error('The credential service failed.');
+      return answer(500, { code: 'XX000', message: 'the credential service failed' });
+    }
+  };
+
 export function createCredentialService({
   projectUrl,
   key,
   previousKeys = '',
   fetchImpl = globalThis.fetch,
 }) {
-  let keys = null;
   /** Without a usable key nothing is asked of the database, so no receipt is written for nothing. */
-  async function requireKeys() {
-    keys ??= readKeys(key, previousKeys).catch(() => null);
-    const read = await keys;
-    if (!read) throw refuse('not_configured', 'the credential service has no usable key', 503);
-    return read;
-  }
+  const requireKeys = createKeyReader(key, previousKeys);
 
-  /** Asks the database as the caller; a refusal goes back as it is. */
-  async function ask(request, name, args) {
-    let response;
-    let body;
-    try {
-      response = await fetchImpl(`${projectUrl}/rest/v1/rpc/${name}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: request.headers.get('authorization'),
-          apikey: request.headers.get('apikey') ?? '',
-        },
-        body: JSON.stringify(args),
-        redirect: 'error',
-        signal: AbortSignal.timeout(ANSWER_MS),
-      });
-      body = await response.json();
-    } catch {
-      throw refuse('unavailable', 'the database did not answer', 503);
-    }
-    if (!response.ok)
-      throw new Refusal(response.status, {
-        code: String(body?.code ?? ''),
-        message: String(body?.message ?? ''),
-      });
-    return body;
-  }
+  /** Asks the database as the caller. */
+  const ask = (request, name, args) =>
+    askDatabase(
+      { projectUrl, fetchImpl },
+      {
+        Authorization: request.headers.get('authorization'),
+        apikey: request.headers.get('apikey') ?? '',
+      },
+      name,
+      args,
+    );
 
   /** What the database says of the organization to one of its administrators; anyone else is refused. */
   async function askAsAdministrator(request, organization) {
@@ -273,24 +326,7 @@ export function createCredentialService({
       p_integration: integration,
       p_purpose: purpose,
     });
-    const secrets = {};
-    try {
-      for (const [name, value] of Object.entries(used.secrets))
-        secrets[name] = await open(
-          read,
-          value,
-          bindingOf({
-            organization,
-            integration,
-            provider: used.provider,
-            name,
-            fields: used.fields,
-          }),
-        );
-    } catch {
-      throw refuse('unreadable', 'a saved secret could not be opened; enter it again', 409);
-    }
-    return { ...used, secrets };
+    return { ...used, secrets: await openSecrets(read, organization, used) };
   }
 
   async function status() {
@@ -301,27 +337,16 @@ export function createCredentialService({
   /** The actions on one connection. */
   const ABOUT_ONE = { seal: sealAll, open: openAll };
 
-  return async function handle(request) {
-    try {
-      if (request.method !== 'POST') throw refuse('invalid', 'only POST is answered', 405);
-      // The Workbench asks from its own server. No page of a browser has a reason to.
-      if (request.headers.get('origin'))
-        throw new Refusal(403, { code: '42501', message: 'forbidden: not for a web page' });
-      if (!BEARER.test(request.headers.get('authorization') ?? ''))
-        throw new Refusal(401, { code: 'PGRST301', message: 'a sign-in is required' });
-      const body = await readBody(request);
-      if (body.action === 'status') return answer(200, await status());
-      if (!Object.hasOwn(ABOUT_ONE, String(body.action))) throw invalid('this action is not known');
-      if (typeof body.organization !== 'string' || !ORGANIZATION.test(body.organization))
-        throw invalid('the organization is missing');
-      if (typeof body.integration !== 'string' || !UUID.test(body.integration))
-        throw invalid('the connection is missing');
-      return answer(200, await ABOUT_ONE[body.action](request, body));
-    } catch (error) {
-      if (error instanceof Refusal) return answer(error.status, error.body);
-      // The error itself is not logged: it could name what was sent.
-      console.error('The credential service failed.');
-      return answer(500, { code: 'XX000', message: 'the credential service failed' });
-    }
-  };
+  return answering(async request => {
+    if (!BEARER.test(request.headers.get('authorization') ?? ''))
+      throw new Refusal(401, { code: 'PGRST301', message: 'a sign-in is required' });
+    const body = await readBody(request);
+    if (body.action === 'status') return status();
+    if (!Object.hasOwn(ABOUT_ONE, String(body.action))) throw invalid('this action is not known');
+    if (typeof body.organization !== 'string' || !ORGANIZATION.test(body.organization))
+      throw invalid('the organization is missing');
+    if (typeof body.integration !== 'string' || !UUID.test(body.integration))
+      throw invalid('the connection is missing');
+    return ABOUT_ONE[body.action](request, body);
+  });
 }

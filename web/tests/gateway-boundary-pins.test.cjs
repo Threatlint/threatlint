@@ -475,8 +475,9 @@ describe('Feature: the gateway registers its routes and middleware in the securi
     assert.equal(theirs.at(-1), `USE ${own} [2]`);
     assert.ok(theirs.slice(3, -1).every(row => row.slice(row.indexOf(' ') + 1).startsWith(own)));
     const gate = rows.indexOf('USE * [3]', 1);
-    assert.deepEqual(rows.slice(gate, gate + 4), [
-      ...['USE * [3]', 'GET /api/access [2]', 'USE /api/access [2]', 'management'],
+    assert.deepEqual(rows.slice(gate, gate + 5), [
+      ...['USE * [3]', 'GET /api/access [2]', 'GET /api/organization-model [3]'],
+      ...['USE /api/access [2]', 'management'],
     ]);
     assert.deepEqual(rows.slice(-3), ['USE /api/library [2]', 'USE * [3]', 'USE * [4]']);
     assert.equal(web.server.listenerCount('upgrade'), 1);

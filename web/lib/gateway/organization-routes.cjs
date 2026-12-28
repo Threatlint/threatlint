@@ -13,7 +13,11 @@
  *       The project checks the membership and the role in every call. Every other path below it is 404, so
  *       none reaches a worker. The answers about a GitHub organization also say how many places this
  *       server has. Connecting one needs the person's own fresh sign-in as well (provePerson() below)
- *   registerOrganizationAccess(app, { access })   after the gate: GET /api/access, 409 for all below it
+ *     POST /api/shared-library/organizations/web-model/stop   { organization }: an administrator ends the
+ *       use of the organization's model in the web app (organization-models.cjs). There is no route that
+ *       allows it, and none that confirms a member: only the desktop app has those
+ *   registerOrganizationAccess(app, { access, models })   after the gate: GET /api/access, 409 for all below
+ *     it, and GET /api/organization-model for a person with an organization
  *
  * A step may leave another organization open than the session's own (openChange() of
  * ../web-organizations/person-session.cjs). Then the session is replaced by one of the same person with
@@ -32,6 +36,7 @@ const { registerSharedStatusRoutes } = require('../routes/shared-status.cjs');
 const { registerSharedOrganizationRoutes } = require('../routes/shared-organizations.cjs');
 const { registerSharedMemberRoutes } = require('../routes/shared-members.cjs');
 const { registerSharedGithubAccessRoutes } = require('../routes/shared-github-access.cjs');
+const { routeSteps } = require('../shared-library/route-step.cjs');
 const { profileChanged } = require('./live-sessions.cjs');
 const { pausedAccess } = require('./membership.cjs');
 
@@ -68,6 +73,7 @@ function registerOrganizationRoutes(
     auth,
     live,
     membership,
+    models,
     sets,
     endSet,
     limit,
@@ -277,13 +283,28 @@ function registerOrganizationRoutes(
   app.post(`${SHARED}/github-access/connect`, auth0Router, provePerson);
   registerSharedStatusRoutes(app, { sharedFor });
   registerSharedOrganizationRoutes(app, { sharedFor, log });
-  registerSharedMemberRoutes(app, { sharedFor, log });
+  registerSharedMemberRoutes(app, { sharedFor, log, confirms: false });
   registerSharedGithubAccessRoutes(app, { sharedFor, log });
+  app.post(
+    `${SHARED}/organizations/web-model/stop`,
+    routeSteps(
+      () => models,
+      log,
+    )(({ organization }, req) => models.stop(req.threatlintSession.user, organization)),
+  );
   app.use(SHARED, (_req, res) => res.status(404).json({ error: 'Not found' }));
 }
 
-function registerOrganizationAccess(app, { access }) {
+function registerOrganizationAccess(app, { access, models, log }) {
   app.get('/api/access', (req, res) => res.json(access.access(req.threatlintSession.user)));
+  const status = routeSteps(
+    () => models,
+    log,
+  )((_body, req) => models.status(req.threatlintSession.user));
+  // In a personal workspace the worker says that there is none.
+  app.get('/api/organization-model', (req, res, next) =>
+    req.threatlintSession.user.company ? status(req, res) : next(),
+  );
   app.use('/api/access', moved('Reload this page, then manage members in Settings > Access.'));
 }
 
