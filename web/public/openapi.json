@@ -21412,7 +21412,7 @@
             "description": "A field is missing or invalid, or a changed destination or account needs the secret again."
           },
           "403": {
-            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`."
+            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first."
           },
           "404": {
             "description": "The connection to edit does not exist."
@@ -22109,7 +22109,7 @@
             "description": "A field is missing or invalid, a changed destination or account needs the secret again, both a secret and its Parameter Store reference are sent, Microsoft Entra refuses the sign-in, or the server is on a private network that is not allowed."
           },
           "403": {
-            "description": "The provider refuses the credential. With an organization open, the team library refuses it: `forbidden` or `not_member`."
+            "description": "The provider refuses the credential. With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first."
           },
           "404": {
             "description": "The connection to edit does not exist."
@@ -22653,7 +22653,7 @@
             }
           },
           "403": {
-            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`."
+            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first."
           },
           "404": {
             "description": "The connection does not exist."
@@ -22905,7 +22905,7 @@
             }
           },
           "403": {
-            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`."
+            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first."
           },
           "404": {
             "description": "The connection does not exist."
@@ -23414,7 +23414,7 @@
             "description": "`invalid`: the connection is not a model service, is turned off, or has no model or API key."
           },
           "403": {
-            "description": "`forbidden` or `not_member`: the team library refuses it."
+            "description": "`forbidden` or `not_member`: the team library refuses it. `not_confirmed`: another administrator has to confirm your role first."
           },
           "404": {
             "description": "`not_found`: the connection is no longer there."

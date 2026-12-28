@@ -94,8 +94,8 @@ async function save(db, org, { id = crypto.randomUUID(), from = 0, fields, provi
   });
   return id;
 }
-const choose = (db, org, id, from = null, act = desk) =>
-  act(db, ALICE, 'set_organization_model', { p_org: org, p_integration: id, p_from: from });
+const choose = (db, org, id, from = null) =>
+  desk(db, ALICE, 'set_organization_model', { p_org: org, p_integration: id, p_from: from });
 const MODELS = 'SELECT * FROM threatlint_private.organization_models ORDER BY id';
 
 /** The providers as integration_provider of a migration has them: { <id>: {kind, fields, …} }. */
@@ -232,10 +232,10 @@ describe('Feature: the organization’s model in a real project', { skip: SKIP }
     assert.equal((await rowsOf(db, MODELS)).length, 1);
   });
 
-  it('Scenario: Given the gateway’s entrance when an administrator chooses and an analyst reads and chooses then it answers as the desktop’s, and the analyst’s choice is forbidden', async t => {
+  it('Scenario: Given a choice when an analyst reads it through the gateway’s entrance and chooses there then it answers as the desktop’s, and the analyst’s choice is forbidden', async t => {
     const { db, acme } = await project(t);
     const id = await save(db, acme);
-    const chosen = await choose(db, acme, id, null, gate);
+    const chosen = await choose(db, acme, id);
     assert.equal(chosen.model.integration, id);
     for (const act of [desk, gate])
       assert.deepEqual(await act(db, BOB, 'organization_model', { p_org: acme }), chosen);

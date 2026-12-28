@@ -4242,7 +4242,7 @@ Changes settings and needs the administrator role. While an organization is open
 | --- | --- |
 | 200 | `connection` (the saved one) and `connections` (all). While an organization is open, the same answer as GET /api/management/connections. |
 | 400 | A field is missing or invalid, or a changed destination or account needs the secret again. |
-| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`. |
+| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection to edit does not exist. |
 | 409 | There are 100 connections already, the Azure DevOps organization is already connected, or a connection with ticket history would get another destination. With an organization open: `organization_changed`: `organization` does not name the open one. `secrets_unavailable`: the team library cannot store secrets. `changed_meanwhile`: someone else changed the connection first. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. `library_outdated`: the team library cannot keep connections yet. |
 | 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library cannot be reached. `not_sealed`: the secret could not be encrypted, and nothing was saved. |
@@ -4330,7 +4330,7 @@ Contacts the provider, and AWS when a Parameter Store reference is used. A faile
 | --- | --- |
 | 200 | `connection` (the saved one) and `connections` (all). While an organization is open, the same answer as GET /api/management/connections. |
 | 400 | A field is missing or invalid, a changed destination or account needs the secret again, both a secret and its Parameter Store reference are sent, Microsoft Entra refuses the sign-in, or the server is on a private network that is not allowed. |
-| 403 | The provider refuses the credential. With an organization open, the team library refuses it: `forbidden` or `not_member`. |
+| 403 | The provider refuses the credential. With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection to edit does not exist. |
 | 409 | There are 100 connections already, the Azure DevOps organization is already connected, or a connection with ticket history would get another destination. With an organization open: `organization_changed`: `organization` does not name the open one. `secrets_unavailable`: the team library cannot store secrets. `changed_meanwhile`: someone else changed the connection first. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. `library_outdated`: the team library cannot keep connections yet. |
 | 500 | GitHub refuses the App, or cannot be reached for it. |
@@ -4396,7 +4396,7 @@ The earlier default of that provider is cleared.
 | Status | Answer |
 | --- | --- |
 | 200 | `connection` and `connections`. While an organization is open, the same answer as GET /api/management/connections. |
-| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`. |
+| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection does not exist. |
 | 409 | The connection is turned off or is the ServiceNow source. With an organization open: `organization_changed`: `organization` does not name the open one. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. |
 | 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library cannot be reached. |
@@ -4419,7 +4419,7 @@ Erases the saved secrets of the connection at once; there is no confirm field an
 | Status | Answer |
 | --- | --- |
 | 200 | `ok` and `connections`. While an organization is open, the same answer as GET /api/management/connections. |
-| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`. |
+| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection does not exist. |
 | 409 | The connection has tracked findings or ticket operations: turn it off instead. `organization_changed`: `organization` does not name the open one. |
 | 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library cannot be reached. |
@@ -4516,7 +4516,7 @@ Changes the model for every member who did not choose their own. The connection 
 | --- | --- |
 | 200 | The same answer as GET /api/management/connections: `organization`, `organizationModel`, `webModel`, `connections` and `providers`. |
 | 400 | `invalid`: the connection is not a model service, is turned off, or has no model or API key. |
-| 403 | `forbidden` or `not_member`: the team library refuses it. |
+| 403 | `forbidden` or `not_member`: the team library refuses it. `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one. `changed_meanwhile`: someone else changed the choice first. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. `library_outdated`: the team library cannot choose a model yet. |
 | 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library cannot be reached. |
