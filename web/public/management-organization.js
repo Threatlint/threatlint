@@ -1,18 +1,18 @@
 'use strict';
 
-// The Integrations page while an organization is open: whose connections these are and who may
-// change them, the history of a connection, and the notice about a connection that goes to a new
-// place. Its model is management-models.js. The server answers all of it with the connections
-// (web/lib/routes/organization-integrations.cjs); management-connections.js hands every answer to
-// take(). While an organization is open but not read, or cannot be read, the page shows nothing of this
-// computer in its place. Without an organization the page is the person's own, as before.
+// The Integrations page while an organization is open: whose connections these are and who may change
+// them, the history of a connection, also of one that was removed, and the notice about a connection that
+// goes to a new place. Its model is management-models.js. The server answers all of it with the
+// connections (web/lib/routes/organization-integrations.cjs); management-connections.js hands every
+// answer to take(). While an organization is open but not read, or cannot be read, the page shows nothing
+// of this computer in its place. Without an organization the page is the person's own, as before.
 // management-connection-view.js calls createOrganizationPanel once for each view and passes, by name,
 // every page global and helper these functions use. opened is the organization the view starts with, or
-// null; replacedByNote names what its note stands in place of, and receivedPlace is where Roles &
-// access says what a computer received, or null for a view that says nothing there. An answer with can
-// or kinds is of an app that does less with these connections itself: the page offers what the answer
-// says, and never asks which app it is in. No browser global but window is defined here (see
-// eslint.config.cjs). No answer holds a secret, so none is shown.
+// null; replacedByNote names what its note stands in place of, and receivedPlace is where Roles & access
+// says what a computer received, or null for a view that says nothing there. An answer with kinds is
+// about those kinds of connections only: the page offers what the answer says, and never asks which app
+// it is in. No browser global but window is defined here (see eslint.config.cjs). No answer holds a
+// secret, so none is shown.
 (window.ThreatlintManagement ||= {}).createOrganizationPanel = function createOrganizationPanel({
   $,
   document,
@@ -29,20 +29,13 @@
   can,
   providerFor,
   renderConnections,
-  confirmation,
 }) {
   const CONNECTIONS = `${path}/connections`;
   // Until the first answer the page knows only which organization is open, and may change nothing.
   if (opened) state.organization = { ...opened, canChange: false, unread: true };
   const current = () => state.organization;
-  /** Where a change is confirmed, or '' when the app makes it itself and asks before. */
-  const confirmedOn = confirmation.host;
-  /** Whether this app can change these connections: by itself, or on the confirmation page. */
-  const changesHere = () => Boolean(confirmedOn()) || current()?.can?.change !== false;
-  /** Whether the person may change them at all: their own, or the organization's as an administrator. */
-  const administers = () => can('manageSettings') && current()?.canChange !== false;
-  /** Whether the person may change connections here. */
-  const mayChange = () => administers() && changesHere();
+  /** Whether the person may change connections here: their own, or the organization's. */
+  const mayChange = () => can('manageSettings') && current()?.canChange !== false;
   /** url for a change; it names the organization this page shows, so it never lands in another. */
   const placed = url =>
     current() ? `${url}?organization=${encodeURIComponent(current().id)}` : url;
@@ -56,7 +49,9 @@
       ? ''
       : ` on ${date.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`;
   }
-  const signed = (login, at) => `by ${personOf(login)}${dayOf(at)}`;
+  /** isFromWeb: the person made the change in the web app. */
+  const signed = (login, at, isFromWeb = false) =>
+    `by ${personOf(login)}${dayOf(at)}${isFromWeb ? ' in the web app' : ''}`;
 
   /** What a member sees of a connection besides its name: its fields, its secrets, who and when. */
   function factsOf(connection) {
@@ -75,9 +70,9 @@
 
   // ── The history of a connection ──────────────────────────────────────────────────────────────
 
-  function historyEntry({ at, by, text, changes = [] }) {
+  function historyEntry({ at, by, onWeb: isFromWeb, text, changes = [] }) {
     const entry = node('li');
-    entry.append(node('p', '', `${text} ${signed(by, at)}`));
+    entry.append(node('p', '', `${text} ${signed(by, at, isFromWeb)}`));
     const list = node('ul', 'small subtle');
     for (const { label, from, to } of changes)
       list.append(node('li', '', `${label}: ${from ? `${from} → ` : ''}${to || 'empty'}`));
@@ -96,16 +91,24 @@
       list.replaceChildren(node('li', 'form-error', error.message));
     }
   }
+  const historyButton = connection => button('History', () => openHistory(connection));
+  /** The connections that were removed lately, each with its history, as the answer lists them. */
+  function renderRemoved(removed) {
+    $('organization-removed').hidden = !removed.length;
+    $('organization-removed-list').replaceChildren(
+      ...removed.map(connection => {
+        const entry = node('li');
+        const { name, by, at, onWeb: isFromWeb } = connection;
+        const about = node('span');
+        about.append(node('strong', '', name), `, removed ${signed(by, at, isFromWeb)}`);
+        entry.append(about, historyButton(connection));
+        return entry;
+      }),
+    );
+  }
 
   // ── Whose connections these are ──────────────────────────────────────────────────────────────
 
-  function whoChanges({ name, canChange }) {
-    if (!canChange) return `Only an administrator of ${name} can change them.`;
-    if (!changesHere())
-      return "Connections can be changed here when the library's owner has set up the confirmation page. Until then, administrators change them in the Threatlint desktop app, in Settings → Integrations.";
-    const where = confirmedOn() ? `, and confirm each change on ${confirmedOn()}` : '';
-    return `Administrators change them${where}. A connection is not tested when it is saved.`;
-  }
   function noteText({ name, canChange, kinds, localConnections: count }) {
     const own =
       count === 1
@@ -115,7 +118,9 @@
       kinds
         ? `These are the model services of ${name}. Every member sees the same. One of them can be the organization model.`
         : `These are the connections of ${name}. Every member sees the same. Threatlint uses the ones for source control, Jira, Azure Boards and GitHub Issues, and the organization model, for everyone who can start work here. It does not use the others yet.`,
-      whoChanges({ name, canChange }),
+      canChange
+        ? 'Administrators change them. A connection is not tested when it is saved.'
+        : `Only an administrator of ${name} can change them.`,
       ...(count ? [own] : []),
     ].join(' ');
   }
@@ -260,6 +265,7 @@
     renderNote(current() ? noteText(current()) : '');
     renderMoved();
     renderReceived();
+    renderRemoved((current() && answer.removed) || []);
     announceModel();
   }
 
@@ -272,10 +278,8 @@
     );
   }
 
-  const historyButton = connection => button('History', () => openHistory(connection));
-
   return {
     ...{ take, readFailed, mayChange, placed, factsOf, historyButton, showReceivedBy },
-    ...{ confirmedOn, administers, changesHere, signed, dayOf },
+    ...{ signed, dayOf },
   };
 };

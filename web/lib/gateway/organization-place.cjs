@@ -7,8 +7,9 @@
  *   createOrganizationPlaces({ link, membership }) -> {
  *     placeOf(user, { fresh })   what the project says of the person there now: { number, id, name, role,
  *                 suspended }. The refusal of somebody who may not be there
- *     rpc(place, name, args)     asks the project for that person, by the desktop's name of the function
- *                 without its prefix. The link decides which there are
+ *     rpc(place, name, args, { token })   asks the project for that person, by the desktop's name of the
+ *                 function without its prefix. The link decides which there are, and which need token
+ *     invoke(place, service, json, { token })   asks one of the project's services in the same way
  *     toldOf(error, name)        the error that a person may read, for a failure of any kind }
  *   link is createProjectLink()'s, membership createMembership()'s. user is that of a verified session.
  */
@@ -31,8 +32,10 @@ function createOrganizationPlaces({ link, membership }) {
 
   return {
     placeOf,
-    rpc: ({ number, id }, called, args = {}) =>
-      link.forPerson(number).rpc(`threatlint_${called}`, { p_org: id, ...args }),
+    rpc: ({ number, id }, called, args = {}, options = {}) =>
+      link.forPerson(number).rpc(`threatlint_${called}`, { p_org: id, ...args }, options),
+    invoke: ({ number }, service, json, options) =>
+      link.forPerson(number).invoke(service, json, options),
     toldOf: (error, name) => organizationFailure(error, { name }),
   };
 }

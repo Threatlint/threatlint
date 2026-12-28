@@ -22,7 +22,8 @@
  *       why one refused them ('full', 'limit', 'invited'), whether everything asked was answered,
  *       whether there are more links to look at, and whether it was too early to look at all of them
  *   { action: 'connect', organization, githubOrganization, role }
- *       -> what threatlint_svc_github_connect answers, for an owner of the GitHub organization
+ *       -> what threatlint_svc_github_connect answers, for an owner of the GitHub organization, or with
+ *       person what threatlint_svc_web_github_connect does
  *
  * With person, a request has no token of the caller but `ticket`, which the database gave the web gateway
  * for that person, that action and, to connect, that organization; to connect also `personToken`, the
@@ -830,7 +831,9 @@ export function createGithubService({
     if (!login) throw notAnOwner();
     const told = await readMembership(call, place.id, place, actor, login);
     if (!told.member || told.role !== 'admin') throw notAnOwner();
-    return askAsService(call, 'threatlint_svc_github_connect', {
+    // On the web the person's own sign-in was checked here, so the database may take their word for the role.
+    const name = person ? 'threatlint_svc_web_github_connect' : 'threatlint_svc_github_connect';
+    return askAsService(call, name, {
       p_actor: actor,
       p_org: organization,
       p_app: ours,

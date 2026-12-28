@@ -28,8 +28,7 @@
  * { code, message } in the form of the database's. None, and no log line, holds a secret, a token or
  * the key.
  *
- * What the web app's entrance (../threatlint-credentials-web/service.mjs) and the confirmation page's
- * (../threatlint-credentials-page/service.mjs) do in the same way is exported.
+ * What the web app's entrance (../threatlint-credentials-web/) does in the same way is exported.
  */
 import { BINDINGS } from './bindings.mjs';
 
@@ -45,7 +44,8 @@ const PURPOSE = /^[a-z][a-z-]{0,39}$/;
 const BEARER = /^Bearer [A-Za-z0-9._~+/-]+=*$/;
 
 const encoder = new TextEncoder();
-const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+export const isObject = value =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 export class Refusal extends Error {
   constructor(status, body) {
@@ -190,8 +190,7 @@ function checkSecrets({ provider, fields, secrets }) {
 }
 
 /** The secrets of a connection, { <name>: <text> }, sealed for it, its organization and its address. */
-export async function sealSecrets(keys, { organization, integration, provider, fields, secrets }) {
-  checkSecrets({ provider, fields, secrets });
+async function sealSecrets(keys, { organization, integration, provider, fields, secrets }) {
   const sealed = {};
   for (const [name, text] of Object.entries(secrets))
     sealed[name] = await seal(
@@ -200,6 +199,30 @@ export async function sealSecrets(keys, { organization, integration, provider, f
       bindingOf({ organization, integration, provider, name, fields }),
     );
   return sealed;
+}
+
+/** Refuses anyone but an administrator, by what the database says of the organization to them. */
+export function requireAdministrator(state) {
+  if (state?.role !== 'administrator')
+    throw new Refusal(403, {
+      code: '42501',
+      message: 'forbidden: only an administrator of this organization can do this',
+    });
+  return state;
+}
+export function requireNotSuspended(state) {
+  if (state.suspended !== false) throw refuse('suspended', 'this organization is suspended');
+}
+
+/**
+ * What `seal` answers for a connection: { secrets }. stateOf() asks the database, as whoever calls, what
+ * it says of the organization to them; the form of the request and the keys come before that.
+ */
+export async function sealFor(requireKeys, stateOf, connection) {
+  checkSecrets(connection);
+  const keys = await requireKeys();
+  requireNotSuspended(requireAdministrator(await stateOf()));
+  return { secrets: await sealSecrets(keys, connection) };
 }
 
 /** The secrets of a connection of the organization, opened; `used` is what the database answers for it. */
@@ -246,8 +269,17 @@ export async function readBody(request) {
   return body;
 }
 
+export function requireOrganization({ organization }) {
+  if (typeof organization !== 'string' || !ORGANIZATION.test(organization))
+    throw invalid('the organization is missing');
+}
+export function requireIntegration({ integration }) {
+  if (typeof integration !== 'string' || !UUID.test(integration))
+    throw invalid('the connection is missing');
+}
+
 /** The headers with which the database is asked as the caller, who has to have a sign-in. */
-export function callerHeaders(request) {
+function callerHeaders(request) {
   const authorization = request.headers.get('authorization') ?? '';
   if (!BEARER.test(authorization))
     throw new Refusal(401, { code: 'PGRST301', message: 'a sign-in is required' });
@@ -278,30 +310,22 @@ export async function askDatabase({ projectUrl, fetchImpl }, headers, name, args
   return body;
 }
 
-/** The answer with what run() resolves to, or with its refusal. */
-export async function answered(run) {
-  try {
-    return answer(200, await run());
-  } catch (error) {
-    if (error instanceof Refusal) return answer(error.status, error.body);
-    // The error itself is not logged: it could name what was sent.
-    console.error('The credential service failed.');
-    return answer(500, { code: 'XX000', message: 'the credential service failed' });
-  }
-}
-export function requirePost(request) {
-  if (request.method !== 'POST') throw refuse('invalid', 'only POST is answered', 405);
-}
-
-/** A handler that answers a POST of a server with what run(request) resolves to, or with its refusal. */
-export const answering = run => request =>
-  answered(async () => {
-    requirePost(request);
-    // The Workbench asks from its own server. No page of a browser has a reason to.
-    if (request.headers.get('origin'))
-      throw new Refusal(403, { code: '42501', message: 'forbidden: not for a web page' });
-    return run(request);
-  });
+/** A handler that answers a POST with what run(request) resolves to, or with its refusal. */
+export const answering = run =>
+  async function handle(request) {
+    try {
+      if (request.method !== 'POST') throw refuse('invalid', 'only POST is answered', 405);
+      // The Workbench asks from its own server. No page of a browser has a reason to.
+      if (request.headers.get('origin'))
+        throw new Refusal(403, { code: '42501', message: 'forbidden: not for a web page' });
+      return answer(200, await run(request));
+    } catch (error) {
+      if (error instanceof Refusal) return answer(error.status, error.body);
+      // The error itself is not logged: it could name what was sent.
+      console.error('The credential service failed.');
+      return answer(500, { code: 'XX000', message: 'the credential service failed' });
+    }
+  };
 
 export function createCredentialService({
   projectUrl,
@@ -316,32 +340,18 @@ export function createCredentialService({
   const ask = (request, name, args) =>
     askDatabase({ projectUrl, fetchImpl }, callerHeaders(request), name, args);
 
-  /** What the database says of the organization to one of its administrators; anyone else is refused. */
-  async function askAsAdministrator(request, organization) {
-    const state = await ask(request, 'threatlint_organization_state', { p_org: organization });
-    if (state?.role !== 'administrator')
-      throw new Refusal(403, {
-        code: '42501',
-        message: 'forbidden: only an administrator of this organization can do this',
-      });
-    return state;
-  }
+  const stateOf = (request, organization) =>
+    ask(request, 'threatlint_organization_state', { p_org: organization });
 
-  async function sealAll(request, connection) {
-    // Before the key is read and the database is asked.
-    checkSecrets(connection);
-    const read = await requireKeys();
-    const state = await askAsAdministrator(request, connection.organization);
-    if (state.suspended !== false) throw refuse('suspended', 'this organization is suspended');
-    return { secrets: await sealSecrets(read, connection) };
-  }
+  const sealAll = (request, connection) =>
+    sealFor(requireKeys, () => stateOf(request, connection.organization), connection);
 
   async function openAll(request, { organization, integration, purpose }) {
     if (typeof purpose !== 'string' || !PURPOSE.test(purpose))
       throw invalid('say what the connection is used for');
     const read = await requireKeys();
     // The database opens a connection that is turned off for a test, and testing is an administrator's.
-    if (purpose === 'test') await askAsAdministrator(request, organization);
+    if (purpose === 'test') requireAdministrator(await stateOf(request, organization));
     const used = await ask(request, 'threatlint_use_integration', {
       p_org: organization,
       p_integration: integration,
@@ -363,10 +373,8 @@ export function createCredentialService({
     const body = await readBody(request);
     if (body.action === 'status') return status();
     if (!Object.hasOwn(ABOUT_ONE, String(body.action))) throw invalid('this action is not known');
-    if (typeof body.organization !== 'string' || !ORGANIZATION.test(body.organization))
-      throw invalid('the organization is missing');
-    if (typeof body.integration !== 'string' || !UUID.test(body.integration))
-      throw invalid('the connection is missing');
+    requireOrganization(body);
+    requireIntegration(body);
     return ABOUT_ONE[body.action](request, body);
   });
 }

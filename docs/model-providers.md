@@ -33,7 +33,7 @@ Nothing changes before you press that button, and **Cancel** keeps what you had.
 
 ### Use the organization's model {#use-the-organization-model}
 
-While an [organization](shared-library.md#the-organization-model) is open, a card above yours shows the **Organization model** its administrator chose: the model, whose key it runs with, and where code is sent. In the desktop app it also says whether the web app may use the model, and an administrator allows or ends that there.
+While an [organization](shared-library.md#the-organization-model) is open, a card above yours shows the **Organization model** its administrator chose: the model, whose key it runs with, and where code is sent. It also says whether the web app may use the model, and an administrator allows or ends that there.
 
 - **Use this model** on either card switches between the two. Your choice counts for that organization only, and your own setup is kept.
 - If you never set up a model of your own, the organization's model is used.
@@ -44,8 +44,7 @@ While an [organization](shared-library.md#the-organization-model) is open, a car
 
 - Until then the card says that the organization does not allow its model on the web yet. Reviews do not start with it, and no other key is used. Ask an administrator, or set up your own model.
 - Once it is allowed, the web app's server receives the organization's key for each review and does not save it.
-- An administrator allows it, or chooses another model, in the desktop app. When the library has a [confirmation page](shared-library.md#confirm-a-change-on-its-own-page), they do both in the web app too: on the card with **Allow it on the web**, and under **Settings → Integrations**.
-- An administrator can end it on the card with **Stop using it on the web**. That needs no page.
+- An administrator allows it on the card with **Allow it on the web**, chooses another model under **Settings → Integrations**, and ends the use with **Stop using it on the web**, as in the desktop app. When their sign-in is not recent, the web app asks them to [sign in again](shared-library.md#changes-in-the-web-app) first; ending the use needs no new sign-in.
 - If the service refuses the key or the model, the review that failed says so. The card in the web app does not.
 
 ### Services {#services}

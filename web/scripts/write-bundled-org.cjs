@@ -7,12 +7,10 @@
  *
  *   node scripts/write-bundled-org.cjs [--require]
  *
- * It reads four values, which the workflows pass in env: and never in the command line:
+ * It reads three values, which the workflows pass in env: and never in the command line:
  *   SIGN_IN       the repository variable THREATLINT_SUPABASE_SIGN_IN
  *   SUPABASE_URL  the repository variable THREATLINT_SUPABASE_URL
  *   SUPABASE_KEY  the Actions secret THREATLINT_SUPABASE_PUBLISHABLE_KEY
- *   CONFIRM_URL   the repository variable THREATLINT_CONFIRM_URL, the address of the project's
- *                 confirmation page. Empty: the app has none, and asks in its own dialogs
  *
  * The desktop app requires a sign-in, and every self-updating install takes the next release at its
  * next launch, so a release without a project would leave everybody at a login page they cannot get
@@ -21,14 +19,12 @@
  *   (desktop-build.yml, whose builds are never published) a notice, exit 0, no file. The URL and key
  *   are not read.
  * - SIGN_IN anything but github: exit 1. email is the default and needs no file.
- * - github with the URL or the key missing, a URL that is not a <project>.supabase.co origin, a
- *   key that is not a publishable key (a secret key or any JWT, the anon key included), or a page that is
- *   not an https origin: exit 1.
+ * - github with the URL or the key missing, a URL that is not a <project>.supabase.co origin, or a
+ *   key that is not a publishable key (a secret key or any JWT, the anon key included): exit 1.
  *   THREATLINT_SUPABASE_ALLOWED_HOSTS is never honoured here: a release bundles only a Supabase
  *   project host.
  * - Valid: build-assets/org.json under the working folder (the workflows run it in web/) holds
- *   { supabaseUrl, supabasePublishableKey, supabaseSignIn: "github" }, and supabaseConfirmUrl when there
- *   is a page, and the host is printed.
+ *   { supabaseUrl, supabasePublishableKey, supabaseSignIn: "github" }, and the host is printed.
  *
  * Messages are GitHub workflow commands (::notice::, ::error::). None echoes the URL or the key: a
  * value pasted into the wrong place (a secret key in a variable, say) must not reach a public log.
@@ -39,7 +35,7 @@ require('../lib/program-search.cjs');
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { projectUrl, confirmPage, PUBLISHABLE_KEY } = require('../lib/shared-library/config.cjs');
+const { projectUrl, PUBLISHABLE_KEY } = require('../lib/shared-library/config.cjs');
 
 const FILE = path.join('build-assets', 'org.json');
 const MESSAGES = Object.freeze({
@@ -51,7 +47,6 @@ const MESSAGES = Object.freeze({
   missing:
     '::error::Set the variable THREATLINT_SUPABASE_URL and the secret THREATLINT_SUPABASE_PUBLISHABLE_KEY.',
   key: "::error::THREATLINT_SUPABASE_PUBLISHABLE_KEY must be the project's publishable key (sb_publishable_…).",
-  page: '::error::THREATLINT_CONFIRM_URL must be an https address with nothing after the host, or unset.',
   usage: '::error::Usage: node scripts/write-bundled-org.cjs [--require]',
 });
 /** The one problem of projectUrl that names the host it read; said here without it. */
@@ -69,7 +64,7 @@ function urlProblem(error) {
 
 /**
  * Runs the step: { code, lines, file?, content? }. Writes the file only when every value is valid.
- * env holds SIGN_IN, SUPABASE_URL, SUPABASE_KEY and CONFIRM_URL; cwd is where build-assets/ goes.
+ * env holds SIGN_IN, SUPABASE_URL and SUPABASE_KEY; cwd is where build-assets/ goes.
  */
 function writeBundledOrg({ argv = [], env = {}, cwd = process.cwd() } = {}) {
   const required = argv.includes('--require');
@@ -90,14 +85,10 @@ function writeBundledOrg({ argv = [], env = {}, cwd = process.cwd() } = {}) {
   if (project.error)
     return { code: 1, lines: [`::error::THREATLINT_SUPABASE_URL: ${urlProblem(project.error)}.`] };
   if (!PUBLISHABLE_KEY.test(key)) return { code: 1, lines: [MESSAGES.key] };
-  const page = String(env.CONFIRM_URL || '').trim();
-  const confirmUrl = page && confirmPage(page);
-  if (page && !confirmUrl) return { code: 1, lines: [MESSAGES.page] };
   const content = `${JSON.stringify({
     supabaseUrl: project.url,
     supabasePublishableKey: key,
     supabaseSignIn: 'github',
-    ...(confirmUrl ? { supabaseConfirmUrl: confirmUrl } : {}),
   })}\n`;
   const file = path.resolve(cwd, FILE);
   fs.mkdirSync(path.dirname(file), { recursive: true });

@@ -5,15 +5,13 @@
  * organization, in a second view above the web app's own connections (management.js). The real page
  * scripts run on the elements of index.html, and what they send for the organization goes to the real
  * gateway (helpers/web-organizations.cjs). The web app's own connections are the worker's, and answered
- * here. What every change does in the project is held by helpers/confirmed-changes.cjs, and the view in
- * the desktop app by organization-integrations-ui.test.cjs.
+ * here. Each kind of change is held by gateway-organization-connections.test.cjs, and what it shows by
+ * organization-integrations-ui.test.cjs, with the same scripts in the desktop app.
  */
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
 const { PROVIDERS } = require('../lib/issue-trackers.cjs');
-const { confirmationTabs } = require('./helpers/confirmation-tabs.cjs');
-const { withModels, PAGE } = require('./helpers/confirmed-changes.cjs');
-const { codec } = require('./helpers/credential-service.cjs');
+const { withModels } = require('./helpers/confirmed-changes.cjs');
 const { settle } = require('./helpers/dom.cjs');
 const { organizationPage } = require('./helpers/management.cjs');
 const { OCTOCAT } = require('./helpers/supabase-auth-stub.cjs');
@@ -21,7 +19,6 @@ const { startWebGateway } = require('./helpers/web-organizations.cjs');
 
 const SHARED = '/api/shared-library';
 const CONNECTIONS = `${SHARED}/connections`;
-const HOST = new URL(PAGE).host;
 const OTHER = 'Other';
 const OWN = {
   ...{ id: 'own-jira', provider: 'jira', kind: 'tracker', name: 'Web Jira', enabled: true },
@@ -56,31 +53,40 @@ function workerOf() {
 
 /**
  * Settings > Integrations of a member of Acme in the web app, or of somebody with no organization open.
- * Alice saved two model services there and chose the first. blocked is a browser that opens no tab.
+ * Alice saved two model services there and chose the first. The person signed in signedInAgo seconds ago, and
+ * windows() counts how often they were asked to sign in again.
  */
 async function integrations(
   t,
-  { role = 'administrator', page = PAGE, isOpen = true, before, blocked } = {},
+  { role = 'administrator', isOpen = true, before, signedInAgo = 0 } = {},
 ) {
-  const { project, signIn } = await startWebGateway(t, { page });
+  const { project, signIn, tokenOf } = await startWebGateway(t);
   const acme = project.organization({ name: 'Acme' });
   project.member(acme, OCTOCAT, role);
   const here = await withModels({ project, acme });
-  const browser = await signIn(OCTOCAT);
+  const iat = Math.floor(Date.now() / 1000) - signedInAgo;
+  const browser = await signIn(OCTOCAT, { claims: { iat } });
+  let windows = 0;
+  const signInAgain = async () => {
+    windows += 1;
+    return tokenOf(OCTOCAT);
+  };
   if (isOpen) {
     const opened = await browser.post(`${SHARED}/organizations/open`, { organization: acme.id });
     assert.equal(opened.status, 200, JSON.stringify(opened.body));
   }
   await before?.(here);
   const worker = workerOf();
-  const tabs = confirmationTabs({ blocked });
   const p = organizationPage({
-    api: (url, json, method) =>
+    api: (url, json, method, { authorization } = {}) =>
       url.startsWith('/api/management')
         ? worker.answer(url, json, method)
-        : browser.get(url, { method, json }),
+        : browser.get(url, {
+            ...{ method, json },
+            ...(authorization ? { headers: { Authorization: authorization } } : {}),
+          }),
     organization: isOpen ? { id: acme.id, name: 'Acme', role } : null,
-    ...{ web: true, isWhole: true, globals: tabs.globals },
+    ...{ web: true, isWhole: true, globals: { ThreatlintAuth: { signInAgain } } },
   });
   const { $ } = p;
   p.ready();
@@ -103,19 +109,6 @@ async function integrations(
   const press = (element, text) =>
     [...element.querySelectorAll('button')].find(b => b.textContent === text).click();
   const submit = name => $(name).dispatchEvent(new Event('submit', { cancelable: true }));
-  const waiting = () => [...project.confirmationRequests.values()];
-  /** The person confirms the last request on the page, and comes back. */
-  const confirm = async (choices, secrets) => {
-    await until(() => $('confirmation-dialog').open, 'the dialog that waits');
-    assert.equal(tabs.opened.at(-1).url, `${PAGE}#${waiting().at(-1).id}`);
-    const { status, body } = await project.call(OCTOCAT, 'threatlint_confirm', {
-      ...{ p_request: waiting().at(-1).id, p_choices: choices, p_secrets: secrets },
-    });
-    assert.equal(status, 200, JSON.stringify(body));
-    tabs.comeBack();
-    await until(() => p.toasts.length, 'the end of the change');
-    await settle(10);
-  };
   let heard = 0;
   p.document.addEventListener('threatlint:organization-model', () => heard++);
   /** How often General was told to read the organization's model again since the page is ready. */
@@ -123,8 +116,8 @@ async function integrations(
   const changesSent = () =>
     p.requests.filter(({ url, method }) => url.startsWith(CONNECTIONS) && method !== 'GET');
   return {
-    ...{ ...p, ...here, tabs, worker, row, rowsOf, cardOf, labels, press, submit, waiting },
-    ...{ confirm, changesSent, modelNews },
+    ...{ ...p, ...here, worker, row, rowsOf, cardOf, labels, press, submit },
+    ...{ changesSent, modelNews, windows: () => windows },
   };
 }
 
@@ -158,20 +151,14 @@ describe('Feature: the model services of the organization in the web app', () =>
     [
       'an administrator',
       {},
-      `Administrators change them, and confirm each change on ${HOST}. A connection is not tested when it is saved.`,
+      'Administrators change them. A connection is not tested when it is saved.',
       ['History', 'Edit', 'Use for the organization', 'Set default', 'Remove'],
     ],
     [
       'an administrator while Acme is suspended',
       { before: ({ project, acme }) => project.suspend(acme) },
-      `Administrators change them, and confirm each change on ${HOST}. A connection is not tested when it is saved.`,
+      'Administrators change them. A connection is not tested when it is saved.',
       ['History', 'Edit', 'Use for the organization', 'Set default', 'Remove'],
-    ],
-    [
-      'an administrator without a confirmation page',
-      { page: null },
-      'Connections can be changed here when the library’s owner has set up the confirmation page. Until then, administrators change them in the Threatlint desktop app, in Settings → Integrations.',
-      ['History'],
     ],
     ...['analyst', 'viewer'].map(role => [
       ...[`an ${role}`.replace('an v', 'a v'), { role }],
@@ -193,8 +180,7 @@ describe('Feature: the model services of the organization in the web app', () =>
       assert.equal(p.labels(p.row('gemini')).includes('Connect'), isOffered);
       const use = p.$('shared-organization-model-web');
       assert.equal(Boolean(use) && !use.disabled, isOffered);
-      if (options.page !== null)
-        assert.doesNotMatch(p.$('settings-integrations').textContent, /desktop app/);
+      assert.doesNotMatch(p.$('settings-integrations').textContent, /desktop app/);
     });
 
   it('Scenario: Given no organization open, when Integrations opens, then the page has the web app’s own connections alone and asks for no others', async t => {
@@ -209,80 +195,83 @@ describe('Feature: the model services of the organization in the web app', () =>
 });
 
 describe('Feature: an administrator changes the model services in the web app', () => {
-  it('Scenario: Given a new service, when it is entered, then no key is asked for here, and once it is confirmed on the page with its key and model, its row shows it', async t => {
-    const p = await integrations(t);
+  /** Fills in the dialog of a new service, and saves it. */
+  const enter = p => {
     p.press(p.row('gemini'), 'Connect');
     assert.equal(p.$('shared-management-connection-dialog').open, true);
     assert.ok(!p.$('management-connection-dialog').open);
-    assert.equal(p.$('shared-management-save-connection').textContent, 'Continue');
-    for (const field of p.$('shared-management-connection-form').querySelectorAll('input'))
-      if (field.type === 'password')
-        assert.ok(field.closest('[hidden]'), `${field.id} is not offered`);
     p.$('shared-management-connection-name').value = 'Gemini key';
+    p.$('shared-management-connection-apiKey').value = 'typed';
     p.$('shared-management-connection-enabled').checked = true;
     p.submit('shared-management-connection-form');
-    await p.confirm({}, { apiKey: codec.seal('x', 'y') });
-    assert.match(p.row('gemini').textContent, /Gemini key/);
-    assert.equal(p.$('shared-management-connection-dialog').open, false);
-    assert.deepEqual(p.worker.sent, [], 'the web app’s own connections are as before');
+  };
+  const dialogOf = p => p.$('shared-management-connection-dialog');
+
+  it('Scenario: Given a new service, when it is entered with its key, then it is listed with who saved the key, the typed key is gone from the page, and the web app’s own connections are as before', async t => {
+    const p = await integrations(t);
+    enter(p);
+    await until(() => !dialogOf(p).open, 'the saved service');
+    assert.match(p.row('gemini').textContent, /Gemini key.*Saved by @octocat on /);
+    assert.equal(p.$('shared-management-connection-apiKey').value, '');
+    assert.deepEqual([p.toasts, p.worker.sent, p.windows()], [['Google Gemini saved.'], [], 0]);
   });
 
-  const useOnWeb = isUsed => p => {
-    const use = p.$('shared-organization-model-web');
-    use.checked = isUsed;
-    use.dispatchEvent(new Event('change'));
-  };
-  for (const [what, press, kind, choices, isDone, news] of [
-    [
-      'another name',
-      p => {
-        p.press(p.cardOf(OTHER), 'Edit');
-        p.$('shared-management-connection-name').value = 'Renamed';
-        p.submit('shared-management-connection-form');
-      },
-      ...['save_connection', {}, p => p.cardOf('Renamed'), 0],
-    ],
-    [
-      'another model of the organization',
-      p => p.press(p.cardOf(OTHER), 'Use for the organization'),
-      ...['choose_model', { useForOrganization: true }],
-      p => !p.labels(p.cardOf(OTHER)).includes('Use for the organization'),
-      1,
-    ],
-    [
-      'the use in the web app',
-      useOnWeb(true),
-      ...['allow_web_model', { allowWeb: true }],
-      p => p.$('shared-organization-model-web').checked,
-      1,
-    ],
-    [
-      'a removal',
-      p => p.press(p.cardOf(OTHER), 'Remove'),
-      ...['remove_connection', {}, p => !p.cardOf(OTHER), 0],
-    ],
-  ])
-    it(`Scenario: Given ${what}, when it is pressed and confirmed on the page, then the list shows it, General hears of it once if it changes the model or its use, and the web app’s own connections stay`, async t => {
-      const p = await integrations(t);
-      press(p);
-      await p.confirm(choices);
-      assert.equal(p.waiting().at(-1).kind, kind);
-      assert.ok(isDone(p), 'the list shows it');
-      assert.equal(p.modelNews(), news);
-      assert.deepEqual(p.worker.sent, []);
-      assert.match(p.row('jira', '').textContent, /Web Jira/);
-    });
+  it('Scenario: Given a service, when its removal is answered with yes, then it is gone from its row and listed as removed in the web app, with its history', async t => {
+    const p = await integrations(t);
+    const removed = p.$('shared-organization-removed');
+    assert.equal(removed.hidden, true);
+    p.press(p.cardOf(OTHER), 'Remove');
+    await until(() => p.toasts.length, 'the removal');
+    assert.deepEqual([p.confirmed.length, p.toasts], [1, ['Connection removed.']]);
+    assert.equal(p.cardOf(OTHER), undefined);
+    assert.equal(removed.hidden, false);
+    assert.match(removed.textContent, /Other, removed by @octocat on .* in the web app/);
+    p.press(removed, 'History');
+    const list = p.$('shared-management-history-list');
+    await until(() => /alice-acme/.test(list.textContent), 'the history');
+    const entries = [...list.querySelectorAll('p')].map(({ textContent }) => textContent);
+    assert.match(entries[0], /^Removed by @octocat on .* in the web app$/);
+    assert.match(entries.at(-1), /^Added by @alice-acme on .* \d{4}$/);
+  });
 
-  it('Scenario: Given a model that the web app uses, when an administrator ends that without a confirmation page, then it ends at once and General hears of it once', async t => {
+  it('Scenario: Given a sign-in of nine hours ago, when a service is saved, then the page asks for a new one over the filled form, makes the change after it, and does not ask again for the next change', async t => {
+    const p = await integrations(t, { signedInAgo: 9 * 3600 });
+    enter(p);
+    await until(() => p.$('sign-in-again-dialog').open, 'the question');
+    assert.equal(dialogOf(p).open, true);
+    assert.equal(p.windows(), 0);
+    p.$('sign-in-again-button').click();
+    assert.equal(p.windows(), 1);
+    await until(() => !dialogOf(p).open, 'the saved service');
+    assert.match(p.row('gemini').textContent, /Gemini key/);
+    p.press(p.cardOf(OTHER), 'Remove');
+    await until(() => p.toasts.length > 1, 'the next change');
+    assert.deepEqual([p.toasts, p.windows()], [['Google Gemini saved.', 'Connection removed.'], 1]);
+  });
+
+  it('Scenario: Given a sign-in of nine hours ago, when the question is closed, then the form stays as it was filled, says that nothing was changed, and the service is not there', async t => {
+    const p = await integrations(t, { signedInAgo: 9 * 3600 });
+    enter(p);
+    await until(() => p.$('sign-in-again-dialog').open, 'the question');
+    p.$('sign-in-again-dialog').close();
+    const error = p.$('shared-management-connection-error');
+    await until(() => error.textContent, 'the reason');
+    assert.match(error.textContent, /sign in/i);
+    assert.equal(dialogOf(p).open, true);
+    assert.equal(p.$('shared-management-connection-name').value, 'Gemini key');
+    assert.doesNotMatch(p.row('gemini').textContent, /Gemini key/);
+  });
+
+  it('Scenario: Given a model that the web app uses, when an administrator ends that, then it ends at once and General hears of it once', async t => {
     const p = await integrations(t, {
-      page: null,
       before: ({ alice, choice }) => alice('set_web_model', { p_choice: choice }),
     });
-    assert.equal(p.$('shared-organization-model-web').checked, true);
-    useOnWeb(false)(p);
+    const use = p.$('shared-organization-model-web');
+    assert.equal(use.checked, true);
+    use.checked = false;
+    use.dispatchEvent(new Event('change'));
     await until(() => p.toasts.length, 'the answer');
     assert.deepEqual(p.toasts, ['The web app no longer uses the organization model.']);
-    assert.deepEqual([p.waiting().length, p.tabs.opened.length], [0, 0]);
     assert.equal(p.modelNews(), 1);
   });
 });

@@ -465,11 +465,15 @@ describe('Feature: the gateway registers its routes and middleware in the securi
       rows.indexOf('USE /internal [2]') + 1,
       rows.indexOf('GET /auth/config [2]'),
     );
-    assert.deepEqual(theirs.slice(0, 5), [
+    const needsSignIn = ['connections', 'members', 'github-access/role'].map(
+      part => `${own}/${part}`,
+    );
+    assert.deepEqual(theirs.slice(0, 6), [
       'USE /auth/organizations [2]',
       'USE /auth/invitations [2]',
       `USE ${own} [3,3]`,
       `POST ${own}/github-access/connect [3,3]`,
+      `USE ${needsSignIn.join(' ')} [3,3]`,
       `GET ${own} [2]`,
     ]);
     assert.equal(theirs.at(-1), `USE ${own} [2]`);

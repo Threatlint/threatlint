@@ -24,9 +24,8 @@
  * id_taken (false: the fake keeps no reports), and the functions of 0005 and 0009 (connections,
  * settings and the organization's model: helpers/supabase-orgs-data-fake.cjs), 0006 (its decisions:
  * helpers/supabase-orgs-decisions-fake.cjs), 0008 (access through a GitHub organization:
- * helpers/supabase-orgs-github-fake.cjs), 0011 (the model in the web app and confirmed roles:
- * helpers/supabase-orgs-web-model-fake.cjs) and 0013 (requests for a confirmation:
- * helpers/supabase-orgs-confirmations-fake.cjs). Those for the Edge Functions (threatlint_svc_*) are
+ * helpers/supabase-orgs-github-fake.cjs) and 0011 (the model in the web app and confirmed roles:
+ * helpers/supabase-orgs-web-model-fake.cjs). Those for the Edge Functions (threatlint_svc_*) are
  * asked with the project's secret key and no token, through stub.fetchImpl. A well-formed call of another
  * library function is left to the next stub.extend handler, or to the stub's 404, but not one about an
  * organization where the caller's membership is paused: that is not_member. 0001's threatlint_members
@@ -38,8 +37,8 @@
  * project at 0007 is one with project.githubAccess = false (an option too): the functions of 0008 are
  * PGRST202, and the answers lack its keys.
  *
- * The web gateway's functions (threatlint_gw_*) for the same organizations and for GitHub, those of 0010,
- * 0011 and 0013, and its reads of the connections and the model are asked through project.gatewayPool, in the
+ * The web gateway's functions (threatlint_gw_*) for the same organizations and for GitHub, those of 0010
+ * and 0011, and its reads of the connections and the model are asked through project.gatewayPool, in the
  * place of a PostgreSQL connection pool.
  *
  * Not copied: waits (a busy organization refuses at once, not after 3 s), the gateway's other functions
@@ -61,10 +60,9 @@ const {
   WEB_MODEL_SERVICE_FUNCTIONS,
 } = require('./supabase-orgs-web-model-fake.cjs');
 const {
-  organizationConfirmations,
-  CONFIRMATION_FUNCTIONS,
-  CONFIRMATION_TWINS,
-} = require('./supabase-orgs-confirmations-fake.cjs');
+  organizationWebChanges,
+  WEB_CHANGE_FUNCTIONS,
+} = require('./supabase-orgs-web-changes-fake.cjs');
 const {
   organizationGithub,
   GITHUB_FUNCTIONS,
@@ -151,9 +149,9 @@ const FUNCTIONS = Object.freeze({
   ...DECISION_FUNCTIONS,
   ...GITHUB_FUNCTIONS,
   ...WEB_MODEL_FUNCTIONS,
-  ...CONFIRMATION_FUNCTIONS,
   ...SERVICE_FUNCTIONS,
   ...WEB_MODEL_SERVICE_FUNCTIONS,
+  ...WEB_CHANGE_FUNCTIONS,
 });
 /** Who asks with the project's secret key, in the place of an account. */
 const SERVICE_ROLE = Object.freeze({ role: 'service_role' });
@@ -165,7 +163,7 @@ const TWINS = Object.freeze([
   ...['leave_organization', 'delete_organization', 'members', 'add_member', 'invite'],
   ...['revoke_invitation', 'set_role', 'remove_member', 'organization_state', 'github_link'],
   ...['set_github_role', 'unlink_github', 'integrations', 'organization_model', 'web_model'],
-  ...['unconfirmed_members', 'integration_history', 'received_secrets', ...CONFIRMATION_TWINS],
+  ...['unconfirmed_members', 'integration_history', 'received_secrets'],
 ]);
 const GATEWAY_FUNCTIONS = Object.freeze({
   threatlint_gw_sync_person: {
@@ -181,9 +179,16 @@ const GATEWAY_FUNCTIONS = Object.freeze({
     ]),
   ),
 });
-/** A gateway function as a call of its desktop twin: tests count, hold and fail both alike. */
-const twinOf = name =>
-  name === 'threatlint_gw_sync_person' ? 'threatlint_sync_me' : name.replace('_gw_', '_');
+/**
+ * A gateway function, or one that makes a change for the web app, as a call of its desktop twin: tests
+ * count, hold and fail them alike.
+ */
+function twinOf(name) {
+  if (name === 'threatlint_gw_sync_person') return 'threatlint_sync_me';
+  if (name === 'threatlint_svc_allow_web_model') return 'threatlint_set_web_model';
+  if (name === 'threatlint_svc_web_github_connect') return 'threatlint_svc_github_connect';
+  return name.replace(Object.hasOwn(WEB_CHANGE_FUNCTIONS, name) ? '_svc_' : '_gw_', '_');
+}
 /** A call as project-link.cjs writes it, with the names and types of its arguments. */
 const GATEWAY_CALL =
   /^SELECT public\.(threatlint_gw_[a-z_]+)\(((?:(?:, )?p_[a-z_]+ => \$[1-9]::[a-z]+)+)\) AS result$/;
@@ -418,8 +423,6 @@ async function startOrganizationsProject(
   const changes = new Map();
   const held = new Set();
   const freshAt = new Map();
-  /** auth.identities: the username of everybody who signed in, by the number of the account. */
-  const identities = new Map();
   const lost = new Map();
   const project = {
     stub,
@@ -481,8 +484,22 @@ async function startOrganizationsProject(
   const grantedBy = row => row.added_by ?? invitations.get(row.invitation_id)?.invited_by ?? null;
   const isOpen = (row, now) => row.status === 'pending' && row.expires_at > now;
 
+  /** set_event_app */
+  function eventApp({ session, app }, { integration_id: integration = null }) {
+    const isWeb =
+      session === 'threatlint_gateway' ||
+      (session === 'service_role' && (integration !== null || app === 'web'));
+    return project.webChanges && isWeb ? 'web' : null;
+  }
+  /** The app of the first event at that time with this column, as integration_change_app reads it. */
+  const appOf = (at, columns) => {
+    const [[column, value]] = Object.entries(columns);
+    return events.find(row => row[column] === value && microsOf(row.at) === at)?.app ?? null;
+  };
+
   /** log_event: columns are snake_case, as in the events table; absent ones are null. */
-  function logEvent({ actor, now }, orgId, kind, columns = {}) {
+  function logEvent(context, orgId, kind, columns = {}) {
+    const { actor, now } = context;
     events.push({
       id: events.length + 1,
       at: timestamp(now),
@@ -497,6 +514,7 @@ async function startOrganizationsProject(
       reason: null,
       count: null,
       integration_id: null,
+      app: eventApp(context, columns),
       ...columns,
     });
     if (MEMBER_EVENTS.has(kind)) project.recordChange(orgId, 'members');
@@ -524,12 +542,6 @@ async function startOrganizationsProject(
     githubId === null
       ? null
       : { githubId: Number(githubId), login: people.get(githubId)?.login ?? null };
-
-  /** confirmation_person: the username is what GitHub said at a sign-in here, never the gateway's word. */
-  const signedInRef = githubId =>
-    githubId === null
-      ? null
-      : { githubId: Number(githubId), login: identities.get(githubId) ?? null };
 
   /** org_entry */
   function orgEntry(actor, orgId) {
@@ -736,12 +748,13 @@ async function startOrganizationsProject(
     requireLastingAdministrator: (...args) => github.requireLastingAdministrator(...args),
     requireConfigurator: (...args) => data.requireConfigurator(...args),
     requireNotSuspended: orgId => data.requireNotSuspended(orgId),
+    ...{ clock, appOf },
     newestModel: orgId => data.newestModel(orgId),
     useIntegration: (...args) => data.useIntegration(...args),
   });
   const data = organizationData(project, {
     ...{ deny, refuse, memberRole, requireAdministrator, logEvent, personRef, cleanText },
-    ...{ timestamp, micros: event => microsOf(event.at) },
+    ...{ timestamp, appOf, micros: event => microsOf(event.at) },
     requireConfirmedRole: confirmation.requireConfirmedRole,
   });
   const github = organizationGithub(project, {
@@ -1314,17 +1327,16 @@ async function startOrganizationsProject(
     threatlint_organization_state: organizationState,
     ...data.operations,
     ...confirmation.operations,
-    ...organizationConfirmations(project, {
-      ...{ refuse, memberRole, requireAdministrator, signedInRef, timestamp, current, currentOf },
-      ...{ grantedBy, cleanText },
-      requireLastingAdministrator: github.requireLastingAdministrator,
-      ...{ newestModel: data.newestModel, useIntegration: data.useIntegration },
-      requireConfirmedRole: confirmation.requireConfirmedRole,
-      operations: { ...data.operations, ...confirmation.operations },
-    }),
     ...organizationDecisions(project, { deny, refuse, memberRole, personRef, timestamp }),
     ...github.operations,
   };
+  Object.assign(
+    OPERATIONS,
+    organizationWebChanges(project, {
+      ...{ refuse, requireAdministrator, current, confirmation, github, data },
+      ...{ checkActor: github.checkActor, operations: OPERATIONS },
+    }),
+  );
 
   // ── PostgREST ──
 
@@ -1364,8 +1376,7 @@ async function startOrganizationsProject(
       !types ||
       (project.organizationModels === null && Object.hasOwn(MODEL_FUNCTIONS, twinOf(name))) ||
       (project.webModelPermissions === null && is0011) ||
-      (project.confirmationRequests === null &&
-        Object.hasOwn(CONFIRMATION_FUNCTIONS, twinOf(name))) ||
+      (!project.webChanges && Object.hasOwn(WEB_CHANGE_FUNCTIONS, name)) ||
       !Object.keys(types).every(key => keys.includes(key) || types[key].endsWith('?')) ||
       !keys.every(key => Object.hasOwn(types, key))
     )
@@ -1378,7 +1389,6 @@ async function startOrganizationsProject(
       );
       const claims = isService || isGateway ? null : claimsOf(account);
       if (!isService && !isGateway && !claims) deny(...NOT_SIGNED_IN);
-      if (claims) identities.set(claims.githubId, claims.login);
       const { p_actor: named, ...others } = args;
       // gw_actor
       if (isGateway && !(named !== null && BigInt(named) > 0n)) deny(...NOT_SIGNED_IN);
@@ -1397,7 +1407,7 @@ async function startOrganizationsProject(
   /** perform, and then what project.loseAnswer says of its answer. */
   function reply(account, name, body) {
     const answer = perform(account, name, body);
-    const losing = lost.get(name);
+    const losing = lost.get(twinOf(name));
     if (!answer || !losing?.times) return answer;
     losing.times--;
     return { status: losing.status, body: { message: 'upstream request timeout' } };
@@ -1440,7 +1450,7 @@ async function startOrganizationsProject(
     )
       return fetchImpl(input, init);
     const rpc = pathname.slice(RPC_PATH.length);
-    const name = callName(rpc);
+    const name = callName(twinOf(rpc));
     const body = JSON.parse(init.body);
     const call = { name, method: init.method, path: pathname, query: {}, body };
     stub.calls.push({ ...call, headers: Object.fromEntries(headers) });

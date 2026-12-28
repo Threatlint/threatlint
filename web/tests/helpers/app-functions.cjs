@@ -10,14 +10,13 @@
  *   desktop=none: the app has no such route yet. When it gets one, its address goes here.
  * - The request changes nothing: a read, or a change that the function's own validation refuses, mostly for
  *   an empty body, an id that is not there or a revision that is not the latest. A function that starts a
- *   program of the computer gets one that does nothing, and a change that is confirmed on the confirmation
- *   page may be asked for: nobody confirms it. A change that nothing refuses is only listed: the
+ *   program of the computer gets one that does nothing. A change that nothing refuses is only listed: the
  *   test looks for its route, does not ask, and does not see what is behind it. A new line needs the same
  *   thought.
  * - A record is one that the test has made: organization, member, github (the GitHub organization that is
- *   linked), report, with its finding, heading and totals, connection (a model service), source (a source
- *   server, turned off) or request (one for the confirmation page). In the query and the body it is written
- *   :record. A parameter without one is x, nobody's id.
+ *   linked), report, with its finding, heading and totals, connection (a model service) or source (a source
+ *   server, turned off). In the query and the body it is written :record. A parameter without one is x,
+ *   nobody's id.
  * - shows= is the record that the function must know: a read shows it in its answer, and a change refuses
  *   something else than an id that is not there. A function of an organization's data has it, unless the
  *   organization has no such data yet.
@@ -44,10 +43,8 @@ const FUNCTIONS = {
     invite-member POST /api/shared-library/members/invite {"organization":":organization"}
     revoke-invitation POST /api/shared-library/members/revoke {"organization":":organization"}
     change-role POST /api/shared-library/members/role {"organization":":organization"}
-    confirm-member POST /api/shared-library/members/confirm {"organization":":organization","member":{"githubId":":member"},"role":"analyst"}
+    confirm-member POST /api/shared-library/members/confirm {"organization":":organization"}
     remove-member POST /api/shared-library/members/remove {"organization":":organization"}
-    confirmation-state GET /api/shared-library/confirmations/:id?organization=:organization :id=request shows=request
-    take-back-confirmation POST /api/shared-library/confirmations/:id/decline :id=request {} shows=request
     github-access GET /api/shared-library/github-access?organization=:organization shows=github
     connect-github POST /api/shared-library/github-access/connect {}
     change-github-role POST /api/shared-library/github-access/role {"organization":":organization"}
@@ -82,8 +79,8 @@ const FUNCTIONS = {
     model-service-history GET /api/management/connections/:id/history :id=connection shows=connection web=/api/shared-library/connections/:id/history
     save-model-service POST /api/management/connections?organization=:organization {"id":":connection","provider":"claude","kind":"model","name":"Model","model":"marked-model"} shows=connection web=/api/shared-library/connections
     connect-model-service POST /api/management/connections/connect?organization=:organization {"id":":connection","provider":"claude","kind":"model","name":"Model","model":"marked-model"} shows=connection web=/api/shared-library/connections/connect
-    default-model-service POST /api/management/connections/:id/default?organization=:organization :id=connection {} web=/api/shared-library/connections/:id/default
-    remove-model-service DELETE /api/management/connections/:id?organization=:organization :id=connection web=/api/shared-library/connections/:id
+    default-model-service POST /api/management/connections/:id/default :id=connection {} shows=connection web=/api/shared-library/connections/:id/default
+    remove-model-service DELETE /api/management/connections/:id :id=connection shows=connection web=/api/shared-library/connections/:id
     connections GET /api/management/connections shows=source
     connection-history GET /api/management/connections/:id/history :id=source shows=source web=/api/shared-library/connections/:id/history
     save-connection POST /api/management/connections?organization=:organization {"id":":source","provider":"github","kind":"scm","name":"Source"} shows=source
@@ -94,7 +91,7 @@ const FUNCTIONS = {
     activate-connection POST /api/management/connections/:id/activate :id=source {} shows=source
     organization-model GET /api/organization-model shows=connection
     choose-organization-model POST /api/management/connections/organization-model?organization=:organization {"integration":null,"from":0} web=/api/shared-library/connections/organization-model
-    organization-models POST /api/management/connections/models {} web=none
+    organization-models POST /api/management/connections/models?organization=:organization {} web=/api/shared-library/connections/models
     allow-web-model POST /api/management/connections/web-model?organization=:organization {"allowed":true,"from":0} web=/api/shared-library/connections/web-model
     end-web-model POST /api/management/connections/web-model?organization=:organization {"organization":":organization","allowed":false} web=/api/shared-library/organizations/web-model/stop
     ticket-sources GET /api/management/issue-sources

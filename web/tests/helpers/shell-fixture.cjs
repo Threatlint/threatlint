@@ -345,7 +345,6 @@ async function bootShell(options = {}) {
     window,
     localStorage: createStorage(entries),
     fetch,
-    AbortController,
     URL,
     Blob,
     TextEncoder,

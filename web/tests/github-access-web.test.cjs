@@ -145,7 +145,7 @@ describe('Feature: the web app’s entrance of the GitHub access service', () =>
     ])
       assert.deepEqual(said(await connect(change)), NOT_A_TICKET);
     assert.equal(github.calls.length, calls);
-    assert.deepEqual(database.argsOf('svc_github_connect'), []);
+    assert.deepEqual(database.argsOf('svc_web_github_connect'), []);
     // Only the three default tickets that a change replaced are left.
     assert.equal(database.tickets.size, 3);
   });
@@ -170,7 +170,7 @@ describe('Feature: the web app’s entrance of the GitHub access service', () =>
       SIGN_IN_AGAIN,
     );
     assert.equal(github.calls.length, 0);
-    assert.deepEqual(database.argsOf('svc_github_connect'), []);
+    assert.deepEqual(database.argsOf('svc_web_github_connect'), []);
     assert.equal((await connect()).status, 200);
   });
 

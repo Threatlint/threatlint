@@ -310,6 +310,7 @@ async function startOrganizationsLibrary(t, options) {
       role: null,
       reason: null,
       count: null,
+      app: null,
       ...columns,
     });
   }

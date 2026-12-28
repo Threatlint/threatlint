@@ -7164,6 +7164,20 @@
 .organization-history li {
   overflow-wrap: anywhere;
 }
+.organization-removed {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding: 0;
+  list-style: none;
+}
+.organization-removed li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
 .management-badge {
   display: inline-flex;
   align-items: center;

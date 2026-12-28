@@ -25,18 +25,18 @@
  *   POST /api/shared-library/members/remove  { organization, member }. 409 use_leave for oneself
  *   POST /api/shared-library/members/confirm { organization, member, role }: an administrator says that
  *                                       this member, named by { githubId }, has the role the page shows.
- *                                       Only then can they use the organization's saved keys. Answers
- *                                       { confirmation } when it waits for the administrator on the
- *                                       confirmation page (shared-confirmations.cjs). 409
- *                                       changed_meanwhile (another role by now), 409 library_outdated, 409
- *                                       no_confirmation_page (the web app, without that page)
+ *                                       Only then can they use the organization's saved keys. 409
+ *                                       changed_meanwhile (another role by now), 409 library_outdated
+ *
+ * On the web add, invite, role and confirm go with the person's own sign-in
+ * (../gateway/organization-routes.cjs): 403 sign_in_again without one of the last hours, and 503
+ * sign_in_not_configured when the project does not take it.
  *
  * member is { githubId } for someone whose number the list shows, or { login } for someone added by
  * number who has not accepted. Role and remove refuse 400 invalid_member, 404 not_found, 409
  * last_admin and 409 account_not_confirmed (it is not certain whose account the username is now).
  *
- * All but find, and a confirm that waits, answer { organization: { id, name, confirmsOnPage?,
- * confirmationPage? }, role, canConfirm, members, invitations?, notice? }, read
+ * All but find answer { organization: { id, name }, role, canConfirm, members, invitations?, notice? }, read
  * after the change (a member's fields: organization-members.cjs): invitations only for an
  * administrator; notice, to be shown as it is, when a change by { login } changed something else or
  * is not to be seen, and when others lost their place because the administrator who had added or

@@ -694,8 +694,11 @@ class FakeElement extends EventTarget {
     this.open = true;
   }
 
+  // A dialog that was open says so, at once where a browser says it in a task of its own.
   close() {
+    const wasOpen = this.open === true;
     this.open = false;
+    if (wasOpen) this.dispatchEvent(new Event('close'));
   }
 
   reset() {}

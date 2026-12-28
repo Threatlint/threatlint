@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * The credential service of a project (deploy/supabase/functions/threatlint-credentials) and its entrances
- * for the web app (threatlint-credentials-web) and the confirmation page (threatlint-credentials-page), run in Node as Supabase runs them, with a key made for
+ * The credential service of a project (deploy/supabase/functions/threatlint-credentials) and its entrance
+ * for the web app (threatlint-credentials-web), run in Node as Supabase runs them, with a key made for
  * this test run.
  *
  *   KEY                            its key, in base64
@@ -12,8 +12,6 @@
  *                                  fetchImpl is how it reaches the database
  *   webCredentialService(fetchImpl, options)   the same for the web app's entrance, which has the
  *                                  project's secret key too
- *   pageCredentialService(fetchImpl, options)  the same for the confirmation page's entrance;
- *                                  options.pageOrigin is where the page is
  */
 const crypto = require('node:crypto');
 const path = require('node:path');
@@ -39,10 +37,6 @@ async function webCredentialService(fetchImpl, options = {}) {
     ...{ secretKeys: JSON.stringify({ default: SECRET_KEY }), ...options },
   });
 }
-async function pageCredentialService(fetchImpl, options = {}) {
-  const { createPageCredentialService } = await serviceIn(`${DIRECTORY}-page`);
-  return createPageCredentialService({ projectUrl: PROJECT_URL, key: KEY, fetchImpl, ...options });
-}
 
 /** A project without the service: what Supabase answers for a function that is not there. */
 const noService = async () => async () =>
@@ -51,7 +45,4 @@ const noService = async () => async () =>
     { status: 404 },
   );
 
-module.exports = {
-  ...{ DIRECTORY, KEY, codec, credentialService, webCredentialService, pageCredentialService },
-  noService,
-};
+module.exports = { DIRECTORY, KEY, codec, credentialService, webCredentialService, noService };

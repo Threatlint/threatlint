@@ -48,6 +48,7 @@ const {
   SKIP,
   DATABASE_URL,
   GATEWAY_ROLE,
+  SERVICE_ROLE,
   ANON_ROLE,
   BUCKET,
 } = require('./helpers/supabase-pg.cjs');
@@ -186,10 +187,6 @@ const POLICY_HELPERS = Object.freeze([
 /** The roles that reach the database from outside: Supabase's API roles and the gateway's. */
 const API_ROLES = Object.freeze(['anon', 'authenticated', 'service_role', 'threatlint_gateway']);
 /** The project's secret key: a request without a token runs as service_role. */
-const SERVICE_ROLE = Object.freeze({
-  role: 'service_role',
-  claims: Object.freeze({ role: 'service_role' }),
-});
 /** 0004's own tables in threatlint_private. */
 const ORGANIZATION_TABLES = Object.freeze([
   'events',

@@ -32,10 +32,10 @@ function organizationRouter() {
   return mounted;
 }
 
-/** The same in the web app (lib/gateway/organization-routes.cjs), which lists no models of a typed key. */
+/** The same in the web app (lib/gateway/organization-routes.cjs). */
 function webOrganizationRouter() {
   const router = express.Router();
-  addConnectionRoutes(router, { step: () => () => {}, listsModels: false });
+  addConnectionRoutes(router, { step: () => () => {} });
   return { mount: '/api/shared-library', stack: router.stack };
 }
 

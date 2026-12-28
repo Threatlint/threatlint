@@ -73,7 +73,9 @@
     if (!protectedRequest) return fetch(url, options);
     const headers = new Headers(options.headers || url?.headers);
     headers.set('X-Threatlint-Profile', profile.user.id);
-    const response = await fetch(url, { ...options, headers });
+    const send = sent => fetch(url, { ...options, headers: sent });
+    // Where that part is loaded, a change that needs a newer sign-in asks for it (sign-in-again.js).
+    const response = await (window.ThreatlintSignInAgain?.through(headers, send) ?? send(headers));
     if (leaving && response.status === 401 && target.pathname !== '/auth/logout')
       return new Promise(() => {});
     if (response.status === 409) profile.check().catch(() => {});

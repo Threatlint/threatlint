@@ -110,7 +110,6 @@ const ROUTES = {
     POST /api/shared-library/organizations/not-now
     GET /api/shared-library/members
     GET /api/shared-library/github-access
-    GET /api/shared-library/confirmations/:id
     GET /api/organization/changes
     GET /api/organization/decisions
     GET /api/organization/decisions/:report
@@ -220,7 +219,6 @@ const ROUTES = {
     POST /api/management/connections/:id/default
     DELETE /api/management/connections/:id
     POST /api/management/connections/:id/test *
-    POST /api/shared-library/confirmations/:id/decline
   `,
   manageMembers: `
     POST /api/shared-library/organizations/delete

@@ -3,13 +3,11 @@
 // The model of the open organization on the Integrations page: which connection to a model service
 // has it, what is said of it there, and the part of the connection dialog that lists the models of a
 // key and chooses one. Here an administrator also allows the web app to use that model. The server
-// decides who may change it and never answers a key
-// (web/lib/routes/organization-integrations.cjs). Where changes are confirmed on the confirmation
-// page (organization.confirmedOn()), the key, the list of its models and the choice for the
-// organization are there, and only a model ID is typed here. A library without it keeps its
-// connections: then this part shows one sentence and sends nothing. management-connection-view.js calls
-// createModelPanel once for each view and passes, by name, every page global and helper these functions
-// use; no browser global but window is defined here (see eslint.config.cjs).
+// decides who may change it and never answers a key (web/lib/routes/shared-connections.cjs). A library
+// without it keeps its connections: then this part shows one sentence and sends nothing.
+// management-connection-view.js calls createModelPanel once for each view and passes, by name, every page
+// global and helper these functions use; no browser global but window is defined here (see
+// eslint.config.cjs).
 (window.ThreatlintManagement ||= {}).createModelPanel = function createModelPanel({
   $,
   idOf,
@@ -24,7 +22,6 @@
   modelName,
   focusLost,
   providerFor,
-  renderConnections,
   providerControl,
   organization,
   change,
@@ -58,17 +55,16 @@
 
   /**
    * Whether the web app may use the organization's model: a choice for who may change it, else a
-   * sentence. An administrator can end it everywhere, as that needs no confirmation. Nothing without a
-   * model, or from a library without migration 0011.
+   * sentence. Nothing without a model, or from a library without migration 0011.
    */
   function webUse() {
     if (!chosen() || !state.webModel) return [];
     const { allowed, setBy, setAt } = state.webModel;
     const note = node('p', 'field-note small subtle');
-    if (!organization.mayChange() && !(allowed && organization.administers())) {
+    if (!organization.mayChange()) {
       note.textContent = allowed
         ? 'The web app may use it too.'
-        : `The web app may not use it. An administrator can allow that ${organization.changesHere() ? 'here' : 'in the Threatlint desktop app'}.`;
+        : 'The web app may not use it. An administrator can allow that here.';
       return [note];
     }
     const label = node('label', 'checkbox-label');
@@ -92,8 +88,7 @@
     try {
       // The choice that this page shows: another one by now is refused.
       const body = { allowed, from: state.organizationModel.id };
-      const isConfirmed = allowed;
-      await change(`${path}/connections/web-model`, { method: 'POST', body }, { isConfirmed });
+      await change(`${path}/connections/web-model`, { method: 'POST', body });
       toast(
         allowed
           ? 'The web app may use the organization model now.'
@@ -125,8 +120,7 @@
     if (connection.enabled === false || isChosen(connection)) return null;
     return button('Use for the organization', async control => {
       const question = `Use ${nameOf(connection)} for the reviews of ${state.organization.name}?`;
-      const text = [question, replaces()].filter(Boolean).join(' ');
-      if (!organization.confirmedOn() && !confirm(text)) return;
+      if (!confirm([question, replaces()].filter(Boolean).join(' '))) return;
       control.disabled = true;
       try {
         await change(`${path}/connections/organization-model`, {
@@ -164,17 +158,13 @@
   /** The choice for the organization follows the form: only an enabled connection with a model has it. */
   function renderChoice() {
     const use = $('management-model-use');
-    const onPage = organization.confirmedOn();
     const possible = Boolean(model()) && $('management-connection-enabled').checked;
     use.disabled = !possible;
     const known = isChosen(open.connection);
-    $('management-model-use-label').hidden = known || Boolean(onPage);
-    // An effort is one of a model, so it needs the ID here.
-    $('management-model-effort').disabled = Boolean(onPage) && !model();
+    $('management-model-use-label').hidden = known;
     let about = replaces();
     if (known)
       about = `This is the organization model of ${state.organization.name}. A change here applies to everyone who uses it.`;
-    else if (onPage) about = `On ${onPage} you also choose whether it is the organization model.`;
     else if (!possible) about = 'Choose a model and keep the connection enabled to use it.';
     $('management-model-use-note').textContent = about;
   }
@@ -189,9 +179,7 @@
     // Microsoft Foundry lists nothing, and Amazon Bedrock no Claude: there the ID is typed.
     const foundry = provider.id === 'foundry';
     const typed = foundry || provider.id === 'bedrock';
-    // Where the key is entered on the confirmation page, its models are listed there.
-    const onPage = organization.confirmedOn();
-    $('management-model-picker').hidden = foundry || Boolean(onPage);
+    $('management-model-picker').hidden = foundry;
     const manual = $('management-model-manual');
     if (typed) $('management-model-manual-place').append(manual);
     else $('management-model-more-fields').append(manual);
@@ -200,13 +188,8 @@
       : typed
         ? 'Or a model or inference profile ID, as for Claude'
         : 'Model ID';
-    const isEntered = foundry || Boolean(onPage);
-    $('management-model-id-note').hidden = !onPage;
-    $('management-model-id-note').textContent = foundry
-      ? 'Without one you cannot use this connection for reviews.'
-      : `Leave it empty to choose from the models of the key on ${onPage}.`;
-    fillModels([], isEntered ? '' : saved);
-    $('management-model-id').value = isEntered ? saved : '';
+    fillModels([], foundry ? '' : saved);
+    $('management-model-id').value = foundry ? saved : '';
     $('management-model-family').hidden = !foundry;
     for (const radio of families()) radio.checked = radio.value === connection?.family;
     const effort = provider.fields.find(({ name }) => name === 'effort');
@@ -217,7 +200,7 @@
     $('management-model-more').open = false;
     $('management-model-source').textContent = '';
     $('management-model-load').disabled = false;
-    $('management-model-use').checked = !chosen() && !onPage;
+    $('management-model-use').checked = !chosen();
     renderChoice();
   }
   /** Asks the service for its models, with the typed key or the saved one: only on the button. */
@@ -273,7 +256,6 @@
   }
   /** Whether the person agrees to what saving this form takes from the organization. */
   function agreed({ enabled, model: kept }) {
-    if (organization.confirmedOn()) return true;
     const lost = open && (!enabled || !kept) ? losing(open.connection) : '';
     return (
       !lost ||

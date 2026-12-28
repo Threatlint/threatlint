@@ -3,9 +3,7 @@
 // Settings > General: which model runs the person's reviews. Two cards: the model the open
 // organization chose (GET /api/organization-model, which holds no secret) and the person's own,
 // with its setup. In both apps the first says whether the web app may use it, and an administrator of the
-// organization allows and ends that there; on the web it runs only while it is allowed. To allow it, and
-// for every other change of this model, the web needs the confirmation page (confirmation.js); without
-// that page the desktop app does it. Ending it needs neither.
+// organization allows and ends that there; on the web it runs only while it is allowed.
 // This module owns the person's model preferences and session keys (state.preferences,
 // state.credentials), says what every request names (runSettings) and how the pages call the model.
 // Nothing applies before its button is pressed, a typed key stays in page memory, and neither card
@@ -174,14 +172,9 @@
   // The answer of GET /api/organization-model, { error }, or null until the first one.
   let organizationStatus = null;
   let statusRead = 0;
-  // For an administrator: { organization, organizationModel } of the organization's connections, which
-  // say whether they are changed here. Null for others, and while that is not known or not needed.
+  // For an administrator: { organization, organizationModel } of the organization's connections, with the
+  // choice that counts now. Null for others, and while that is not known or not needed.
   let connections = null;
-  const confirmation = window.ThreatlintConfirmation.createConfirmation(env, {
-    api: (path, { body, ...options } = {}) =>
-      request(path, { ...options, ...(body ? { body: JSON.stringify(body) } : {}) }),
-    organization: () => connections?.organization ?? null,
-  });
   // While the setup of the own card is open: { family: whether the Claude question was answered }.
   let setup = null;
   let saving = false;
@@ -192,8 +185,6 @@
   const CONNECTIONS_PATH = `${profile?.webOrganization ? '/api/shared-library' : '/api/management'}/connections`;
   /** Whether the model needs a permission to run here, as it does on the web. */
   const isOnWeb = () => organizationStatus?.needsPermission === true;
-  /** Whether the organization's model is changed in another app, as this one has no confirmation page. */
-  const isElsewhere = () => connections?.organization.can?.change === false && !confirmation.host();
   /** Whether the organization has a model that this web app may not use: it runs only when allowed. */
   const blocked = () =>
     isOnWeb() && !!organizationStatus.model && organizationStatus.web?.allowed !== true;
@@ -201,8 +192,7 @@
   const canAllow = () =>
     organizationStatus?.web?.allowed === false &&
     !!organizationStatus.model &&
-    !!connections?.organizationModel &&
-    !isElsewhere();
+    !!connections?.organizationModel;
   const viewer = () => profile?.permissions?.review === false;
   const connectionOf = provider =>
     Object.keys(CONNECTIONS).find(id => CONNECTIONS[id].providers.includes(provider));
@@ -472,14 +462,10 @@
         title,
         lines: [`Ask an administrator of ${name} to allow it, or use your own model.`],
       };
-    let how = 'You can allow it in Settings → Integrations.';
-    if (confirmation.host()) how = `You confirm it on ${confirmation.host()}.`;
-    else if (isElsewhere())
-      how = 'Allow it in the Threatlint desktop app, in Settings → Integrations.';
     return {
       title,
       lines: [
-        how,
+        'You can allow it in Settings → Integrations.',
         `This server then receives ${name}’s ${service} key for each review, and does not save it.`,
       ],
       fix: 'Change in Integrations',
@@ -558,13 +544,11 @@
     $('organization-model-use').hidden = viewer() || used || !model || blocked();
     $('organization-model-use').disabled = saving;
     const change = $('organization-model-change');
-    const isOffered = canChange && !!fix;
-    change.hidden = !isOffered || isElsewhere();
+    change.hidden = !canChange || !fix;
     change.textContent = fix || '';
     change.className = broken ? 'button primary' : 'text-button';
-    $('organization-model-elsewhere').hidden = !isOffered || !isElsewhere() || blocked();
     const stuck = broken || (used && blocked());
-    $('organization-model-own').hidden = !stuck || (canChange && !blocked() && !isElsewhere());
+    $('organization-model-own').hidden = !stuck || (canChange && !blocked());
     // An administrator can always end it, also while the organization is suspended.
     const { allowed, canStop } = organizationStatus?.web || {};
     $('organization-model-stop').hidden = !(allowed && canStop);
@@ -671,27 +655,20 @@
   }
   /** The address of the use on the web, for the organization `id` that the page shows. */
   const webModelOf = id => `${CONNECTIONS_PATH}/web-model?organization=${encodeURIComponent(id)}`;
-  /**
-   * Allows the web app to use the organization's model. The person confirms it on the confirmation page,
-   * or here in an app that makes the change itself.
-   */
+  /** Allows the web app to use the organization's model. */
   async function allowOnWeb() {
     if (saving || !canAllow()) return;
     const { name } = organization();
     const { service } = organizationStatus.model;
     const question = `Allow the web app to use the model of ${name}? Its server then receives the ${service} key for each review, and does not save it. This applies to every member.`;
-    if (!confirmation.host() && !window.confirm(question)) return;
+    if (!window.confirm(question)) return;
     const place = webModelOf(connections.organization.id);
     const body = JSON.stringify({ allowed: true, from: connections.organizationModel.id });
-    // In the click itself, which may open a tab.
-    const confirmed = confirmation.follow(request(place, { method: 'POST', body }));
     saving = true;
     $('settings-error').textContent = '';
-    $('model-status').textContent = confirmation.host()
-      ? `Waiting for your answer on ${confirmation.host()}…`
-      : 'Saving…';
+    $('model-status').textContent = 'Saving…';
     render();
-    const failure = await confirmed.then(
+    const failure = await request(place, { method: 'POST', body }).then(
       () => null,
       error => error,
     );

@@ -83,12 +83,11 @@ function fakeGitHub() {
 }
 
 /**
- * The routes over a project; shared false: no project is configured. page is the address of the
- * confirmation page, when there is one. onAccessChanged as on a server.
+ * The routes over a project; shared false: no project is configured. onAccessChanged as on a server.
  */
 async function setup(
   t,
-  { signIn = 'github', launch, shared = true, page, onAccessChanged, ...options } = {},
+  { signIn = 'github', launch, shared = true, onAccessChanged, ...options } = {},
 ) {
   const project = await startOrganizationsProject(t, options);
   const { stub } = project;
@@ -119,7 +118,6 @@ async function setup(
     client,
     organizations,
     lookup: createGitHubLookup({ fetchImpl: github.fetchImpl }),
-    page,
     onAccessChanged,
     now,
     log,
@@ -282,6 +280,9 @@ const gone = code => ({ status: 403, body: { code: '42501', message: `${code}: y
 const BUSY = Object.freeze({ status: 500, body: { code: '55P03', message: 'lock timeout' } });
 
 describe('Feature: who is in the organization', () => {
+  /** Of a member whom nobody had to confirm. */
+  const NOBODY = { confirmedBy: null, confirmedAt: null, confirmedOnWeb: null };
+
   it('Scenario: Given an administrator, when the list is read, then it holds everyone, the open invitations, numbers as text, and nothing of whose account a waiting person is', async t => {
     const context = await inAcme(t);
     const { project, acme, org } = context;
@@ -311,6 +312,7 @@ describe('Feature: who is in the organization', () => {
           paused: false,
           you: false,
           confirmed: true,
+          ...NOBODY,
         },
         {
           githubId: OCTOCAT.githubId,
@@ -324,6 +326,7 @@ describe('Feature: who is in the organization', () => {
           paused: false,
           you: true,
           confirmed: true,
+          ...NOBODY,
         },
         {
           githubId: null,
@@ -337,6 +340,7 @@ describe('Feature: who is in the organization', () => {
           paused: false,
           you: false,
           confirmed: null,
+          ...NOBODY,
         },
       ],
     );
@@ -412,6 +416,7 @@ describe('Feature: who is in the organization', () => {
       paused: null,
       you: true,
       confirmed: true,
+      ...NOBODY,
     });
     assert.deepEqual([members[1].githubId, members[1].login, members[1].via], [null, null, null]);
     failNext(context, MEMBERS, { status: 200, body: { members: 'none' } });
@@ -427,9 +432,8 @@ describe('Feature: an administrator confirms a role that was given in the web ap
     ...members.map(({ login, confirmed }) => [login, confirmed]),
   ];
   const [alice, octocat, bob] = [ALICE_GITHUB, OCTOCAT, BOB_GITHUB].map(({ login }) => login);
-  const PAGE = 'https://confirm.example.com/';
-  const withBob = async (t, role, options) => {
-    const context = await inAcme(t, role, options);
+  const withBob = async (t, role) => {
+    const context = await inAcme(t, role);
     context.project.member(context.acme, BOB_GITHUB, 'analyst', { confirmed: false });
     const { org: organization, post } = context;
     const confirm = (role = 'analyst', member = { githubId: BOB_GITHUB.githubId }) =>
@@ -441,10 +445,15 @@ describe('Feature: an administrator confirms a role that was given in the web ap
     const context = await withBob(t);
     const before = done(await context.get(context.org));
     assert.deepEqual(confirmedIn(before), [true, [alice, true], [octocat, true], [bob, false]]);
-    for (let again = 0; again < 2; again++)
-      assert.deepEqual(confirmedIn(done(await context.confirm())), [
+    for (let again = 0; again < 2; again++) {
+      const after = done(await context.confirm());
+      assert.deepEqual(confirmedIn(after), [
         ...[true, [alice, true], [octocat, true], [bob, true]],
       ]);
+      const { confirmedBy, confirmedAt, confirmedOnWeb } = after.members.at(-1);
+      assert.deepEqual([confirmedBy.login, confirmedOnWeb], [octocat, false]);
+      assert.ok(Date.parse(confirmedAt));
+    }
     assert.deepEqual(
       callsOf(context, CONFIRM).map(({ body }) => body),
       Array(2).fill({
@@ -455,35 +464,6 @@ describe('Feature: an administrator confirms a role that was given in the web ap
       context.project.events.filter(({ kind }) => kind === 'member_confirmed').length,
       1,
     );
-  });
-
-  it('Scenario: Given the confirmation page, when an administrator confirms the role they see, then it is asked for there, and nobody is confirmed yet', async t => {
-    const { project, org, get, confirm } = await withBob(t, undefined, { page: PAGE });
-    const { organization } = done(await get(org));
-    assert.deepEqual([organization.confirmsOnPage, organization.confirmationPage], [true, PAGE]);
-    const { confirmation } = done(await confirm());
-    const [[id, { kind, values }]] = [...project.confirmationRequests];
-    assert.equal(confirmation.link, `${PAGE}#${id}`);
-    const member = BOB_GITHUB.githubId;
-    assert.deepEqual([kind, { ...values }], ['confirm_member', { member, role: 'analyst' }]);
-    assert.deepEqual(confirmedIn(done(await get(org))).at(-1), [bob, false]);
-  });
-
-  it('Scenario: Given the confirmation page and a project that does not say whether it knows it, when the list is read, then it is there, and confirming tells the failure', async t => {
-    const context = await withBob(t, undefined, { page: PAGE });
-    const { org, get, confirm, project, logs } = context;
-    failNext(context, 'threatlint_confirmation_state', DOWN);
-    assert.equal('confirmsOnPage' in done(await get(org)).organization, false);
-    assert.equal(logs.length, 1);
-    failNext(context, 'threatlint_confirmation_state', DOWN);
-    assert.equal((await confirm()).status, 503);
-    // Never by itself instead: whoever set up the page wants it asked there.
-    assert.equal(
-      project.events.some(({ kind }) => kind === 'member_confirmed'),
-      false,
-    );
-    project.confirmationRequests = null;
-    assert.deepEqual(confirmedIn(done(await confirm())).at(-1), [bob, true]);
   });
 
   it('Scenario: Given another role by now, somebody who waits or is no member, or no role, when they are confirmed, then it is refused and nobody is', async t => {

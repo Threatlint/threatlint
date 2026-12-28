@@ -11,7 +11,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { SupabaseError } = require('../lib/shared-library/client.cjs');
-const { createProjectLink } = require('../lib/web-organizations/project-link.cjs');
+const { createProjectLink, WEB_CHANGES } = require('../lib/web-organizations/project-link.cjs');
 const { SKIP, supabaseDatabase, gatewayPools } = require('./helpers/supabase-pg.cjs');
 const { until } = require('./helpers/organization-library.cjs');
 
@@ -81,17 +81,16 @@ describe('Feature: a call of the project', () => {
     const { link, seen } = linked(t, { answer: () => ({ done: true }) });
     const alice = link.forPerson(ALICE);
     const org = "org_a'); drop table people; --";
-    assert.deepEqual(await alice.rpc('threatlint_set_role', { p_org: org, p_role: 'viewer' }), {
-      done: true,
-    });
+    const asked = { p_org: org, p_github_id: BOB };
+    assert.deepEqual(await alice.rpc('threatlint_remove_member', asked), { done: true });
     await alice.syncPerson({ login: 'alice', name: null, freshAt: '2026-12-27T12:00:00.000Z' });
     await alice.syncPerson();
     assert.deepEqual(
       seen.queries.map(({ text, values, pool }) => [text, values, pool]),
       [
         [
-          'SELECT public.threatlint_gw_set_role(p_actor => $1::bigint, p_org => $2::text, p_role => $3::text) AS result',
-          [ALICE, org, 'viewer'],
+          'SELECT public.threatlint_gw_remove_member(p_actor => $1::bigint, p_org => $2::text, p_github_id => $3::bigint) AS result',
+          [ALICE, org, BOB],
           'threatlint-web-work',
         ],
         ...[
@@ -106,30 +105,18 @@ describe('Feature: a call of the project', () => {
     );
   });
 
-  it('Scenario: Given a request for the confirmation page, or the history of a connection, when it is asked for, then every value is a parameter of its type', async t => {
+  it('Scenario: Given the history of a connection, when it is asked for, then every value is a parameter of its type', async t => {
     const { link, seen } = linked(t, { answer: () => ({}) });
     const alice = link.forPerson(ALICE);
     const id = '6f1c1f0e-3b1a-4d7e-9a51-0c2b7c1f4e11';
-    const values = { integration: id };
-    await alice.rpc('threatlint_request_confirmation', {
-      ...{ p_org: 'org_a', p_kind: 'remove_connection', p_values: values },
-    });
-    await alice.rpc('threatlint_decline_confirmation', { p_org: 'org_a', p_request: id });
     await alice.rpc('threatlint_integration_history', { p_org: 'org_a', p_integration: id });
     assert.deepEqual(
       seen.queries.map(({ text, values }) => [text.slice('SELECT public.'.length), values]),
       [
         [
-          'threatlint_gw_request_confirmation(p_actor => $1::bigint, p_org => $2::text, p_kind => $3::text, p_values => $4::jsonb) AS result',
-          [ALICE, 'org_a', 'remove_connection', values],
-        ],
-        ...[
-          ['decline_confirmation', 'p_request'],
-          ['integration_history', 'p_integration'],
-        ].map(([name, argument]) => [
-          `threatlint_gw_${name}(p_actor => $1::bigint, p_org => $2::text, ${argument} => $3::uuid) AS result`,
+          'threatlint_gw_integration_history(p_actor => $1::bigint, p_org => $2::text, p_integration => $3::uuid) AS result',
           [ALICE, 'org_a', id],
-        ]),
+        ],
       ],
     );
   });
@@ -144,18 +131,8 @@ describe('Feature: a call of the project', () => {
       'threatlint_access',
       'threatlint_github_ticket',
       'threatlint_web_model_ticket',
-      // Allowing it and confirming a person need the person: here they can only be asked for.
       'threatlint_set_web_model',
-      'threatlint_confirm_member',
       'threatlint_use_integration',
-      'threatlint_confirm',
-      'threatlint_confirmation',
-      'threatlint_confirmation_secrets',
-      // So does every change of connections, the model and settings.
-      'threatlint_save_integration',
-      'threatlint_remove_integration',
-      'threatlint_set_default_integration',
-      'threatlint_set_organization_model',
       'threatlint_set_setting',
       'threatlint_constructor',
       'members',
@@ -167,7 +144,7 @@ describe('Feature: a call of the project', () => {
       await assert.rejects(alice.rpc('threatlint_members', args), TypeError);
     const open = { action: 'open', organization: 'org_a', purpose: 'review' };
     for (const change of [
-      ...[{ action: 'check' }, { action: 'seal' }, { action: 'status' }],
+      ...[{ action: 'check' }, { action: 'change' }, { action: 'status' }],
       ...[{ purpose: 'check' }, { purpose: undefined }, { organization: undefined }],
     ])
       await assert.rejects(
@@ -414,6 +391,113 @@ describe('Feature: opening the model that an organization allows on the web', ()
   });
 });
 
+describe('Feature: a change with the person’s own sign-in', () => {
+  const TOKEN = ['signed', 'in', 'for', 'alice'].join('.');
+  const INVOKED = 'threatlint-credentials';
+  const typed = ['typed', 'secret'].join('-');
+  const sealing = {
+    ...{ action: 'seal', organization: 'org_a', integration: 'x', provider: 'claude' },
+    ...{ fields: {}, secrets: { apiKey: typed } },
+  };
+
+  it('Scenario: Given each change, when a module makes it, then the credential service gets it with the token, and the database login is never asked', async t => {
+    const { link, seen } = linked(t, { service: () => ({ done: true }) });
+    const alice = link.forPerson(ALICE);
+    for (const [name, keys] of Object.entries(WEB_CHANGES)) {
+      const values = Object.fromEntries(keys.map(key => [key, `${key} of ${name}`]));
+      const args = { p_org: 'org_a', ...values };
+      const answer = await alice.rpc(`threatlint_${name}`, args, { token: TOKEN });
+      assert.deepEqual(answer, { done: true });
+      const { url, headers, body } = seen.service.at(-1);
+      assert.equal(url, `${CONFIG.url}/functions/v1/threatlint-credentials-web`);
+      assert.equal(headers.get('authorization')?.includes(TOKEN) ?? false, false);
+      assert.deepEqual(body, {
+        ...{ action: 'change', organization: 'org_a', personToken: TOKEN },
+        ...{ change: name, values },
+      });
+      for (const wrong of [{ p_actor: BOB }, { p_more: 1 }])
+        await assert.rejects(
+          alice.rpc(`threatlint_${name}`, { ...args, ...wrong }, { token: TOKEN }),
+          TypeError,
+        );
+    }
+    await alice.invoke(INVOKED, sealing, { token: TOKEN });
+    assert.deepEqual(seen.service.at(-1).body, { ...sealing, personToken: TOKEN });
+    assert.equal(seen.queries.length, 0);
+    assert.equal(seen.service.length, Object.keys(WEB_CHANGES).length + 1);
+  });
+
+  it('Scenario: Given no token, when a change is made or a key is typed, then a new sign-in is asked for, and nothing is sent', async t => {
+    const { link, seen } = linked(t);
+    const alice = link.forPerson(ALICE);
+    for (const token of [undefined, null, ''])
+      for (const work of [
+        alice.rpc('threatlint_set_github_role', { p_org: 'org_a', p_role: 'viewer' }, { token }),
+        alice.invoke(INVOKED, sealing, { token }),
+      ])
+        assert.deepEqual(await failed(work), ['refused', 'sign_in_again']);
+    assert.deepEqual([seen.queries.length, seen.service.length], [0, 0]);
+  });
+
+  for (const [what, said, expected, ofSealing = expected] of [
+    [
+      'is not there',
+      { status: 404, code: 'NOT_FOUND', message: 'Requested function was not found' },
+      ['refused', 'sign_in_not_configured'],
+    ],
+    [
+      'knows only tickets',
+      {
+        ...{ status: 403, code: '42501' },
+        message: 'forbidden: this ticket is not valid; ask for a new one',
+      },
+      ['refused', 'sign_in_not_configured'],
+    ],
+    [
+      'takes no old sign-in',
+      { status: 403, code: 'P0001', message: 'sign_in_again: sign in again' },
+      ['refused', 'sign_in_again'],
+    ],
+    [
+      'has no key of the project',
+      { status: 503, code: 'P0001', message: 'not_configured: no key' },
+      ['refused', 'sign_in_not_configured'],
+      ['refused', 'not_configured'],
+    ],
+    [
+      'heard nothing from the database',
+      { status: 503, code: 'P0001', message: 'unavailable: no answer' },
+      ['unavailable', 'not_answered'],
+      ['refused', 'unavailable'],
+    ],
+    [
+      'repeats what it was sent',
+      ({ personToken, secrets }) => ({
+        ...{ status: 403, code: '42501' },
+        message: `forbidden: ${personToken} ${secrets?.apiKey}`,
+      }),
+      ['forbidden', 'forbidden'],
+    ],
+  ])
+    it(`Scenario: Given a service that ${what}, when a change is made or a key is typed, then the modules hear why, and neither the token nor the key is in it`, async t => {
+      const { link } = linked(t, {
+        service: body => (typeof said === 'function' ? said(body) : said),
+      });
+      const alice = link.forPerson(ALICE);
+      const options = { token: TOKEN };
+      const works = [
+        alice.rpc('threatlint_remove_integration', { p_org: 'org_a', p_integration: 'x' }, options),
+        alice.invoke(INVOKED, sealing, options),
+      ];
+      const errors = await Promise.all(works.map(work => work.catch(error => error)));
+      assert.deepEqual(
+        errors.map(({ kind, code }) => [kind, code]),
+        [expected, ofSealing],
+      );
+      assert.doesNotMatch(errors.map(({ stack }) => stack).join(), new RegExp(`${TOKEN}|${typed}`));
+    });
+});
+
 describe('Feature: the same link on PostgreSQL', () => {
   it(
     'Scenario: Given the gateway’s role, when two people use one link, then each is who they are, times are UTC, a refusal keeps the connection, and a call that takes too long is given up',
@@ -452,9 +536,7 @@ describe('Feature: the same link on PostgreSQL', () => {
       try {
         await holder.query('BEGIN');
         await holder.query('SELECT 1 FROM threatlint_private.organizations FOR UPDATE');
-        const late = alice.rpc('threatlint_set_role', {
-          ...{ ...here, p_github_id: ALICE, p_role: 'viewer' },
-        });
+        const late = alice.rpc('threatlint_remove_member', { ...here, p_github_id: BOB });
         assert.deepEqual(await failed(late), ['unavailable', '57014']);
         assert.equal((await alice.access(acme.id)).role, 'administrator', 'nobody waits for it');
       } finally {

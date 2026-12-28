@@ -28,6 +28,7 @@ const { createMembership, pausedAccess } = require('./lib/gateway/membership.cjs
 const { createOrganizationModels } = require('./lib/gateway/organization-models.cjs');
 const { createOrganizationPlaces } = require('./lib/gateway/organization-place.cjs');
 const { createWebConnections } = require('./lib/gateway/organization-connections.cjs');
+const { createKeptTokens } = require('./lib/gateway/kept-tokens.cjs');
 const { createGithubFreshness } = require('./lib/gateway/github-freshness.cjs');
 const {
   registerOrganizationRoutes,
@@ -39,7 +40,6 @@ const {
   ORGANIZATIONS_ENV,
   DATABASE_URL_ENV,
 } = require('./lib/web-organizations/config.cjs');
-const { CONFIRM_URL_ENV } = require('./lib/shared-library/config.cjs');
 const { createProjectLink } = require('./lib/web-organizations/project-link.cjs');
 const { createGitHubNames } = require('./lib/web-organizations/github-number.cjs');
 const { createModuleSets } = require('./lib/web-organizations/module-sets.cjs');
@@ -93,12 +93,6 @@ function createWebApp(options = {}) {
   // Organizations in the team library's Supabase project (lib/web-organizations/config.cjs), or null: they
   // are Auth0's. { config } from main(); tests add the link's transports, the GitHub lookup and the clock.
   const shared = options.webOrganizations || null;
-  // The page is what this server cannot act for, so it is never on this server's own host.
-  const page = shared?.config.confirmUrl ?? null;
-  if (page && new URL(page).hostname === origin.hostname)
-    throw new Error(
-      `${CONFIRM_URL_ENV} must name another host than THREATLINT_WEB_ORIGIN: the confirmation page is not part of the web app (docs/web-app.md).`,
-    );
   const authShutdown = new AbortController();
   const tenantOrigin = `https://${configuration.domain}`;
   const csp = `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss: ${tenantOrigin}; frame-src ${tenantOrigin}; worker-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
@@ -154,6 +148,7 @@ function createWebApp(options = {}) {
     membership = null,
     models = null,
     connections = null,
+    kept = null,
     freshness = null;
   // Settles once the organization records are brought up to date at startup (never rejects).
   let recordsStartup = Promise.resolve();
@@ -193,11 +188,13 @@ function createWebApp(options = {}) {
   }
   try {
     companies = createCompanies({ companies: options.companies, directory, documents });
+    if (shared) kept = createKeptTokens({ isLive: hash => auth.isLive(hash), now: options.now });
     auth = createAuth({
       directory,
       sessionTtlMs: options.sessionTtlMs,
       now: options.now,
       documents,
+      onSessionEnded: kept?.ended,
     });
     if (shared) {
       if (companies.list().length)
@@ -212,7 +209,7 @@ function createWebApp(options = {}) {
       models = createOrganizationModels({
         ...{ link, places: inOrganizations, project: config.host, log: logLine },
       });
-      connections = createWebConnections({ places: inOrganizations, page, log: logLine });
+      connections = createWebConnections({ places: inOrganizations, log: logLine });
     }
     access = createAccessControl({
       directory,
@@ -320,6 +317,7 @@ function createWebApp(options = {}) {
       });
   } catch (error) {
     void link?.close();
+    kept?.close();
     release();
     throw error;
   }
@@ -393,7 +391,7 @@ function createWebApp(options = {}) {
     const lookup = shared.lookup || createGitHubLookup();
     sets = createModuleSets({
       ...{ link, lookup, names: createGitHubNames({ lookup }), project: shared.config.host },
-      page,
+      tokenOf: kept.tokenOf,
       onAccessChanged: organizationId => live.recheck(organizationId),
       pausedText: name => pausedAccess(name).message,
       log: logLine,
@@ -435,8 +433,8 @@ function createWebApp(options = {}) {
   app.use('/internal', (_req, res) => res.status(404).json({ error: 'Not found' }));
   if (shared)
     registerOrganizationRoutes(app, {
-      ...{ auth, live, membership, models, connections, sets, endSet, limit, isClosing, secure },
-      ...{ project: shared.config.host, log: logLine, places },
+      ...{ auth, live, membership, models, connections, kept, sets, endSet, limit, isClosing },
+      ...{ project: shared.config.host, log: logLine, places, secure },
       ...{ auth0Router, clientId: configuration.clientId, tenantOrigin },
       auth0Failures: () => auth0Failures,
     });
@@ -462,6 +460,12 @@ function createWebApp(options = {}) {
     secure,
     organizationsInSupabase: Boolean(shared),
     sessionEnded: endSet,
+    ...(kept
+      ? {
+          sessionStarted: ({ tokenHash, expiresAt }, signIn) =>
+            kept.keep(tokenHash, { ...signIn, expiresAt }),
+        }
+      : {}),
     supabaseUsers:
       supabaseProject &&
       createSupabaseUsers({
@@ -646,6 +650,7 @@ function createWebApp(options = {}) {
     closing = true;
     authShutdown.abort();
     models?.close();
+    kept?.close();
     stopSweep();
     closeTunnels();
     // Then in this order, each step even when an earlier one rejected; the lock is released last and

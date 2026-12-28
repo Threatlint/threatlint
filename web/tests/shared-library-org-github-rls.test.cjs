@@ -31,6 +31,7 @@ const {
   uploadAs,
   SKIP,
   GATEWAY_ROLE,
+  SERVICE_ROLE,
   ANON_ROLE,
 } = require('./helpers/supabase-pg.cjs');
 
@@ -54,10 +55,6 @@ const PEOPLE = Object.freeze([ALICE, BOB, CAROL, DAVE, OCTOCAT, HUBOT, MONA]);
 const APP = 424242;
 const CORP = Object.freeze({ id: 9001, login: 'acme-corp', installation: 7001 });
 const LABS = Object.freeze({ id: 9002, login: 'beta-labs', installation: 7002 });
-const SERVICE_ROLE = Object.freeze({
-  role: 'service_role',
-  claims: Object.freeze({ role: 'service_role' }),
-});
 
 const TABLES = Object.freeze(['github_checks', 'github_links', 'github_scans']);
 const TYPES = Object.freeze({

@@ -6,9 +6,9 @@
  * No test reaches a real project.
  *
  * It copies deploy/supabase/migrations/0005_threatlint_organization_data.sql and
- * 0009_threatlint_organization_model.sql, and the rule of 0012_threatlint_confirmed_configuration.sql:
- * each function below names the SQL function it follows and keeps the order of its checks, its codes,
- * texts, events and answer keys. Change them together;
+ * 0009_threatlint_organization_model.sql, the rule of 0012_threatlint_confirmed_configuration.sql and the
+ * two lists of 0013_threatlint_web_changes.sql: each function below names the SQL function it follows and
+ * keeps the order of its checks, its codes, texts, events and answer keys. Change them together;
  * helpers/organizations-conformance.cjs runs both sides. The providers with their fields and what their
  * secrets are bound to come from the code's own table, which the suite of 0009 compares with the
  * database's; that of 0005 compares SETTING_NAMES.
@@ -70,6 +70,15 @@ const CONFIGURATION_CHANGES = new Set([
   'setting_set',
   'organization_model_set',
 ]);
+/** The events that 0013 adds to the history of a connection. */
+const MODEL_EVENTS = new Set([
+  ...[
+    'organization_model_set',
+    'organization_model_cleared',
+    'web_model_allowed',
+    'web_model_ended',
+  ],
+]);
 const URL_FIELDS = new Set(['baseUrl', 'instance', 'repositoryUrl']);
 const ADDRESS = /^https?:\/\/[^/?#\\@\s]+([/?#]|$)/i;
 const WITH_USER = /^\s*[a-z][a-z0-9+.-]*:[/\\]*[^/?#]*@/i;
@@ -90,7 +99,7 @@ const isSealed = value =>
 /** The operations of 0005 and 0009 on a fake project; tools are the helpers of 0004's SQL that it has. */
 function organizationData(project, tools) {
   const { deny, refuse, memberRole, requireAdministrator, logEvent, personRef, cleanText } = tools;
-  const { timestamp, requireConfirmedRole } = tools;
+  const { timestamp, requireConfirmedRole, appOf } = tools;
   const integrations = new Map();
   const settings = [];
   Object.assign(project, {
@@ -132,7 +141,7 @@ function organizationData(project, tools) {
   }
 
   /**
-   * require_confirmed_configurator, of somebody who administers and is signed in: the fake has no gateway
+   * require_confirmed_configurator, of somebody who administers and is signed in: the gateway has no
    * functions that change the configuration. An operation calls it before it changes anything; in the SQL
    * it comes with the event of the change, and undoes it.
    */
@@ -258,8 +267,21 @@ function organizationData(project, tools) {
       addModel(context, row.org_id, null, row.id);
   }
 
+  /** The removed of op_integrations */
+  const removedOf = (orgId, now) =>
+    [...integrations.values()]
+      .filter(row => row.org_id === orgId && row.deleted_at !== null)
+      .filter(row => row.deleted_at > now - 90 * DAY)
+      .sort((a, b) => b.deleted_at - a.deleted_at || compare(a.id, b.id))
+      .slice(0, 20)
+      .map(row => ({
+        ...{ id: row.id, provider: row.provider, name: currentOf(row).name },
+        ...{ by: personRef(row.deleted_by), at: timestamp(row.deleted_at) },
+        app: appOf(row.deleted_at, { integration_id: row.id }),
+      }));
+
   /** op_integrations */
-  function list({ actor }, { p_org: orgId }) {
+  function list({ actor, now }, { p_org: orgId }) {
     memberRole(actor, orgId);
     const member = [...project.memberships.values()].find(
       row => row.org_id === orgId && row.github_id === actor && row.ended_at === null,
@@ -271,6 +293,7 @@ function organizationData(project, tools) {
         .filter(row => row.org_id === orgId && row.deleted_at === null)
         .map(entryOf)
         .sort((a, b) => compare(a.name.toLowerCase(), b.name.toLowerCase()) || compare(a.id, b.id)),
+      ...(project.webChanges ? { removed: removedOf(orgId, now) } : {}),
     };
   }
 
@@ -480,12 +503,16 @@ function organizationData(project, tools) {
         })),
       ...project.events
         .filter(
-          event => event.integration_id === id && /^integration_(default|removed)/.test(event.kind),
+          event =>
+            event.integration_id === id &&
+            (/^integration_(default|removed)/.test(event.kind) ||
+              (project.webChanges && MODEL_EVENTS.has(event.kind))),
         )
         .map(event => ({
           at: tools.micros(event),
           by: String(event.actor),
           step: 3,
+          event: event.id,
           kind: event.kind.replace('integration_', ''),
         })),
     ];
@@ -494,11 +521,18 @@ function organizationData(project, tools) {
       provider: row.provider,
       name: currentOf(row).name,
       entries: entries
-        .sort((a, b) => b.at - a.at || b.step - a.step || compare(a.secret ?? '~', b.secret ?? '~'))
+        .sort(
+          (a, b) =>
+            b.at - a.at ||
+            b.step - a.step ||
+            (b.event ?? 0) - (a.event ?? 0) ||
+            compare(a.secret ?? '~', b.secret ?? '~'),
+        )
         .slice(0, 200)
-        .map(({ at, by, step: _step, ...rest }) => ({
+        .map(({ at, by, step: _step, event: _event, ...rest }) => ({
           at: timestamp(at),
           by: personRef(by),
+          ...(project.webChanges ? { app: appOf(at, { integration_id: id }) } : {}),
           ...rest,
         })),
     };

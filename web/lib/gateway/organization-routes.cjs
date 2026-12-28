@@ -8,16 +8,16 @@
  *   registerOrganizationRoutes(app, …)   before the account routes and the session gate:
  *     /auth/organizations, /auth/invitations   409 organizations_moved: those were Auth0's
  *     /api/shared-library/…   the status and the steps of ../routes/shared-status.cjs,
- *       shared-organizations.cjs, shared-members.cjs, shared-github-access.cjs, shared-connections.cjs and
- *       shared-confirmations.cjs. They need a session,
- *       and no membership: who is paused or suspended must still see that, and open another organization.
- *       The project checks the membership and the role in every call. Every other path below it is 404, so
- *       none reaches a worker. The answers about a GitHub organization also say how many places this
- *       server has. Connecting one needs the person's own fresh sign-in as well (provePerson() below)
+ *       shared-organizations.cjs, shared-members.cjs, shared-github-access.cjs and shared-connections.cjs.
+ *       They need a session, and no membership: who is paused or suspended must still see that, and open
+ *       another organization. The project checks the membership and the role in every call. Every other
+ *       path below it is 404, so none reaches a worker. The answers about a GitHub organization also say
+ *       how many places this server has. Connecting one needs the person's own fresh sign-in as well
+ *       (provePerson() below). Every other step that changes a connection, or says who may do what, needs
+ *       the sign-in of the last hours that kept-tokens.cjs has: else it is 403 sign_in_again, and the
+ *       page sends it once more with a new one (renewSignIn() below)
  *     POST /api/shared-library/organizations/web-model/stop   { organization }: an administrator ends the
  *       use of the organization's model in the web app (organization-models.cjs)
- *     No route here confirms anything. To confirm a member, to allow the model and to change a connection
- *     make a request, which the person confirms on the confirmation page (organization-connections.cjs)
  *   registerOrganizationAccess(app, { access, models })   after the gate: GET /api/access, 409 for all below
  *     it, and GET /api/organization-model for a person with an organization
  *
@@ -38,9 +38,10 @@ const { registerSharedStatusRoutes } = require('../routes/shared-status.cjs');
 const { registerSharedOrganizationRoutes } = require('../routes/shared-organizations.cjs');
 const { registerSharedMemberRoutes } = require('../routes/shared-members.cjs');
 const { registerSharedGithubAccessRoutes } = require('../routes/shared-github-access.cjs');
-const { registerSharedConfirmationRoutes } = require('../routes/shared-confirmations.cjs');
 const { addConnectionRoutes } = require('../routes/shared-connections.cjs');
 const { routeSteps } = require('../shared-library/route-step.cjs');
+const { signInToChange } = require('../shared-library/organizations.cjs');
+const { KEPT_SECONDS, MAX_TOKEN } = require('./kept-tokens.cjs');
 const { profileChanged } = require('./live-sessions.cjs');
 const { pausedAccess } = require('./membership.cjs');
 
@@ -60,8 +61,6 @@ const READS = { organizations: ['refresh'], members: ['list', 'find'], githubAcc
  */
 const FRESH_SECONDS = 4 * 60;
 const AHEAD_SECONDS = 60;
-/** The service takes no longer token. */
-const MAX_TOKEN = 8 * 1024;
 
 const refusal = (message, status, code) => Object.assign(new HttpError(message, status), { code });
 
@@ -79,6 +78,7 @@ function registerOrganizationRoutes(
     membership,
     models,
     connections,
+    kept,
     sets,
     endSet,
     limit,
@@ -119,18 +119,18 @@ function registerOrganizationRoutes(
   }
 
   /**
-   * To connect a GitHub organization the person has to be there: they send an access token of a sign-in
-   * that they have just made, which goes on as req.personToken. It is checked before a ticket is asked
-   * for, so a wrong one uses up none of their tries. Only the claims of the verified token are looked at.
-   * 403 and not 401: the session goes on, and the page must not leave for the sign-in page.
+   * { token, claims } of the access token that a request brings, once it is verified: a sign-in of the
+   * session's own person that is at most maxSeconds old. Only the claims of the verified token are looked
+   * at. Else refuse() makes the refusal, which is refuse(message) for one of another account: then says
+   * what to do once the right one is there.
    */
-  async function provePerson(req, _res, next) {
+  async function signInOf(req, { maxSeconds, refuse, then }) {
     const [scheme, token, ...more] = req.headers.authorization?.split(' ') ?? [];
     const isBearer = scheme?.toLowerCase() === 'bearer' && token && !more.length;
-    if (!isBearer || token.length > MAX_TOKEN) throw signInAgain();
+    if (!isBearer || token.length > MAX_TOKEN) throw refuse();
     const failures = auth0Failures();
     const claims = await req.auth0.client.verifyAccessToken({ accessToken: token }).catch(() => {
-      if (auth0Failures() === failures) throw signInAgain();
+      if (auth0Failures() === failures) throw refuse();
       log('Organizations: a sign-in could not be checked, as the sign-in service did not answer.');
       throw refusal(
         'Your sign-in could not be checked just now. Try again shortly.',
@@ -141,17 +141,40 @@ function registerOrganizationRoutes(
     const age = Date.now() / 1000 - claims.iat;
     const isFreshSignIn =
       Number.isSafeInteger(claims.iat) &&
-      age <= FRESH_SECONDS &&
+      age <= maxSeconds &&
       age >= -AHEAD_SECONDS &&
       String(claims.scope).split(' ').includes('openid') &&
       signInClaimsAccepted(claims, { issuer: `${tenantOrigin}/`, clientId });
-    if (!isFreshSignIn) throw signInAgain();
+    if (!isFreshSignIn) throw refuse();
     const own = auth.identity(req.threatlintSession.user.id);
     if (claims.iss !== own?.issuer || claims.sub !== own.subject)
-      throw signInAgain(
-        'You signed in with another GitHub account. Switch to the one you use here on github.com, then choose Connect again.',
+      throw refuse(
+        `You signed in with another GitHub account. Switch to the one you use here on github.com, then ${then}.`,
       );
+    return { token, claims };
+  }
+
+  /**
+   * To connect a GitHub organization the person has to be there: they send the token of a sign-in that they
+   * have just made, which goes on as req.personToken. It is checked before a ticket is asked for, so a
+   * wrong one uses up none of their tries.
+   */
+  async function provePerson(req, _res, next) {
+    const { token } = await signInOf(req, {
+      ...{ maxSeconds: FRESH_SECONDS, refuse: signInAgain, then: 'choose Connect again' },
+    });
     req.personToken = token;
+    next();
+  }
+
+  /** A request that was refused sign_in_again comes back with a new sign-in: that one is kept from now on. */
+  async function renewSignIn(req, _res, next) {
+    if (req.headers.authorization === undefined) return next();
+    const { tokenHash, expiresAt } = req.threatlintSession;
+    const signIn = await signInOf(req, {
+      ...{ maxSeconds: KEPT_SECONDS, refuse: signInToChange, then: 'try again' },
+    });
+    kept.keep(tokenHash, { ...signIn, expiresAt });
     next();
   }
 
@@ -286,18 +309,21 @@ function registerOrganizationRoutes(
   app.use(SHARED, admit, express.json({ limit: '8kb' }));
   // The router only attaches the client that verifies.
   app.post(`${SHARED}/github-access/connect`, auth0Router, provePerson);
+  app.use(
+    ['connections', 'members', 'github-access/role'].map(part => `${SHARED}/${part}`),
+    ...[auth0Router, renewSignIn],
+  );
   registerSharedStatusRoutes(app, { sharedFor });
   registerSharedOrganizationRoutes(app, { sharedFor, log });
   registerSharedMemberRoutes(app, { sharedFor, log });
   registerSharedGithubAccessRoutes(app, { sharedFor, log });
   // These take no turn of the session: none of them changes which organization is open.
-  const serviceFor = req => connections.serviceFor(req.threatlintSession.user);
-  registerSharedConfirmationRoutes(app, { sharedFor: serviceFor, log });
+  const serviceFor = ({ threatlintSession: { user, tokenHash } }) =>
+    connections.serviceFor(user, kept.tokenOf(tokenHash));
   const connectionRoutes = express.Router();
   addConnectionRoutes(connectionRoutes, {
     step: routeSteps(serviceFor, log),
     openId: req => req.threatlintSession.user.company?.organizationId,
-    listsModels: false,
     shown: configuration => configuration,
   });
   app.use(SHARED, connectionRoutes);

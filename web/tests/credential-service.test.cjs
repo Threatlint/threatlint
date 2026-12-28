@@ -3,13 +3,16 @@
 /**
  * Feature: the credential service of a project (deploy/supabase/functions/threatlint-credentials) is
  * the only place that opens an organization's saved secrets, and only for whom the database lets it. The
- * second feature is its entrance for the web app (threatlint-credentials-web), which takes only a ticket,
- * and the third the one for the confirmation page (threatlint-credentials-page), which seals only for
- * what the database says of a request. It runs here in Node with the database of helpers/supabase-orgs-fake.cjs; nothing leaves the machine.
+ * second feature is its entrance for the web app (threatlint-credentials-web), which takes a ticket for a
+ * run and an administrator's own sign-in for a change, and the third how that lists the models of a key. It
+ * runs here in Node with the database of helpers/supabase-orgs-fake.cjs and the Auth0 tenant of
+ * helpers/auth0.cjs; nothing leaves the machine.
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { describe, it } = require('node:test');
 const { createRecordCodec } = require('../lib/organization-records/codec.cjs');
 const {
@@ -24,12 +27,13 @@ const {
   modelsModule,
 } = require('../scripts/credential-bindings.cjs');
 const {
+  DIRECTORY,
   KEY,
   codec,
   credentialService,
-  pageCredentialService,
   webCredentialService,
 } = require('./helpers/credential-service.cjs');
+const { createAuth0Fixture } = require('./helpers/auth0.cjs');
 const { SECRET_KEY } = require('./helpers/supabase-orgs-github-fake.cjs');
 const {
   ALICE_GITHUB,
@@ -44,7 +48,6 @@ const {
 } = require('./helpers/supabase-orgs-fake.cjs');
 
 const ID = 'cccccccc-0000-4000-8000-00000000000c';
-const OTHER_ID = 'dddddddd-0000-4000-8000-00000000000d';
 const SECRET = 'marker-ünïcode-4d1e';
 const FIELDS = Object.freeze({ baseUrl: 'https://acme.atlassian.net', project: 'SEC' });
 const JIRA = Object.freeze({
@@ -267,8 +270,34 @@ describe('Feature: the credential service for the web app', () => {
     message: 'forbidden: this ticket is not valid; ask for a new one',
   };
 
+  const HOURS = 60 * 60;
+  /** The real check of a sign-in to the web app, with a tenant of its own: { person, tokenOf }. */
+  async function signIn() {
+    const moduleOf = (name, file) =>
+      import(pathToFileURL(path.join(DIRECTORY, `../threatlint-${name}`, file)).href);
+    const { createPersonCheck } = await moduleOf('github-web', 'person-token.mjs');
+    const { MAX_SIGN_IN_SECONDS } = await moduleOf('credentials-web', 'service.mjs');
+    const tenant = createAuth0Fixture();
+    const { audience, clientId } = tenant.configuration;
+    return {
+      tenant,
+      person: createPersonCheck({
+        ...{ issuer: tenant.issuer, audience, clientId, maxAgeSeconds: MAX_SIGN_IN_SECONDS },
+        fetchImpl: (...call) => tenant.fetch(...call),
+      }),
+      /** An access token that the tenant gave the person age seconds ago. */
+      tokenOf({ githubId }, { age = 0, ...claims } = {}) {
+        const iat = Math.floor(Date.now() / 1000) - age;
+        return tenant.issue({
+          subject: `github|${githubId}`,
+          claims: { iat, exp: iat + 24 * HOURS, ...claims },
+        });
+      },
+    };
+  }
+
   /** Acme with an allowed model, whose key is sealed, and the function in front of its database. */
-  async function webProject(t, options) {
+  async function webProject(t) {
     const parts = await project(t);
     const { fake, acme, seal, save, logged } = parts;
     const { body } = await seal(ALICE_GITHUB, {
@@ -290,12 +319,20 @@ describe('Feature: the credential service for the web app', () => {
       });
       return rows[0].result.ticket;
     };
+    const { person, tokenOf, tenant } = await signIn();
     const calls = [];
+    /** What the model service was asked, which knows one model. */
+    const listed = [];
     const fetchImpl = (url, init) => {
+      if (!String(url).startsWith(PROJECT_URL)) {
+        listed.push([String(url), new Headers(init.headers).get('x-api-key')]);
+        return Promise.resolve(Response.json({ data: [{ id: 'model-a' }], has_more: false }));
+      }
       calls.push({ path: new URL(url).pathname, headers: { ...init.headers } });
       return fake.stub.fetchImpl(url, init);
     };
-    let handle = await webCredentialService(fetchImpl, options);
+    const configure = changed => webCredentialService(fetchImpl, { person, ...changed });
+    let handle = await configure({});
     async function ask(body, { headers = {}, method = 'POST' } = {}) {
       const response = await handle(
         new Request(`${PROJECT_URL}/functions/v1/threatlint-credentials-web`, {
@@ -308,10 +345,14 @@ describe('Feature: the credential service for the web app', () => {
       return { status: response.status, body: await response.json() };
     }
     return {
-      ...{ fake, logged, calls, ask, ticketFor, allow, openOnDesktop: parts.open },
+      ...{ fake, acme, logged, calls, listed, tenant, tokenOf, ask, ticketFor, allow },
+      openOnDesktop: parts.open,
       open: (ticket, more = {}) => ask({ action: 'open', ticket, purpose: 'review', ...more }),
+      /** What the administrator Alice asks for, or whoever `who` is: with a sign-in of now. */
+      signedIn: (body, who = ALICE_GITHUB) =>
+        ask({ personToken: tokenOf(who), organization: acme.id, ...body }),
       async configure(changed) {
-        handle = await webCredentialService(fetchImpl, changed);
+        handle = await configure(changed);
       },
     };
   }
@@ -349,7 +390,7 @@ describe('Feature: the credential service for the web app', () => {
       [await open(`${ticket}0`), 403, 'forbidden'],
       [await open([ticket]), 403, 'forbidden'],
       [await ask({ action: 'status', ticket }), 400, 'invalid'],
-      [await ask({ action: 'seal', ticket, purpose: 'review' }), 400, 'invalid'],
+      [await ask({ action: 'change', ticket, purpose: 'review' }), 400, 'invalid'],
       [await open(ticket, { purpose: 'test' }), 400, 'invalid'],
       [await open(ticket, { purpose: undefined }), 400, 'invalid'],
       [await ask(null, { method: 'GET' }), 405, 'invalid'],
@@ -411,166 +452,207 @@ describe('Feature: the credential service for the web app', () => {
     for (const secret of [first, second, SECRET, sealed, SECRET_KEY, KEY])
       assert.equal(text.includes(secret), false);
   });
+
+  describe('Rule: an administrator’s own sign-in, and nothing else, makes a change', () => {
+    const RENAMED = { ...MODEL, name: 'Renamed' };
+    const SEAL = { action: 'seal', integration: ID, provider: 'claude', fields: MODEL.fields };
+    const LIST = { action: 'models', integration: ID, provider: 'claude', fields: MODEL.fields };
+    const change = (name, values) => ({ action: 'change', change: name, values });
+    const RAISE = change('set_role', { p_github_id: CAROL_GITHUB.githubId, p_role: 'analyst' });
+
+    it('Scenario: Given an administrator’s sign-in when they seal a typed key and save it, whomever the request names, then the desktop app opens it, and the database was asked for them with the project’s key', async t => {
+      const { signedIn, calls, fake, acme, openOnDesktop } = await webProject(t);
+      const typed = `${SECRET} typed`;
+      const naming = { p_actor: 1, actor: 1, githubId: 1 };
+      const sealed = await signedIn({ ...SEAL, ...naming, secrets: { apiKey: typed } });
+      assert.equal(sealed.status, 200, JSON.stringify(sealed.body));
+      const saved = await signedIn({
+        ...{ ...naming, p_org: 'org_other' },
+        ...change('save_integration', {
+          ...{ p_integration: ID, p_revision: 1 },
+          ...{ p_connection: RENAMED, p_secrets: sealed.body.secrets },
+        }),
+      });
+      assert.deepEqual([saved.body.name, saved.body.revision], ['Renamed', 2]);
+      assert.equal(saved.body.changedBy.githubId, Number(ALICE_GITHUB.githubId));
+      assert.deepEqual((await openOnDesktop(BOB_GITHUB)).body.secrets, { apiKey: typed });
+      assert.deepEqual(
+        calls.map(({ path: asked, headers }) => [asked, headers.apikey]),
+        ['organization_state', 'save_integration'].map(name => [
+          `/rest/v1/rpc/threatlint_svc_${name}`,
+          SECRET_KEY,
+        ]),
+      );
+      // One that answers nothing.
+      assert.deepEqual(await signedIn(RAISE), { status: 200, body: null });
+      const carols = await fake.call(CAROL_GITHUB, 'threatlint_organization_state', {
+        p_org: acme.id,
+      });
+      assert.equal(carols.body.role, 'analyst');
+    });
+
+    it('Scenario: Given a typed key, or the saved one of the connection, when the models are listed then the service is asked with it, and the saved one goes to no other address', async t => {
+      const { signedIn, listed, logged } = await webProject(t);
+      const [typed, kept] = ['marker-typed-4d1e', 'marker-kept-4d1e'];
+      const { body } = await signedIn({ ...SEAL, secrets: { apiKey: kept } });
+      const saving = { p_integration: ID, p_revision: 1, p_connection: MODEL };
+      await signedIn(change('save_integration', { ...saving, p_secrets: body.secrets }));
+      const answers = [
+        await signedIn({ ...LIST, integration: null, secrets: { apiKey: typed } }),
+        await signedIn({ ...LIST, secrets: {} }),
+      ];
+      const models = [{ id: 'model-a', name: 'model-a' }];
+      for (const answer of answers)
+        assert.deepEqual(answer, { status: 200, body: { models, manual: false } });
+      const asked = 'https://models.acme.example/v1/models';
+      assert.ok(listed.every(([url]) => url.startsWith(asked)));
+      assert.deepEqual(
+        listed.map(([, key]) => key),
+        [typed, kept],
+      );
+      for (const elsewhere of [
+        { fields: { ...MODEL.fields, baseUrl: 'https://elsewhere.example' } },
+        { fields: { model: 'model-a' } },
+        { provider: 'openai' },
+      ]) {
+        const answer = await signedIn({ ...LIST, secrets: {}, ...elsewhere });
+        assert.deepEqual(codeOf(answer), [400, 'invalid']);
+        answers.push(answer);
+      }
+      assert.equal(listed.length, 2);
+      for (const key of [typed, kept])
+        assert.equal(JSON.stringify([answers, logged]).includes(key), false);
+    });
+
+    it('Scenario: Given no sign-in, one of more than eight hours ago or one that the tenant did not give for the web app when anything is asked with it then the answer is to sign in again, and the database is not asked', async t => {
+      const { ask, signedIn, tokenOf, calls, listed, configure, acme } = await webProject(t);
+      const other = createAuth0Fixture();
+      const bodies = [
+        { ...SEAL, secrets: { apiKey: SECRET } },
+        { ...LIST, secrets: { apiKey: SECRET } },
+        RAISE,
+      ];
+      for (const personToken of [
+        ...[undefined, null, '', 5, 'x'.repeat(40), 'a'.repeat(64)],
+        tokenOf(ALICE_GITHUB, { age: 8 * HOURS + 5 }),
+        tokenOf(ALICE_GITHUB, { exp: 1 }),
+        tokenOf(ALICE_GITHUB, { azp: 'other-client' }),
+        other.issue({ subject: `github|${ALICE_GITHUB.githubId}` }),
+      ])
+        for (const body of bodies) {
+          const answer = await ask({ organization: acme.id, ...body, personToken });
+          assert.deepEqual(codeOf(answer), [403, 'sign_in_again'], body.action);
+        }
+      for (const [person, code] of [
+        [{ ready: false }, 'sign_in_not_configured'],
+        [{ ready: true, personIn: () => Promise.reject(new Error(SECRET)) }, 'unavailable'],
+      ]) {
+        await configure({ person });
+        for (const body of bodies) assert.deepEqual(codeOf(await signedIn(body)), [503, code]);
+      }
+      assert.deepEqual([calls, listed], [[], []]);
+      await configure({});
+      const lasting = tokenOf(ALICE_GITHUB, { age: 8 * HOURS - 60 });
+      assert.equal(
+        (await ask({ organization: acme.id, ...RAISE, personToken: lasting })).status,
+        200,
+      );
+    });
+
+    it('Scenario: Given requests that are not as they must be when they come with a sign-in then each is refused before the database is asked', async t => {
+      const { signedIn, ask, tokenOf, calls, listed, acme, configure } = await webProject(t);
+      const seal = more => ({ ...SEAL, secrets: { apiKey: SECRET }, ...more });
+      const list = more => ({ ...LIST, secrets: { apiKey: SECRET }, ...more });
+      for (const body of [
+        seal({ organization: '../x' }),
+        seal({ integration: null }),
+        seal({ provider: 'constructor' }),
+        seal({ secrets: { token: SECRET } }),
+        list({ integration: 'x' }),
+        list({ provider: 'jira' }),
+        list({ provider: 'toString' }),
+        list({ fields: { baseUrl: 5 } }),
+        list({ secrets: null }),
+        list({ secrets: { apiKey: '' } }),
+        list({ secrets: { apiKey: SECRET, token: SECRET } }),
+        list({ integration: null, secrets: {} }),
+        change('open_web_model', {}),
+        change('use_integration', { p_integration: ID, p_purpose: 'test' }),
+        change('organization_state', {}),
+        change('toString', {}),
+        change(['set_role'], {}),
+        change('set_role', null),
+        change('set_role', { ...RAISE.values, p_actor: 1 }),
+        change('set_role', { ...RAISE.values, p_org: acme.id }),
+        { action: 'constructor' },
+      ]) {
+        const answer = await signedIn(body);
+        const code = body.action === 'constructor' ? [403, 'forbidden'] : [400, 'invalid'];
+        assert.deepEqual(codeOf(answer), code, JSON.stringify(body));
+        assert.equal(JSON.stringify(answer).includes(SECRET), false);
+      }
+      const personToken = tokenOf(ALICE_GITHUB);
+      const page = { headers: { origin: PROJECT_URL } };
+      const fromPage = await ask({ organization: acme.id, personToken, ...RAISE }, page);
+      assert.deepEqual(codeOf(fromPage), [403, 'forbidden']);
+      await configure({ key: '' });
+      for (const body of [seal(), list({ secrets: {} })])
+        assert.deepEqual(codeOf(await signedIn(body)), [503, 'not_configured']);
+      await configure({ secretKeys: '', serviceRoleKey: '' });
+      assert.deepEqual(codeOf(await signedIn(RAISE)), [503, 'not_configured']);
+      assert.deepEqual(
+        calls.map(({ path: asked }) => asked),
+        ['/rest/v1/rpc/threatlint_svc_organization_state'],
+        'only for the saved key',
+      );
+      assert.deepEqual(listed, []);
+    });
+
+    it('Scenario: Given an analyst, a stranger or a suspended organization when anything is asked with their sign-in then the refusal is the database’s, and nothing is sealed or listed', async t => {
+      const { signedIn, listed, fake, acme } = await webProject(t);
+      const bodies = [
+        { ...SEAL, secrets: { apiKey: SECRET } },
+        { ...LIST, secrets: { apiKey: SECRET } },
+        { ...LIST, secrets: {} },
+        change('remove_integration', { p_integration: ID }),
+      ];
+      for (const [who, code] of [
+        [BOB_GITHUB, 'forbidden'],
+        [OCTOCAT, 'not_member'],
+      ])
+        for (const body of bodies)
+          assert.deepEqual(codeOf(await signedIn(body, who)), [403, code], body.action);
+      fake.suspend(acme);
+      for (const body of bodies.slice(0, 3))
+        assert.equal(codeOf(await signedIn(body))[1], 'suspended', body.action);
+      assert.deepEqual(listed, []);
+    });
+  });
 });
 
-describe('Feature: the credential service for the confirmation page', () => {
-  const PAGE = 'https://confirm.example.com';
+describe('Feature: the models of a key, listed by the credential service for the web app', () => {
   const TYPED = 'marker-key-4d1e';
   const GATEWAY = 'https://models.acme.example/anthropic';
-  const NOT_LISTED = 'the models could not be listed; check the key, or enter the model ID';
-  const MODEL = Object.freeze({
-    ...{ integration: ID, revision: '0', provider: 'claude', name: 'Model service' },
-    ...{ enabled: 'true', isDefault: 'false' },
-  });
+  const NOT_LISTED = {
+    status: 422,
+    body: {
+      code: 'P0001',
+      message: 'not_listed: the models could not be listed; check the key, or enter the model ID',
+    },
+  };
   const claude = data => ({ data, has_more: false });
   const ids = (...names) => ({ data: names.map(id => ({ id })) });
-
-  /**
-   * Acme, where Alice asked for something, and the function in front of its database. outside answers
-   * every request that leaves the project, and sent has them.
-   */
-  async function pageProject(t, { outside = () => Response.json(claude([])), ...options } = {}) {
-    const parts = await project(t);
-    const { fake, acme, logged } = parts;
-    const [sent, asked] = [[], []];
-    const fetchImpl = async (url, init) => {
-      if (String(url).startsWith(PROJECT_URL)) {
-        asked.push(`${url} ${init.body}`);
-        return fake.stub.fetchImpl(url, init);
-      }
-      sent.push({ url: String(url), headers: { ...init.headers }, redirect: init.redirect });
-      return outside(String(url));
+  /** modelsOf() of the service with a network that outside answers: { models(connection, key), sent }. */
+  async function listing(outside = () => Response.json(claude([]))) {
+    const file = path.join(`${DIRECTORY}-web`, 'model-listing.mjs');
+    const { modelsOf } = await import(pathToFileURL(file).href);
+    const sent = [];
+    const fetchImpl = async (url, { headers, redirect }) => {
+      sent.push({ url: String(url), headers: { ...headers }, redirect });
+      return outside();
     };
-    const handle = await pageCredentialService(fetchImpl, { pageOrigin: PAGE, ...options });
-    const tokens = new Map();
-    async function call(person, body, { origin = PAGE, method = 'POST' } = {}) {
-      if (person && !tokens.has(person)) tokens.set(person, await fake.signIn(person));
-      return handle(
-        new Request(`${PROJECT_URL}/functions/v1/threatlint-credentials-page`, {
-          method,
-          headers: {
-            apikey: PUBLISHABLE,
-            ...(origin ? { Origin: origin } : {}),
-            ...(person ? { Authorization: `Bearer ${tokens.get(person)}` } : {}),
-          },
-          ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
-        }),
-      );
-    }
-    async function ask(...args) {
-      const response = await call(...args);
-      const answer = { status: response.status, body: await response.json() };
-      const said = JSON.stringify([answer, logged, asked]);
-      assert.equal(
-        said.includes(TYPED),
-        false,
-        'a key is in an answer, a log line or the database',
-      );
-      return answer;
-    }
-    return {
-      ...{ ...parts, sent, asked, call, ask },
-      /** Alice asks for a confirmation in an app: the id of the request. */
-      async request(p_kind, p_values) {
-        const { status, body } = await fake.call(ALICE_GITHUB, 'threatlint_request_confirmation', {
-          ...{ p_org: acme.id, p_kind, p_values },
-        });
-        assert.equal(status, 200, JSON.stringify(body));
-        return body.id;
-      },
-      models: (request, more = {}) =>
-        ask(ALICE_GITHUB, { action: 'models', request, secrets: { apiKey: TYPED }, ...more }),
-      confirm: (request, more = {}, person = ALICE_GITHUB) =>
-        ask(person, { action: 'confirm', request, secrets: { apiKey: TYPED }, ...more }),
-    };
+    return { sent, models: (connection, key = TYPED) => modelsOf(fetchImpl, connection, key) };
   }
-
-  it('Scenario: Given the page and other origins, when they ask with and without a preflight, then only the page is answered', async t => {
-    const { call, asked } = await pageProject(t);
-    const preflight = await call(null, null, { method: 'OPTIONS' });
-    assert.deepEqual([preflight.status, await preflight.text()], [204, '']);
-    const headersOf = ({ headers }) =>
-      Object.fromEntries([...headers].filter(([name]) => /^(access-control|vary)/.test(name)));
-    const allowed = { 'access-control-allow-origin': PAGE, vary: 'Origin' };
-    assert.deepEqual(headersOf(preflight), {
-      ...allowed,
-      'access-control-allow-headers': 'authorization, apikey, content-type',
-      'access-control-allow-methods': 'POST',
-      'access-control-max-age': '600',
-    });
-    for (const [person, options, status, headers] of [
-      [ALICE_GITHUB, { method: 'GET' }, 405, allowed],
-      [null, {}, 401, allowed],
-      [ALICE_GITHUB, {}, 400, allowed],
-      ...[
-        'https://confirm.example.com.evil.example',
-        'http://confirm.example.com',
-        'null',
-        null,
-      ].flatMap(origin => [
-        [ALICE_GITHUB, { origin }, 403, { vary: 'Origin' }],
-        [null, { origin, method: 'OPTIONS' }, 403, { vary: 'Origin' }],
-      ]),
-    ]) {
-      const answer = await call(person, { action: 'open' }, options);
-      const what = JSON.stringify([options, await answer.json()]);
-      assert.deepEqual([answer.status, headersOf(answer)], [status, headers], what);
-    }
-    assert.deepEqual(asked, []);
-  });
-
-  it('Scenario: Given a service without the page’s origin, or without a key, when it is asked, then it is not configured and the database is not asked', async t => {
-    for (const options of [
-      ...['', PAGE.replace('https', 'http'), `${PAGE}/path`, '*'].map(pageOrigin => ({
-        pageOrigin,
-      })),
-      { key: '' },
-    ]) {
-      const { confirm, asked } = await pageProject(t, options);
-      assert.deepEqual(codeOf(await confirm(ID)), [503, 'not_configured'], JSON.stringify(options));
-      assert.deepEqual(asked, []);
-    }
-  });
-
-  it('Scenario: Given a typed key, when the request is confirmed with another organization, connection and address in the call, then the key is sealed for what the database says', async t => {
-    const { fake, acme, request, confirm } = await pageProject(t);
-    const id = await request('save_connection', {
-      ...{ ...MODEL, 'field.baseUrl': GATEWAY, 'field.model': 'model-a' },
-    });
-    const { status, body } = await confirm(id, {
-      ...{ organization: 'org_other', integration: OTHER_ID, provider: 'openai' },
-      ...{ fields: { baseUrl: 'https://evil.example' }, connection: {} },
-      choices: { typed: { baseUrl: GATEWAY }, useForOrganization: true },
-    });
-    assert.deepEqual([status, body.state], [200, 'confirmed'], JSON.stringify(body));
-    const { ciphertext } = fake.integrations.get(ID).secrets[0];
-    const fields = { baseUrl: GATEWAY, model: 'model-a' };
-    const binding = sealBinding({
-      ...{ organization: acme.id, integration: ID, provider: 'claude', name: 'apiKey', fields },
-    });
-    assert.equal(codec.open(ciphertext, binding), TYPED);
-  });
-
-  it('Scenario: Given requests of others, of another kind or none, and secrets that do not fit, when they are confirmed, then each is refused and nothing is saved', async t => {
-    const { fake, request, confirm, ask, save } = await pageProject(t);
-    const id = await request('save_connection', MODEL);
-    await save(codec.seal('x', 'y'), { p_integration: OTHER_ID });
-    const removal = await request('remove_connection', { integration: OTHER_ID });
-    for (const [answer, code] of [
-      [await confirm(id, {}, BOB_GITHUB), [400, 'not_found']],
-      [await confirm(OTHER_ID), [400, 'not_found']],
-      [await confirm(removal), [400, 'invalid']],
-      [await confirm('x'), [400, 'invalid']],
-      [await confirm(id, { secrets: {} }), [400, 'invalid']],
-      [await confirm(id, { secrets: { token: TYPED } }), [400, 'invalid']],
-      [await confirm(id, { secrets: undefined }), [400, 'invalid']],
-      [await confirm(id, { choices: [] }), [400, 'invalid']],
-      [await confirm(id, { choices: { allowWeb: true } }), [400, 'invalid']],
-      [await ask(ALICE_GITHUB, { action: 'toString', request: id }), [400, 'invalid']],
-    ])
-      assert.deepEqual(codeOf(answer), code, JSON.stringify(answer));
-    assert.deepEqual([...fake.integrations.keys()], [OTHER_ID]);
-  });
 
   for (const [provider, fields, listed] of [
     ['claude', {}, claude([{ id: 'claude-a', display_name: 'Claude A' }, { id: `x-${TYPED}` }])],
@@ -582,16 +664,9 @@ describe('Feature: the credential service for the confirmation page', () => {
     ['bedrock', { region: 'us-east-2' }, ids('openai.gpt-daybreak-a', 'openai.gpt-a')],
     ['foundry', { resource: 'acme' }, {}],
   ])
-    it(`Scenario: Given a typed key of ${provider} ${JSON.stringify(fields)}, when the models are loaded, then the page asks the same place and gets the same answer as the Workbench`, async t => {
-      const { request, models, sent } = await pageProject(t, {
-        outside: () => Response.json(listed),
-      });
-      const values = Object.entries(fields).map(([name, value]) => [`field.${name}`, value]);
-      const id = await request('save_connection', {
-        ...{ ...MODEL, provider, ...Object.fromEntries(values) },
-      });
-      const { status, body } = await models(id, { typed: fields });
-      assert.equal(status, 200, JSON.stringify(body));
+    it(`Scenario: Given a key of ${provider} ${JSON.stringify(fields)}, when its models are listed, then the service asks the same place and answers the same as the Workbench`, async () => {
+      const { models, sent } = await listing(() => Response.json(listed));
+      const answer = await models({ provider, fields });
       const own = [];
       const expected = await listModels(
         { provider, apiKey: TYPED, ...fields },
@@ -602,83 +677,28 @@ describe('Feature: the credential service for the confirmation page', () => {
           },
         },
       );
-      assert.deepEqual(body, expected);
+      assert.deepEqual(answer, expected);
       assert.deepEqual(sent, own);
+      assert.equal(JSON.stringify(answer).includes(TYPED), false, 'the key is in the answer');
     });
 
-  it('Scenario: Given a saved key, when models are loaded without a typed one, then it is used at its own address only, and no computer has received it', async t => {
-    const { fake, acme, request, models, confirm, sent } = await pageProject(t);
-    const first = await request('save_connection', { ...MODEL, 'field.baseUrl': GATEWAY });
-    assert.equal((await confirm(first, { choices: { typed: { baseUrl: GATEWAY } } })).status, 200);
-    const again = { ...MODEL, revision: '1' };
-    const kept = await request('save_connection', { ...again, 'field.baseUrl': GATEWAY });
-    assert.equal((await models(kept, { secrets: {} })).status, 200);
-    assert.deepEqual(
-      sent.map(({ url, headers }) => [url, headers['x-api-key']]),
-      [[`${GATEWAY}/v1/models?limit=100`, TYPED]],
-    );
-    const { body } = await fake.call(ALICE_GITHUB, 'threatlint_received_secrets', {
-      p_org: acme.id,
-    });
-    assert.deepEqual(body.people, []);
-    const moved = 'https://other.acme.example';
-    for (const [values, typed] of [
-      [again, {}],
-      [{ ...again, 'field.baseUrl': moved }, { baseUrl: moved }],
-    ]) {
-      const id = await request('save_connection', values);
-      assert.deepEqual(codeOf(await models(id, { typed, secrets: {} })), [400, 'invalid']);
-    }
-    assert.equal(sent.length, 1);
-  });
-
-  it('Scenario: Given an address that was not typed as the request says, when models are loaded, then nothing goes out', async t => {
-    const { fake, request, models, sent } = await pageProject(t);
-    const id = await request('save_connection', { ...MODEL, 'field.baseUrl': GATEWAY });
-    for (const typed of [
-      ...[undefined, {}, [], { baseUrl: `${GATEWAY}/` }, { baseUrl: 'https://evil.example' }],
-      ...[{ baseUrl: GATEWAY, model: 'x' }, { toString: GATEWAY }],
-    ])
-      assert.deepEqual(codeOf(await models(id, { typed })), [400, 'invalid']);
-    const tracker = await request('save_connection', {
-      ...{ ...MODEL, provider: 'jira', 'field.baseUrl': GATEWAY, 'field.project': 'SEC' },
-    });
-    const typed = { baseUrl: GATEWAY, project: 'SEC' };
-    assert.deepEqual(codeOf(await models(tracker, { typed })), [400, 'invalid']);
-    // Nor for a request that is over, and that is not told as a wrong key.
-    fake.ageConfirmations(16 * 60_000);
-    assert.deepEqual(codeOf(await models(id, { typed: { baseUrl: GATEWAY } })), [400, 'conflict']);
-    assert.deepEqual(sent, []);
-  });
-
-  it('Scenario: Given an address that is not a public https name, when it was typed right, then no request goes there', async t => {
-    const { fake, acme, request, models, sent } = await pageProject(t);
+  it('Scenario: Given an address that is not a public https name, or a key that fits in no header, when the models are listed, then no request goes out', async () => {
+    const { models, sent } = await listing();
     for (const baseUrl of [
-      ...[
-        'http://models.acme.example',
-        'https://localhost',
-        'https://localhost.',
-        'https://intranet',
-      ],
-      ...[
-        'https://10.0.0.1',
-        'https://0x7f.1',
-        'https://2130706433',
-        'https://[::1]:8443',
-        'https://[x]',
-      ],
-      ...['https://api.localhost', 'https://metadata.google.internal', 'https://printer.local.'],
+      ...['http://models.acme.example', 'https://localhost', 'https://localhost.'],
+      ...['https://intranet', 'https://10.0.0.1', 'https://0x7f.1', 'https://2130706433'],
+      ...['https://[::1]:8443', 'https://[x]', 'https://api.localhost'],
+      ...['https://metadata.google.internal', 'https://printer.local.'],
       ...['https://user@models.acme.example', `${GATEWAY}?to=x`, `${GATEWAY}#`],
-    ]) {
-      const id = await request('save_connection', { ...MODEL, 'field.baseUrl': GATEWAY });
-      // Past the rules of the project, which refuses some of them itself.
-      fake.confirmationRequests.get(id).values['field.baseUrl'] = baseUrl;
-      const { status, body } = await models(id, { typed: { baseUrl } });
-      assert.deepEqual([status, body.message], [422, `not_listed: ${NOT_LISTED}`], baseUrl);
-      // Only so many may wait at a time.
-      const args = { p_org: acme.id, p_request: id };
-      await fake.call(ALICE_GITHUB, 'threatlint_decline_confirmation', args);
-    }
+    ])
+      await assert.rejects(
+        models({ provider: 'claude', fields: { baseUrl } }),
+        NOT_LISTED,
+        baseUrl,
+      );
+    for (const key of ['', 'two words', `${TYPED}\n`])
+      await assert.rejects(models({ provider: 'claude', fields: {} }, key), NOT_LISTED);
+    await assert.rejects(models({ provider: 'jira', fields: { baseUrl: GATEWAY } }), NOT_LISTED);
     assert.deepEqual(sent, []);
   });
 
@@ -689,10 +709,8 @@ describe('Feature: the credential service for the confirmation page', () => {
     ['answers with no list', () => Response.json({ data: { id: TYPED } })],
     ['answers with more than 1 MiB', () => new Response(' '.repeat(1024 * 1024 + 1))],
   ])
-    it(`Scenario: Given a service that ${what}, when models are loaded, then one sentence says so and nothing else is told`, async t => {
-      const { request, models, logged } = await pageProject(t, { outside });
-      const { status, body } = await models(await request('save_connection', MODEL));
-      assert.deepEqual([status, body.message], [422, `not_listed: ${NOT_LISTED}`]);
-      assert.deepEqual(logged, []);
+    it(`Scenario: Given a model service that ${what}, when its models are listed, then one sentence says so and nothing else is told`, async () => {
+      const { models } = await listing(outside);
+      await assert.rejects(models({ provider: 'claude', fields: {} }), NOT_LISTED);
     });
 });

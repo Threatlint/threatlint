@@ -16,8 +16,6 @@
 !/web/public/index.html
 !/web/public/api-explorer.html
 !/web/public/*.css
-!/web/confirm/index.html
-!/web/confirm/*.css
 
 # 2. Only the five folders above are in scope.
 /*.js

@@ -36,7 +36,6 @@
   gate,
   focusLost,
   automaticServiceNow,
-  createConfirmation,
 }) {
   const { $, idOf, nameOf } = elements;
   function providerFor(id) {
@@ -44,15 +43,9 @@
   }
   // The latest load by show(), which a section that names a provider waits for.
   let loading = Promise.resolve();
-  const confirmation = createConfirmation(() => state.organization);
-  /**
-   * Asks for a change of the connections and shows the list after it. One that the person confirms on
-   * the confirmation page answers no list, so it is read then. isConfirmed: false for a change that is
-   * made at once, for which no tab may open.
-   */
-  async function change(url, options, { isConfirmed = true } = {}) {
-    const asked = api(organization.placed(url), options);
-    const result = await (isConfirmed ? confirmation.follow(asked) : asked);
+  /** Sends a change of the connections and shows the list after it, which is read when none is answered. */
+  async function change(url, options) {
+    const result = await api(organization.placed(url), options);
     if (!Array.isArray(result?.connections)) {
       await loadConnections();
       return;
@@ -76,7 +69,6 @@
     can,
     providerFor,
     renderConnections: () => renderConnections(),
-    confirmation,
   });
   const models = parts.createModelPanel({
     $,
@@ -92,7 +84,6 @@
     modelName,
     focusLost,
     providerFor,
-    renderConnections: () => renderConnections(),
     providerControl: provider => providerControl(provider),
     organization,
     change,

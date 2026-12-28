@@ -31,7 +31,8 @@ const SEND_FILE = { dotfiles: 'allow' };
  * /login, whether there is such an organization or not. The configuration and the session then say
  * organizations: 'supabase'. GET /auth/session also says which access ended (401 access_ended), and whose
  * session it is when the open organization is paused or cannot be checked.
- * sessionEnded(tokenHash) is told which session ended.
+ * sessionEnded(tokenHash) is told which session ended, and sessionStarted(session, { token, claims }) with
+ * which verified access token one began.
  */
 function registerAccountRoutes(
   app,
@@ -58,6 +59,7 @@ function registerAccountRoutes(
     supabaseUsers = null,
     organizationsInSupabase = false,
     sessionEnded = () => {},
+    sessionStarted = () => {},
     log = line => console.error(line),
   },
 ) {
@@ -175,6 +177,7 @@ function registerAccountRoutes(
           expiresAt: claims.exp * 1000,
           ...(company ? { company } : {}),
         });
+        sessionStarted(result, { token: req.auth0.token, claims });
         const current = access.observe(result.user, {
           issuer: claims.iss,
           subject: claims.sub,

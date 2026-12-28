@@ -45,12 +45,8 @@ describe('Feature: the settings', () => {
     const file = path.join(directory, 'ca.crt');
     fs.writeFileSync(file, '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n');
     const rest = `postgres?sslmode=verify-full&sslrootcert=${encodeURIComponent(file)}`;
-    const env = envOf(urlOf({ rest, password: 'a%2Fb' }));
-    const { host, confirmUrl, database } = webOrganizationsConfig(env);
-    assert.deepEqual([host, confirmUrl], ['abcdefghijklmnopqrst.supabase.co', null]);
-    const page = 'https://confirm.example.com/';
-    const withPage = webOrganizationsConfig({ ...env, THREATLINT_CONFIRM_URL: page });
-    assert.equal(withPage.confirmUrl, page);
+    const { host, database } = webOrganizationsConfig(envOf(urlOf({ rest, password: 'a%2Fb' })));
+    assert.equal(host, 'abcdefghijklmnopqrst.supabase.co');
     assert.deepEqual(database, {
       ...{ host: HOST, port: 5432, user: LOGIN, password: 'a/b', database: 'postgres' },
       ssl: { rejectUnauthorized: true, ca: fs.readFileSync(file, 'utf8') },
@@ -180,8 +176,6 @@ describe('Feature: the owner keeps Supabase sign-ins away from the web app’s s
     ['deploy/supabase/organizations-contract.md', /they open no key that is not allowed/],
     ['docs/web-app.md', /no other saved key/],
     ['docs/web-app.md', /cannot allow it by itself/],
-    ['docs/shared-library.md', /and no other of the organization/],
-    ['docs/shared-library.md', /nobody who breaks into its server can open your keys/],
   ])
     it(`Scenario: Given ${file}, when it promises ${promise}, then it names the condition there`, () => {
       const lines = read(file).split('\n');

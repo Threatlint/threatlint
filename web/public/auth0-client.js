@@ -234,20 +234,21 @@
   /** Why the SDK answered no token: its own words are not for the page. */
   function notSignedIn(error) {
     return ['cancelled', 'timeout', 'access_denied'].includes(error?.error)
-      ? 'You did not finish signing in. Nothing was connected.'
-      : 'You could not be signed in. Nothing was connected. Try again.';
+      ? 'You did not finish signing in. Nothing was changed.'
+      : 'You could not be signed in. Nothing was changed. Try again.';
   }
   /**
    * The access token of a sign-in with GitHub that is made now, in a window of its own, for a step that
-   * the session alone does not prove (POST /api/shared-library/github-access/connect). The page and its
-   * session stay as they are. Call it within a click, and before any await: a browser blocks the window
+   * the session alone does not prove: connecting a GitHub organization (management-github-access.js), or a
+   * change after a sign-in that is too old by now (sign-in-again.js). The page and its session stay as
+   * they are. Call it within a click, and before any await: a browser blocks the window
    * otherwise. The SDK asks for a new token each time and never answers an earlier one. Auth0 may give it
    * without a question while it has a session of its own; with askGitHub it asks GitHub in any case, so
    * that somebody who used another account can change it.
    */
   async function signInAgain({ askGitHub = false } = {}) {
     const popup = window.open('', 'threatlint-sign-in', 'width=400,height=600');
-    if (!popup) throw new Error('Allow pop-ups for this page, then choose Connect again.');
+    if (!popup) throw new Error('Allow pop-ups for this page, then try again.');
     try {
       const { client, config } = await initialize();
       const token = await client
