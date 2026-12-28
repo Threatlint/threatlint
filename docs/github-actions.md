@@ -134,8 +134,8 @@ checks the list.
 [Desktop release](../.github/workflows/desktop-release.yml) builds the apps for Windows and Linux from
 each push to `main` that changes them, and publishes them on `desktop-latest` once both are built and
 the [security gate](#the-security-gate-of-the-threatlint-repository) has passed. It does not wait for a
-Mac. [Desktop release for macOS](../.github/workflows/desktop-release-mac.yml) starts after it, and
-looks again twice an hour:
+Mac. [Desktop release for macOS](../.github/workflows/desktop-release-mac.yml) looks twice an hour,
+and at once when you start it by hand on `main`:
 
 - When the release lacks its macOS files, it builds them from the commit that the release names, but
   only if a **Desktop release** run of `main` has succeeded for that commit. When nothing is missing,

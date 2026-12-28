@@ -631,10 +631,8 @@ def test_given_the_desktop_release_when_read_then_only_the_publishing_job_can_wr
 def test_given_the_mac_release_when_read_then_it_comes_by_itself_and_holds_up_no_other_release():
     mac = read(MAC_RELEASE)
 
-    # GitHub matches the name: line of the workflow it waits for.
-    waits = mapping(value(value(mac, "on", 0), "workflow_run", 0))
-    assert waits == {"workflows": f"[{value(read(RELEASE), 'name', 0)}]", "types": "[completed]"}
-    assert triggers(mac) == {"workflow_run", "schedule", "workflow_dispatch"}
+    # Not workflow_run: it would build a commit with main's rights, whatever run set it off.
+    assert triggers(mac) == {"schedule", "workflow_dispatch"}
     # A queue for a Mac is in a group of its own; publishing is in one for both, never cancelled.
     groups = [
         mapping(value(read(RELEASE), "concurrency", 0)),

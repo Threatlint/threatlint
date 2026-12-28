@@ -9,10 +9,10 @@ name: Desktop release for macOS
 # dropped and the next run builds those of the newer one.
 #
 # After three builds of a release that failed on a Mac it stops: start this workflow by hand to try again.
+#
+# It does not start on workflow_run: such a run has main's rights whatever run set it off, so it must
+# not build a commit that it is told. The schedule finds a new release within half an hour.
 on:
-  workflow_run:
-    workflows: [Desktop release]
-    types: [completed]
   schedule:
     - cron: '17,47 * * * *'
   workflow_dispatch:
