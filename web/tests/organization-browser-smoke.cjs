@@ -351,7 +351,10 @@ async function administrator(browser, { harness }) {
   await says('#organization-model-card', 'Acme has not chosen a model');
   await at.laidOut('General');
   await page.getByRole('button', { name: 'Choose one in Integrations' }).click();
-  await at.focused(page.getByRole('heading', { name: 'Model services' }), 'the model services');
+  await at.focused(
+    page.getByRole('heading', { name: 'Model services of Acme' }),
+    'the model services',
+  );
   await at.settings('access');
   await says('#settings-access', 'You are an administrator in Acme.');
   await says('#management-members', 'Organization members');

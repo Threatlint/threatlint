@@ -23,7 +23,7 @@ const { organizationChanged } = require('../organization-data/refusals.cjs');
 const { changeAndRead } = require('../shared-library/change-and-read.cjs');
 
 /** What only shows something, and so may go by an answer about the person that is seconds old. */
-const READS = new Set(['read', 'history', 'list', 'organizationModel', 'state']);
+const READS = new Set(['read', 'history', 'list', 'organizationModel', 'webModel', 'state']);
 
 const noSecrets = async () => {
   throw new TypeError('The web gateway neither seals nor opens a secret of a connection');

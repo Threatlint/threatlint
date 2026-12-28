@@ -107,6 +107,7 @@ describe('Feature: a script uses the connections of an organization', () => {
     const { id: choice, integration: id } = saved.organizationModel;
     const allowed = await service.allowWebModel(org, { allowed: true, from: choice });
     assert.equal(allowed.webModel.allowed, true);
+    assert.deepEqual(await service.webModel(org), allowed.webModel);
     assert.deepEqual(await service.organizationModel(org), {
       choosesModel: true,
       organizationModel: saved.organizationModel,
@@ -191,15 +192,13 @@ describe('Feature: an app that may do less', () => {
 
   it('Scenario: Given an app that may not open a secret, when it does, then the service refuses before it asks, and what needs none works', async t => {
     const { org, service, claude, asked, opened } = await limited(t, MODELS_ONLY);
-    const desktopOnly = {
-      ...{ status: 403, code: 'desktop_only' },
-      message: 'This can be done only in the Threatlint desktop app, in Settings → Integrations.',
-    };
-    await assert.rejects(service.use(org, claude, 'review'), desktopOnly);
+    await assert.rejects(service.use(org, claude, 'review'), {
+      ...{ status: 403, code: 'not_available' },
+      message: 'This app cannot open a saved secret of an organization.',
+    });
     await assert.rejects(service.listModels(org, { id: claude, provider: 'claude' }), {
       status: 400,
-      message:
-        'Enter the API key to load its models. A saved key is opened only in the desktop app.',
+      message: 'Enter the API key to load its models. This app cannot open a saved one.',
     });
     assert.deepEqual([asked, opened], [[], []]);
     await service.listModels(org, { provider: 'claude', apiKey: MARKER });

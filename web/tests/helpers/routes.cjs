@@ -10,7 +10,8 @@
  * its mount here.
  *
  * organizationRoutes() answers those for the connections of the open organization, a router that is
- * mounted under /api/management only in an app with a shared library.
+ * mounted under /api/management only in an app with a shared library. webOrganizationRoutes() answers those
+ * of the web app.
  */
 const express = require('express');
 const {
@@ -68,4 +69,8 @@ function organizationRoutes() {
   return [...registered([{ handle: organizationRouter() }])];
 }
 
-module.exports = { registered, organizationRoutes };
+function webOrganizationRoutes() {
+  return [...registered([{ handle: webOrganizationRouter() }])];
+}
+
+module.exports = { registered, organizationRoutes, webOrganizationRoutes };

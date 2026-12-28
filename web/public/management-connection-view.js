@@ -5,8 +5,9 @@
 // (management-organization.js, management-models.js, management-integrations.js and
 // management-connections.js) and gives them what makes this view the one it is: elements (its own part
 // of the page, management-view-elements.js), path (where its connections are answered), organization
-// (the one it starts with, or null), createForms (the single forms, or null for a view without them)
-// and state (its connections and providers). Nothing is kept outside of a view, so a page can have two.
+// (the one it starts with, or null), createForms (the single forms, or null for a view without them),
+// state (its connections and providers), can (what the person may do with them) and gate, which marks a
+// control that only an administrator may press. Nothing is kept outside of a view, so a page can have two.
 // management.js calls createConnectionView with every page global and helper by name; no browser global
 // but window is defined here (see eslint.config.cjs).
 (window.ThreatlintManagement ||= {}).createConnectionView = function createConnectionView({
@@ -32,6 +33,7 @@
   navigate,
   modelName,
   can,
+  gate,
   focusLost,
   automaticServiceNow,
   createConfirmation,
@@ -116,12 +118,14 @@
     node,
     toast,
     can,
+    gate,
     mayChange: organization.mayChange,
     automaticServiceNow,
     openConnection: (...args) => openConnection(...args),
     connectionCard: connection => connectionCard(connection),
     connectionsLoaded: () => loading,
     reloadConnections: () => loadConnections(),
+    providerFor,
     models,
     createForms,
   });
@@ -140,6 +144,7 @@
     toast,
     navigate,
     can,
+    gate,
     focusLost,
     providerFor,
     automaticServiceNow,
@@ -157,9 +162,15 @@
     loading = loadConnections();
     void loading.then(loadImports);
   }
+  /** Loads the list where nothing has read it yet: what a member is told of it is for every page. */
+  async function readOnce() {
+    if (state.organization?.unread) await loading;
+    if (state.organization?.unread) await loadConnections();
+  }
   return {
     organization,
     providerFor,
+    readOnce,
     show,
     loadConnections,
     renderConnections,

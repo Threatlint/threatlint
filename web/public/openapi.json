@@ -1091,11 +1091,11 @@
           "Preferences"
         ],
         "summary": "Reads the model of the open organization and whether it can run.",
-        "description": "Every member can read it. It holds no key.\n\nReviews and conversations use this model when you send `organization` as the `provider`.\n\nOn the hosted web app it can be used only while an administrator allows it, which is done in Settings → Integrations: see `web`.",
+        "description": "Every member can read it. It holds no key.\n\nReviews and conversations use this model when you send `organization` as the `provider`.\n\nOn the hosted web app it can be used only while an administrator allows it: see `web`, which both apps answer.",
         "x-permission": "read",
         "responses": {
           "200": {
-            "description": "`organization` (null while none is open), `model` (null when none is chosen), `problem` (null when there is none) and `supported`. On the hosted web app also `web`, while an organization is open.",
+            "description": "`organization` (null while none is open), `model` (null when none is chosen), `problem` (null when there is none) and `supported`. While an organization is open also `web`, and on the hosted web app `needsPermission`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1188,7 +1188,7 @@
                         "object",
                         "null"
                       ],
-                      "description": "Only on the hosted web app. Null when the team library is too old to allow it.",
+                      "description": "Whether the web app may use this model. Null when the team library is too old to allow it.",
                       "properties": {
                         "allowed": {
                           "type": "boolean",
@@ -1199,6 +1199,10 @@
                           "description": "True for an administrator, who can end it here."
                         }
                       }
+                    },
+                    "needsPermission": {
+                      "type": "boolean",
+                      "description": "Only on the hosted web app, where it is true: the model runs there only while `web.allowed` is true."
                     }
                   }
                 }
@@ -34330,7 +34334,7 @@
                         "object",
                         "null"
                       ],
-                      "description": "Only on the hosted web app. Null when the team library is too old to allow it.",
+                      "description": "Whether the web app may use this model. Null when the team library is too old to allow it.",
                       "properties": {
                         "allowed": {
                           "type": "boolean",
@@ -34341,6 +34345,10 @@
                           "description": "True for an administrator, who can end it here."
                         }
                       }
+                    },
+                    "needsPermission": {
+                      "type": "boolean",
+                      "description": "Only on the hosted web app, where it is true: the model runs there only while `web.allowed` is true."
                     }
                   }
                 }
@@ -34373,18 +34381,6 @@
         ],
         "summary": "Lists the model services of the open organization.",
         "description": "Every member can read it. Saved keys are never returned.\n\nReads from the team library.",
-        "parameters": [
-          {
-            "name": "organization",
-            "in": "query",
-            "required": false,
-            "description": "Id of the open organization, which is the default.",
-            "schema": {
-              "type": "string",
-              "pattern": "^org_[A-Za-z0-9]{1,128}$"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "`organization`, `organizationModel`, `webModel`, `connections` and `providers`, as GET /api/management/connections answers them on a computer with an organization open.",
@@ -34596,7 +34592,7 @@
             "description": "Nobody is signed in."
           },
           "409": {
-            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member."
+            "description": "`organization_changed`: no organization is open. `library_outdated`: the team library cannot keep connections yet. `paused`: GitHub does not confirm now that you are a member."
           },
           "429": {
             "description": "`rate_limited`: too many requests. Wait before you try again."
@@ -34605,16 +34601,14 @@
             "description": "`access_unknown` or `library_unavailable`: the team library could not be reached."
           }
         }
-      }
-    },
-    "/api/shared-library/connections/connect": {
+      },
       "post": {
-        "operationId": "postSharedLibraryConnectionsConnect",
+        "operationId": "postSharedLibraryConnections",
         "tags": [
           "Hosted web app"
         ],
         "summary": "Asks to add or change a model service of the open organization.",
-        "description": "Only an administrator can. You confirm it on the confirmation page: this only asks for it. The key is entered there too: one in this request is refused.",
+        "description": "The same as POST /api/shared-library/connections/connect. Only an administrator can. You confirm it on the confirmation page: this only asks for it. The key is entered there too: one in this request is refused. You can also ask while the organization is suspended, but the page confirms only a removal then.",
         "parameters": [
           {
             "name": "organization",
@@ -34808,7 +34802,219 @@
             "description": "`not_found`: the connection is no longer there."
           },
           "409": {
-            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member."
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `paused`: GitHub does not confirm now that you are a member."
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests. Wait before you try again."
+          },
+          "503": {
+            "description": "`access_unknown` or `library_unavailable`: the team library could not be reached."
+          }
+        }
+      }
+    },
+    "/api/shared-library/connections/connect": {
+      "post": {
+        "operationId": "postSharedLibraryConnectionsConnect",
+        "tags": [
+          "Hosted web app"
+        ],
+        "summary": "Asks to add or change a model service of the open organization.",
+        "description": "Only an administrator can. You confirm it on the confirmation page: this only asks for it. The key is entered there too: one in this request is refused. You can also ask while the organization is suspended, but the page confirms only a removal then.",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "query",
+            "required": true,
+            "description": "Id of the open organization.",
+            "schema": {
+              "type": "string",
+              "pattern": "^org_[A-Za-z0-9]{1,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider",
+                  "kind",
+                  "name"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "claude",
+                      "bedrock",
+                      "foundry",
+                      "openai",
+                      "gemini",
+                      "grok"
+                    ],
+                    "description": "A provider id from `providers` in GET /api/shared-library/connections. It cannot be changed on an existing connection."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "model"
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "description": "1 to 100 characters."
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "Id of the connection to edit. Leave it out to add one."
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Default true; only false turns it off."
+                  },
+                  "isDefault": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Default false. Makes it the default of its provider; ignored when `enabled` is false."
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "The `revision` of the connection being edited. Default 0, for a new one."
+                  },
+                  "baseUrl": {
+                    "type": "string",
+                    "maxLength": 300,
+                    "format": "uri",
+                    "description": "HTTPS address of a gateway in place of the provider. Only for `claude`."
+                  },
+                  "region": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Required for `bedrock`: AWS region."
+                  },
+                  "resource": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Required for `foundry`: resource name."
+                  },
+                  "model": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "For a model service: the ID of the model it runs. For `foundry`, the deployment name."
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "description": "For a model service: the effort level. The levels depend on the model; empty means the default."
+                  },
+                  "useForOrganization": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Says that the model is meant for the organization, so that `organizationModelFrom` is checked. You choose it on the confirmation page."
+                  },
+                  "organizationModelFrom": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "default": null,
+                    "description": "With `useForOrganization`: the `id` of the `organizationModel` you started from, or null when there was none."
+                  }
+                }
+              },
+              "example": {
+                "provider": "claude",
+                "kind": "model",
+                "name": "Anthropic key",
+                "enabled": true,
+                "model": "claude-opus-5-6"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`confirmation` alone. Nothing has changed until you confirm it on the page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "confirmation": {
+                      "type": "object",
+                      "description": "Only when the change waits for you on the confirmation page. It is then the only field, and nothing has changed yet. Follow it with GET /api/shared-library/confirmations/{id}.",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "save_connection",
+                            "remove_connection",
+                            "default_connection",
+                            "choose_model",
+                            "allow_web_model",
+                            "confirm_member"
+                          ]
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "waiting",
+                            "confirmed",
+                            "declined",
+                            "expired"
+                          ]
+                        },
+                        "until": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "Until when a request that waits can be confirmed."
+                        },
+                        "link": {
+                          "type": "string",
+                          "format": "uri",
+                          "description": "The confirmation page with the id of the request. Open it for the person."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field is missing or not valid, or the request has a key."
+          },
+          "401": {
+            "description": "Nobody is signed in."
+          },
+          "403": {
+            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization."
+          },
+          "404": {
+            "description": "`not_found`: the connection is no longer there."
+          },
+          "409": {
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `paused`: GitHub does not confirm now that you are a member."
           },
           "429": {
             "description": "`rate_limited`: too many requests. Wait before you try again."
@@ -34826,7 +35032,7 @@
           "Hosted web app"
         ],
         "summary": "Asks to choose the model that the open organization reviews with, or none.",
-        "description": "Only an administrator can. You confirm it on the confirmation page: this only asks for it.",
+        "description": "Only an administrator can. You confirm it on the confirmation page: this only asks for it. You can also ask while the organization is suspended, but the page confirms only a removal then.",
         "parameters": [
           {
             "name": "organization",
@@ -34937,7 +35143,7 @@
             "description": "`not_found`: the connection is no longer there."
           },
           "409": {
-            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member."
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `paused`: GitHub does not confirm now that you are a member."
           },
           "429": {
             "description": "`rate_limited`: too many requests. Wait before you try again."
@@ -34955,7 +35161,7 @@
           "Hosted web app"
         ],
         "summary": "Asks to allow the web app to use the model of the open organization, or ends that.",
-        "description": "Only an administrator can. To allow it you confirm it on the confirmation page: this only asks for it. Ending it needs no page and is done at once.",
+        "description": "Only an administrator can. To allow it you confirm it on the confirmation page: this only asks for it. Ending it needs no page and is done at once. You can also ask while the organization is suspended, but the page confirms only a removal then.",
         "parameters": [
           {
             "name": "organization",
@@ -35256,7 +35462,7 @@
             "description": "`not_found`: the connection is no longer there."
           },
           "409": {
-            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member."
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `paused`: GitHub does not confirm now that you are a member."
           },
           "429": {
             "description": "`rate_limited`: too many requests. Wait before you try again."
@@ -35284,16 +35490,6 @@
             "schema": {
               "type": "string",
               "format": "uuid"
-            }
-          },
-          {
-            "name": "organization",
-            "in": "query",
-            "required": false,
-            "description": "Id of the open organization, which is the default.",
-            "schema": {
-              "type": "string",
-              "pattern": "^org_[A-Za-z0-9]{1,128}$"
             }
           }
         ],
@@ -35360,7 +35556,7 @@
             "description": "`not_found`: the connection is no longer there."
           },
           "409": {
-            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `library_outdated`: the team library cannot keep connections yet."
+            "description": "`organization_changed`: no organization is open. `library_outdated`: the team library cannot keep connections yet. `paused`: GitHub does not confirm now that you are a member."
           },
           "429": {
             "description": "`rate_limited`: too many requests. Wait before you try again."
@@ -35378,7 +35574,7 @@
           "Hosted web app"
         ],
         "summary": "Asks to make a model service the default of its provider.",
-        "description": "Only an administrator can. You confirm it on the confirmation page: this only asks for it.",
+        "description": "Only an administrator can. You confirm it on the confirmation page: this only asks for it. You can also ask while the organization is suspended, but the page confirms only a removal then.",
         "parameters": [
           {
             "name": "id",
@@ -35464,7 +35660,7 @@
             "description": "`not_found`: the connection is no longer there."
           },
           "409": {
-            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member."
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `paused`: GitHub does not confirm now that you are a member."
           },
           "429": {
             "description": "`rate_limited`: too many requests. Wait before you try again."
@@ -35482,7 +35678,7 @@
           "Hosted web app"
         ],
         "summary": "Asks to remove a model service of the open organization.",
-        "description": "Only an administrator can. You confirm it on the confirmation page: this only asks for it. Its saved key ends with it.",
+        "description": "Only an administrator can. You confirm it on the confirmation page: this only asks for it. Its saved key ends with it. This is also possible while the organization is suspended.",
         "parameters": [
           {
             "name": "id",
@@ -35568,7 +35764,7 @@
             "description": "`not_found`: the connection is no longer there."
           },
           "409": {
-            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `suspended`: the organization is suspended. `paused`: GitHub does not confirm now that you are a member."
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `no_confirmation_page`: no confirmation page is set up, or the team library cannot use one yet. `limit`: too many requests or connections. `paused`: GitHub does not confirm now that you are a member."
           },
           "429": {
             "description": "`rate_limited`: too many requests. Wait before you try again."

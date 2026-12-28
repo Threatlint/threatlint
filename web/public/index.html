@@ -3910,12 +3910,15 @@
                 <div class="management-card-heading">
                   <div>
                     <h2 id="integration-settings-title">Integrations</h2>
-                    <p class="subtle" id="integration-settings-about">
-                      Connect the tools your organization uses. Threatlint checks each connection
-                      before it is saved, and a saved secret is never shown again.
-                    </p>
                   </div>
                 </div>
+                <!-- The connections of the open organization where this page has others of its own:
+                     a second view of the parts below (management.js, management-view-elements.js). -->
+                <section id="shared-connections" class="shared-connections" hidden></section>
+                <p class="subtle" id="integration-settings-about">
+                  Connect the tools your organization uses. Threatlint checks each connection before
+                  it is saved, and a saved secret is never shown again.
+                </p>
                 <div class="management-scope" id="management-scope">
                   Connections are saved to this workspace. Secrets are never displayed.
                 </div>
@@ -4053,6 +4056,7 @@
                   <p class="model-name" id="organization-model-name"></p>
                   <p class="model-line" id="organization-model-runs"></p>
                   <p class="model-line" id="organization-model-sent"></p>
+                  <p class="model-line" id="organization-model-web-use" hidden></p>
                   <p class="model-line" id="organization-model-elsewhere" hidden>
                     Administrators change it in the Threatlint desktop app, in Settings →
                     Integrations.

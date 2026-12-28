@@ -105,26 +105,27 @@ function aggregateForm(document) {
 }
 
 /**
- * The Management page while `organization` is open, not booted yet: ready() lets it boot. web: in the web
- * app, whose session has it open. api answers
- * its requests (helpers/organization-workbench.cjs), and globals are more of the page's window.
- * answers.confirm is what the person says to a question.
+ * The Management page while `organization` is open, or none (null), not booted yet: ready() lets it boot.
+ * web: in the web app, whose session has it open. isWhole: with the elements of index.html in their
+ * places, instead of a stand-in for each one that is asked for. api answers its requests
+ * (helpers/organization-workbench.cjs), and globals are more of the page's window. answers.confirm is what
+ * the person says to a question.
  */
 function organizationPage({
   api,
   organization,
   web = false,
+  isWhole = false,
   storage = new Map(),
   before,
   globals = {},
 }) {
-  const document = createDocument({
-    autoCreate: true,
-    Element: FormAwareElement,
-    focusRules: true,
-  });
-  document.register('view-management').hidden = true;
-  aggregateForm(document);
+  const document = isWhole
+    ? indexDocument()
+    : createDocument({ autoCreate: true, Element: FormAwareElement, focusRules: true });
+  (document.getElementById('view-management') ?? document.register('view-management')).hidden =
+    true;
+  if (!isWhole) aggregateForm(document);
   before?.(document);
   const requests = [];
   const toasts = [];
@@ -140,7 +141,9 @@ function organizationPage({
           ...{ person: null, organization: null },
           user: {
             id: 'web-profile',
-            company: { slug: 'acme', name: organization.name, organizationId: organization.id },
+            company: organization && {
+              ...{ slug: 'acme', name: organization.name, organizationId: organization.id },
+            },
           },
         }
       : { web, user: null, person: { githubId: '583231' }, organization }),

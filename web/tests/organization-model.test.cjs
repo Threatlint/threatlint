@@ -323,9 +323,25 @@ describe('Feature: what every member is told about the organization model', () =
           destination: 'models.example',
         },
         ...{ problem: null, supported: true },
+        web: { allowed: false, canStop: role === 'administrator' },
       });
       assert.deepEqual(opened(here), []);
     });
+
+  it('Scenario: Given a model that is allowed on the web, when a member reads about it on the desktop, then they learn that too, until it is ended; a library without the permission says nothing of it', async t => {
+    const here = await analystIn(t);
+    const web = async () => (await here.status()).web;
+    const { id } = here.saved.organizationModel;
+    for (const [choice, allowed] of [
+      [id, true],
+      [null, false],
+    ]) {
+      await here.alice('threatlint_set_web_model', { p_choice: choice });
+      assert.deepEqual(await web(), { allowed, canStop: false });
+    }
+    here.project.webModelPermissions = null;
+    assert.equal(await web(), null);
+  });
 
   for (const [upstream, code, text] of [
     [401, 'key', 'Anthropic did not accept the key of Acme.'],

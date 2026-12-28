@@ -20,13 +20,13 @@
  * - confirmation: each kind of request has words, a caller in the core and a part of the page. This is read
  *   in the sources; what the callers ask for is in helpers/confirmed-changes.cjs, and what the page shows of
  *   each kind in confirm-page.test.cjs
+ * - guides: no sentence of docs/ sends an administrator to the desktop app alone
  * - secrets: the modules outside web/confirm/ that take a typed secret of an organization, read in the
  *   sources too (TAKES_SECRETS)
  *
  * EXCEPTIONS has the differences of today. docs/development.md says what to do when this fails.
  *
- * One part is still to come: how often a page asks in which app it runs, with rule R5 of the architecture
- * tests.
+ * How often a page asks in which app it runs is counted by rule R5, in ui-kernel-architecture.test.cjs.
  *
  * Not seen here: two answers that both work with other content or limits; what happens over time, such as a
  * review that goes on after a switch; what is behind a function that the table only lists; what works only on
@@ -712,6 +712,24 @@ describe('Feature: the desktop and the web app do the same', () => {
       found.map(([what]) => ({ what, only: 'desktop' })),
       'a secret of an organization is typed on the confirmation page alone: ask for it in web/confirm/',
     );
+  });
+
+  it('Scenario: Given the guides, when they say that an administrator allows, chooses, changes or confirms something in the desktop app, then they also name the confirmation page, with which both apps do it', () => {
+    const DOCS = path.join(WEB, '../docs');
+    const SENT_AWAY =
+      /\badministrators?\b[^.]*\b(?:allow|cho[ios]|chang|confirm)\w*[^.]*\b(?:in|use) the (?:Threatlint )?desktop app\b/i;
+    const found = fs
+      .readdirSync(DOCS)
+      .filter(name => name.endsWith('.md'))
+      .flatMap(name =>
+        // A paragraph is one line. The address of a link is not part of what it says.
+        read(DOCS, name)
+          .replaceAll(/\]\([^)]*\)/g, ']')
+          .split('\n')
+          .filter(line => SENT_AWAY.test(line) && !line.includes('confirmation page'))
+          .map(line => `${name}: ${line}`),
+      );
+    assert.deepEqual(found, []);
   });
 
   it('Scenario: Given the list of exceptions, when it is read, then each has a reason and a step that ends it, none is there twice, and there are no more than allowed', () => {

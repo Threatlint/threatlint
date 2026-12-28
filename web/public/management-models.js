@@ -58,16 +58,17 @@
 
   /**
    * Whether the web app may use the organization's model: a choice for who may change it, else a
-   * sentence. Nothing without a model, or from a library without migration 0011.
+   * sentence. An administrator can end it everywhere, as that needs no confirmation. Nothing without a
+   * model, or from a library without migration 0011.
    */
   function webUse() {
     if (!chosen() || !state.webModel) return [];
     const { allowed, setBy, setAt } = state.webModel;
     const note = node('p', 'field-note small subtle');
-    if (!organization.mayChange()) {
+    if (!organization.mayChange() && !(allowed && organization.administers())) {
       note.textContent = allowed
         ? 'The web app may use it too.'
-        : 'The web app may not use it. An administrator can allow that here.';
+        : `The web app may not use it. An administrator can allow that ${organization.changesHere() ? 'here' : 'in the Threatlint desktop app'}.`;
       return [note];
     }
     const label = node('label', 'checkbox-label');

@@ -448,6 +448,7 @@ function createSharedLibrary({
       chooseModel: async (org, choice) => build().configuration.chooseModel(org, choice),
       allowWebModel: async (org, choice) => build().configuration.allowWebModel(org, choice),
       organizationModel: async org => build().configuration.organizationModel(org),
+      webModel: async org => build().configuration.webModel(org),
       listModels: async (org, form) => build().configuration.listModels(org, form),
       list: async org => build().configuration.list(org),
       use: async (org, id, purpose) => build().configuration.use(org, id, purpose),

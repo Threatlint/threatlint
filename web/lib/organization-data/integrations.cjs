@@ -128,12 +128,8 @@ const outdated = what =>
   );
 const labelOf = (rows, name) => rows.find(row => row.name === name)?.label ?? name;
 
-const desktopOnly = () =>
-  refusal(
-    'This can be done only in the Threatlint desktop app, in Settings → Integrations.',
-    403,
-    'desktop_only',
-  );
+const neverOpened = () =>
+  refusal('This app cannot open a saved secret of an organization.', 403, 'not_available');
 const noPage = () =>
   refusal(
     "Connections can be changed here when the library's owner has set up the confirmation page.",
@@ -724,7 +720,7 @@ function createOrganizationIntegrations({ can: stated = {}, kinds = [], page = n
       if (secrets.apiKey) return { provider, ...fields, ...secrets };
       if (!can.openSaved)
         throw new HttpError(
-          'Enter the API key to load its models. A saved key is opened only in the desktop app.',
+          'Enter the API key to load its models. This app cannot open a saved one.',
         );
       if (opened === undefined || opened === null)
         throw new HttpError('Enter the API key to load its models');
@@ -745,7 +741,7 @@ function createOrganizationIntegrations({ can: stated = {}, kinds = [], page = n
     }
 
     async function use(raw, purpose) {
-      if (!can.openSaved) throw desktopOnly();
+      if (!can.openSaved) throw neverOpened();
       const id = await requireOffered(raw);
       const opened = await place.credentials
         .open({ integration: id, purpose })

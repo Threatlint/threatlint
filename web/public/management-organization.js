@@ -9,7 +9,9 @@
 // management-connection-view.js calls createOrganizationPanel once for each view and passes, by name,
 // every page global and helper these functions use. opened is the organization the view starts with, or
 // null; replacedByNote names what its note stands in place of, and receivedPlace is where Roles &
-// access says what a computer received; no browser global but window is defined here (see
+// access says what a computer received, or null for a view that says nothing there. An answer with can
+// or kinds is of an app that does less with these connections itself: the page offers what the answer
+// says, and never asks which app it is in. No browser global but window is defined here (see
 // eslint.config.cjs). No answer holds a secret, so none is shown.
 (window.ThreatlintManagement ||= {}).createOrganizationPanel = function createOrganizationPanel({
   $,
@@ -33,14 +35,17 @@
   // Until the first answer the page knows only which organization is open, and may change nothing.
   if (opened) state.organization = { ...opened, canChange: false, unread: true };
   const current = () => state.organization;
-  /** Whether the person may change connections here: their own, or the organization's. */
-  const mayChange = () => can('manageSettings') && current()?.canChange !== false;
+  /** Where a change is confirmed, or '' when the app makes it itself and asks before. */
+  const confirmedOn = confirmation.host;
+  /** Whether this app can change these connections: by itself, or on the confirmation page. */
+  const changesHere = () => Boolean(confirmedOn()) || current()?.can?.change !== false;
+  /** Whether the person may change them at all: their own, or the organization's as an administrator. */
+  const administers = () => can('manageSettings') && current()?.canChange !== false;
+  /** Whether the person may change connections here. */
+  const mayChange = () => administers() && changesHere();
   /** url for a change; it names the organization this page shows, so it never lands in another. */
   const placed = url =>
     current() ? `${url}?organization=${encodeURIComponent(current().id)}` : url;
-
-  /** Where a change is confirmed, or '' when the app makes it itself and asks before. */
-  const confirmedOn = confirmation.host;
 
   // ── Who and when ─────────────────────────────────────────────────────────────────────────────
 
@@ -94,16 +99,23 @@
 
   // ── Whose connections these are ──────────────────────────────────────────────────────────────
 
-  function noteText({ name, canChange, localConnections: count }) {
+  function whoChanges({ name, canChange }) {
+    if (!canChange) return `Only an administrator of ${name} can change them.`;
+    if (!changesHere())
+      return "Connections can be changed here when the library's owner has set up the confirmation page. Until then, administrators change them in the Threatlint desktop app, in Settings → Integrations.";
+    const where = confirmedOn() ? `, and confirm each change on ${confirmedOn()}` : '';
+    return `Administrators change them${where}. A connection is not tested when it is saved.`;
+  }
+  function noteText({ name, canChange, kinds, localConnections: count }) {
     const own =
       count === 1
         ? '1 connection saved on this computer is your own: it is not listed here.'
         : `${count} connections saved on this computer are your own: they are not listed here.`;
     return [
-      `These are the connections of ${name}. Every member sees the same. Threatlint uses the ones for source control, Jira, Azure Boards and GitHub Issues, and the organization model, for everyone who can start work here. It does not use the others yet.`,
-      canChange
-        ? `Administrators change them${confirmedOn() ? `, and confirm each change on ${confirmedOn()}` : ''}. A connection is not tested when it is saved.`
-        : `Only an administrator of ${name} can change them.`,
+      kinds
+        ? `These are the model services of ${name}. Every member sees the same. One of them can be the organization model.`
+        : `These are the connections of ${name}. Every member sees the same. Threatlint uses the ones for source control, Jira, Azure Boards and GitHub Issues, and the organization model, for everyone who can start work here. It does not use the others yet.`,
+      whoChanges({ name, canChange }),
       ...(count ? [own] : []),
     ].join(' ');
   }
@@ -173,6 +185,7 @@
   let changes = 0;
   let toldOf = '';
   async function showReceivedBy({ detail }) {
+    if (!receivedPlace) return;
     const { organization, member } = detail;
     const usesConnections = member.role !== null && member.role !== 'viewer';
     const person = `${organization} ${member.githubId || member.login}`;
@@ -226,12 +239,14 @@
     $('organization-note').textContent = text;
   }
   renderNote('');
-  // The organization's model as the last answer had it, so that General hears of a change only.
+  // The organization's model and its use on the web as the last answer had them, so that General hears
+  // of a change only.
   let modelTaken;
   function announceModel() {
     const { integration } = state.organizationModel || {};
     const { enabled, revision } = state.connections.find(({ id }) => id === integration) || {};
-    const taken = JSON.stringify([current()?.id, integration, enabled, revision]);
+    const allowed = state.webModel?.allowed;
+    const taken = JSON.stringify([current()?.id, integration, enabled, revision, allowed]);
     if (modelTaken !== undefined && modelTaken !== taken)
       document.dispatchEvent(new CustomEvent('threatlint:organization-model'));
     modelTaken = taken;
@@ -253,7 +268,7 @@
     if (!current()?.unread) return;
     $('management-connections').replaceChildren();
     renderNote(
-      `${current().name} is open, but its connections could not be read. Your own are not shown or used meanwhile.`,
+      `${current().name} is open, but its connections could not be read.${replacedByNote.length ? ' Your own are not shown or used meanwhile.' : ''}`,
     );
   }
 
@@ -261,6 +276,6 @@
 
   return {
     ...{ take, readFailed, mayChange, placed, factsOf, historyButton, showReceivedBy },
-    ...{ confirmedOn, signed, dayOf },
+    ...{ confirmedOn, administers, changesHere, signed, dayOf },
   };
 };

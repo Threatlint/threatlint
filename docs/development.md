@@ -166,6 +166,8 @@ confirmation page is complete. When it fails:
   words to `web/public/confirmation-words.js`, let the core in `web/lib/` ask for
   it, and give it a part in `web/confirm/confirm.js` when it needs more than ticks.
   Both apps then have it, so its database function needs no twin for the web app.
+- **A guide sends an administrator to the desktop app.** With the confirmation
+  page both apps can do it, so name that page in the same paragraph.
 - **A module takes a secret of an organization.** People type such a secret on
   the confirmation page alone, because the web app's server must not see it. Ask
   for it in `web/confirm/`.
@@ -279,7 +281,12 @@ has a number, the number must match: a new use in a listed file fails too.
 | R2   | A domain module requires no transport module, except the kernel leaf `lib/http.cjs`                                             | `ALLOWED_TRANSPORT_EDGES` |
 | R3   | A function of `lib/routes` that registers routes (`register…`, `add…`) answers nothing; who needs the service makes it          | `ALLOWED_ANSWERS`         |
 | R4   | `THREATLINT_PROFILE_WORKER` is read only by the guards of the process; everything else takes what the app can do as a parameter | `WORKER_QUESTIONS`        |
-| R5   | In `web/public`, only `web-profile.js` reads or destructures `profile.web` (checked in `ui-kernel-architecture.test.cjs`)       | `WEB_QUESTIONS`           |
+| R5   | In `web/public`, only `web-profile.js` asks which app it is in (checked in `ui-kernel-architecture.test.cjs`, see below)        | `WEB_QUESTIONS`           |
+
+R5 counts, for each file, the lines that read or destructure `profile.web`, use
+its other names `web()` and `onWeb`, read `threatlintDesktop`, or read
+`profile.organization` without `webOrganization` on the same line. A number may
+only get smaller: a new page takes what it can do from the server's answer.
 
 The guards in R4 stay on the environment on purpose: which networks a worker
 may reach, whether it reads a stored secret and whose requests it answers

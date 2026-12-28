@@ -10,13 +10,16 @@
  *                 organizations then. A worker of the web gateway asks the gateway (model-questions.cjs)
  *
  *   status()      for every member, without a secret: { organization: { id, name, canChange } or null
- *                 while none is open, model, problem, supported }
+ *                 while none is open, model, problem, supported }, and web while one is
  *     model       { integration, name, provider, service, model, effort, destination }, or null when none
  *                 is chosen. name is the connection's, service the company or cloud, and destination
  *                 where the code goes
  *     problem     why it cannot run now: { code: 'key' | 'model' | 'unreadable', text, at }, or null. at is
  *                 when the service or the library said it in a run on this computer, or null
  *     supported   false when the library is without migration 0009, and while no organization is open
+ *     web         whether the web app may use the model, in either app: { allowed, canStop }, or null for a
+ *                 library without migration 0011. It says nothing about a run here: whether one needs it
+ *                 is for the app to say (gateway/organization-models.cjs)
  *   chosen()      what a run started now would use: { provider, model }, the provider as
  *                 model-providers.cjs has it. It opens no key
  *   settings()    what providerRequest() (pipeline.cjs) answers, and onOutcome(error or null), which the
@@ -55,14 +58,14 @@ const outdated = () =>
     409,
     'library_outdated',
   );
-const noModel = (name, changedIn) =>
+const noModel = name =>
   refusal(
-    `${name} has no model yet. An administrator of ${name} can choose one in ${changedIn}, or use your own model.`,
+    `${name} has no model yet. An administrator of ${name} can choose one in Settings → Integrations, or use your own model.`,
     412,
     'no_organization_model',
   );
-const keyMissing = (name, service, changedIn) =>
-  `${name} has no usable ${service} key. An administrator of ${name} has to enter it in ${changedIn}.`;
+const keyMissing = (name, service) =>
+  `${name} has no usable ${service} key. An administrator of ${name} has to enter it in Settings → Integrations.`;
 
 /** Where the code goes, by the connection's address. */
 function destinationOf({ provider, baseUrl, region, resource }) {
@@ -87,11 +90,7 @@ function problemOf(error, { service, organization, model }) {
   }
 }
 
-/** changedIn names the place where an administrator changes the model; the web app has another one. */
-function createOrganizationModel(
-  library = () => null,
-  { now = () => Date.now(), changedIn = 'Settings → Integrations' } = {},
-) {
+function createOrganizationModel(library = () => null, { now = () => Date.now() } = {}) {
   /** The last refusal of each connection's revision. */
   const problems = new Map();
   let shownFor = '';
@@ -127,11 +126,11 @@ function createOrganizationModel(
       asked.org,
     );
     if (!choosesModel) throw outdated();
-    if (!organizationModel) throw noModel(name, changedIn);
+    if (!organizationModel) throw noModel(name);
     // rows() has only connections that are on and have a key.
     const row = rows.find(({ id }) => id === organizationModel.integration);
-    if (!row) throw refusal(keyMissing(name, 'model', changedIn), 412, 'no_organization_key');
-    if (!row.model) throw noModel(name, changedIn);
+    if (!row) throw refusal(keyMissing(name, 'model'), 412, 'no_organization_key');
+    if (!row.model) throw noModel(name);
     return { row, name, org: asked.org };
   }
 
@@ -156,8 +155,7 @@ function createOrganizationModel(
       throw error;
     }
     const service = serviceName(connection.provider);
-    if (!connection.apiKey)
-      throw refusal(keyMissing(name, service, changedIn), 412, 'no_organization_key');
+    if (!connection.apiKey) throw refusal(keyMissing(name, service), 412, 'no_organization_key');
     const resolved = modelSettings(connection, purpose);
     const key = revisionKey(org, row.id, connection.revision);
     const about = { service, organization: name, model: resolved.model };
@@ -180,9 +178,12 @@ function createOrganizationModel(
     const row =
       organizationModel &&
       (await shared.configuration.list(id)).find(each => each.id === organizationModel.integration);
+    const web = await shared.configuration.webModel(id);
+    const isAdministrator = role === 'administrator';
     const about = {
-      organization: { id, name, canChange: role === 'administrator' },
+      organization: { id, name, canChange: isAdministrator },
       supported: choosesModel,
+      web: web && { allowed: web.allowed, canStop: isAdministrator },
     };
     if (!row?.model) return { ...about, model: null, problem: null };
     const service = serviceName(row.provider);
@@ -200,7 +201,7 @@ function createOrganizationModel(
       problem:
         row.enabled && row.hasApiKey
           ? (problems.get(revisionKey(id, row.id, row.revision)) ?? null)
-          : { code: 'key', text: keyMissing(name, service, changedIn), at: null },
+          : { code: 'key', text: keyMissing(name, service), at: null },
     };
   }
 

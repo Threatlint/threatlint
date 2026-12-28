@@ -953,7 +953,7 @@ describe('Feature: one page can show two views of saved connections', () => {
         ...{ fallbackProviders: [], receivedPlace: null, fillTrackerFilters: () => {} },
         profile: { storage: { getItem: () => null, setItem: () => {} } },
         ...{ confirm: () => true, CustomEvent: DetailEvent, toast: () => {}, navigate: () => {} },
-        ...{ modelName: id => id, can: () => true, focusLost: () => false },
+        ...{ modelName: id => id, can: () => true, gate: () => {}, focusLost: () => false },
         automaticServiceNow: () => false,
         api: async (url, { method = 'GET', body } = {}) => {
           requests.push([method, url]);

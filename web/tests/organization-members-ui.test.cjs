@@ -17,7 +17,7 @@ const { DetailEvent, plain, publicSource, settle } = require('./helpers/dom.cjs'
 const { confirmationTabs } = require('./helpers/confirmation-tabs.cjs');
 const { PAGE } = require('./helpers/confirmed-changes.cjs');
 const { organizationPage } = require('./helpers/management.cjs');
-const { inAcme } = require('./helpers/organization-workbench.cjs');
+const { BASE, inAcme } = require('./helpers/organization-workbench.cjs');
 const { OCTOCAT, ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
 const { BOB_GITHUB, CAROL_GITHUB, callName } = require('./helpers/supabase-orgs-fake.cjs');
 
@@ -25,6 +25,7 @@ const STATUS = '/api/shared-library';
 const MEMBERS = `${STATUS}/members`;
 const GITHUB = `${STATUS}/github-access`;
 const ACCESS = '/api/access';
+const WEB_CONNECTIONS = `${STATUS}/connections`;
 const CHANGED = 'threatlint:member-changed';
 const HOSTILE = '<img src=x onerror=alert(1)>';
 const OFFLINE = { status: 503, body: { error: 'Offline.', code: 'x' } };
@@ -91,7 +92,9 @@ async function pageIn(
   };
   const api = (url, body, method) => {
     const other = instead.get(url.split('?')[0]);
-    const answer = other ? other() : here.api(url, body, method);
+    // The Workbench behind this page has the connections of Acme at the desktop app's address.
+    const address = web ? url.replace(WEB_CONNECTIONS, BASE) : url;
+    const answer = other ? other() : here.api(address, body, method);
     return answered(web ? asTheWeb(answer) : answer);
   };
   // The page's reader of the status, as shared-library.js publishes it.
@@ -728,7 +731,7 @@ describe('Feature: with a confirmation page, a role is confirmed there from both
 });
 
 describe('Feature: the web app that shares its organizations has the same list', () => {
-  it('Scenario: Given the web app, when Access opens, then the list of the shared organization shows, not the gateway’s, and the page says what is separate from the desktop app', async t => {
+  it('Scenario: Given the web app, when Access opens, then the list of the shared organization shows, not the gateway’s, and the page says which connections are the web app’s alone', async t => {
     const p = await pageIn(t, 'administrator', { web: true, linked: true });
     assert.ok(p.row(ALICE_GITHUB.name));
     assert.ok(p.form().querySelector('button').textContent === 'Find', 'by GitHub username');
@@ -738,7 +741,7 @@ describe('Feature: the web app that shares its organizations has the same list',
     );
     assert.match(
       p.$('management-scope').textContent,
-      / Connections and reports on the web are separate from those of the desktop app\. The model of the organization can be used here when an administrator allows it\.$/,
+      / The connections below and the reports here are for the web app only\. The model services above are the same in every Threatlint app\.$/,
     );
     const shown = () =>
       [...p.form().querySelectorAll('p')]
@@ -756,9 +759,10 @@ describe('Feature: the web app that shares its organizations has the same list',
     assert.equal(p.row(ALICE_GITHUB.name), undefined);
     assert.equal(p.changed.length, 1);
     assert.equal(p.$('organization-access-received').children.length, 0);
-    // Connections and tokens are not there on the web.
     const paths = p.requests.map(({ url }) => url.split('?')[0]);
-    assert.deepEqual([...new Set(paths)].sort(), [ACCESS, GITHUB, MEMBERS, `${MEMBERS}/remove`]);
+    assert.deepEqual([...new Set(paths)].sort(), [
+      ...[ACCESS, WEB_CONNECTIONS, GITHUB, MEMBERS, `${MEMBERS}/remove`],
+    ]);
   });
 });
 

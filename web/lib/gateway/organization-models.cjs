@@ -9,7 +9,7 @@
  *     serve(user, worker)   answers what that person's worker asks for (../model-questions.cjs), until it
  *                 ends. Call it once for each worker that has started
  *     status(user)          GET /api/organization-model: status() of ../organization-model.cjs, and
- *                 web: { allowed, canStop }, or null for a project without migration 0011
+ *                 needsPermission: true, as the model runs here only while web.allowed says so
  *     stop(user, organization)   an administrator ends it for everybody, also while the organization is
  *                 suspended. organization is the one that the page shows. Answers status()
  *     close()               no further question is fetched or answered }
@@ -42,10 +42,6 @@ const TIMINGS = Object.freeze({
   pollMs: 30_000,
   /** After a poll that brought no question. */
   restMs: 1000,
-});
-/** The connections of an organization are the desktop app's: the web app has others. */
-const TEXTS = Object.freeze({
-  changedIn: 'the Threatlint desktop app, in Settings → Integrations',
 });
 /** Questions of one worker that are answered at a time. */
 const AT_ONCE = 4;
@@ -121,10 +117,11 @@ function createOrganizationModels({
       open: async () => organization,
       list: own.list,
       organizationModel: own.organizationModel,
+      webModel: own.webModel,
       use: (_org, integration, purpose) => own.use(integration, purpose),
     };
     return {
-      ...{ scope, configuration, webModel: own.webModel, openOrganization: () => organization },
+      ...{ scope, configuration, openOrganization: () => organization },
       connections: createOrganizationConnections({
         ...{ configuration, scope, open: () => organization },
       }),
@@ -146,11 +143,11 @@ function createOrganizationModels({
     if (role === 'viewer') throw refusal(viewerText(name), 403, 'viewer');
     if (suspended) throw refusal(suspendedText(name), 409, 'suspended');
     const library = libraryOf(place);
-    const model = createOrganizationModel(() => library, TEXTS);
+    const model = createOrganizationModel(() => library);
     // For the settings the ticket decides, in the same moment as the key is opened.
     if (kind === 'settings') return model.settings({ purpose });
     const chosen = await model.chosen();
-    const web = await library.webModel();
+    const web = await library.configuration.webModel();
     if (!web) throw libraryTooOld(name);
     if (!web.allowed) throw notAllowed(name);
     return chosen;
@@ -189,12 +186,9 @@ function createOrganizationModels({
 
   async function status(user) {
     try {
-      const place = await placeOf(user);
-      const library = libraryOf(place);
-      const answer = await createOrganizationModel(() => library, TEXTS).status();
-      const web = await library.webModel();
-      const canStop = place.role === 'administrator';
-      return { ...answer, web: web && { allowed: web.allowed, canStop } };
+      const library = libraryOf(await placeOf(user));
+      const answer = await createOrganizationModel(() => library).status();
+      return { ...answer, needsPermission: true };
     } catch (error) {
       throw toldOf(error, user.company.name);
     }

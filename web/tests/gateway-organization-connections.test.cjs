@@ -85,6 +85,49 @@ describe('Feature: the connections of an organization in the web app', () => {
     }
   });
 
+  it('Scenario: Given a suspended organization, when an administrator reads, removes and chooses, then the list is there, the removal is confirmed on the page, and the choice is refused there', async t => {
+    const here = await withModels(await start(t));
+    const { project, acme, chosen, other, choice } = here;
+    project.suspend(acme);
+    const { body } = await here.send('GET', '');
+    assert.deepEqual([body.organization.canChange, body.connections.length], [true, 2]);
+    const confirm = async (choices, ...request) => {
+      const asked = await here.send(...request);
+      assert.equal(asked.status, 200, JSON.stringify(asked.body));
+      const args = { p_request: asked.body.confirmation.id, p_choices: choices };
+      return project.call(OCTOCAT, 'threatlint_confirm', args);
+    };
+    const choose = { integration: other, from: choice };
+    const refused = await confirm(
+      { useForOrganization: true },
+      ...['POST', '/organization-model', choose],
+    );
+    assert.match(refused.body.message, /^suspended:/);
+    const removed = await confirm({}, 'DELETE', `/${other}`);
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    const after = await here.send('GET', '');
+    assert.deepEqual(
+      after.body.connections.map(({ id }) => id),
+      [chosen],
+    );
+  });
+
+  it('Scenario: Given a form over 8 kB, or more than 100 changes of one person, when they are sent, then they are refused, nothing is asked for, and the list is still read', async t => {
+    const here = await start(t);
+    const large = { provider: 'claude', kind: 'model', name: 'x'.repeat(9000) };
+    assert.equal((await here.send('POST', '/connect', large)).status, 413);
+    // Opening Acme and the large form were two of them.
+    const answers = await Promise.all(
+      Array.from({ length: 99 }, () => here.send('DELETE', '/nobodys')),
+    );
+    const counts = Map.groupBy(answers, ({ status }) => status);
+    assert.deepEqual([counts.get(404).length, counts.get(429).length], [98, 1]);
+    const [{ body }] = counts.get(429);
+    assert.equal(body.code, 'rate_limited');
+    assert.equal((await here.send('GET', '')).status, 200);
+    assert.equal(here.project.confirmationRequests.size, 0);
+  });
+
   it('Scenario: Given nobody signed in, when any of these routes is asked, then it is refused', async t => {
     const { call, acme } = await start(t);
     for (const [route, options] of [

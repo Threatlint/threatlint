@@ -7,7 +7,7 @@
  *
  *   createConnectionService({ access, page, listModels, can, kinds })
  *   -> { open(), read(org), save(org, form), remove(org, id), setDefault(org, id), history(org, id),
- *        chooseModel(org, choice), allowWebModel(org, choice), organizationModel(org),
+ *        chooseModel(org, choice), allowWebModel(org, choice), organizationModel(org), webModel(org),
  *        listModels(org, form), list(org), use(org, id, purpose), confirmations, settle(), close() }
  *
  *   access      how this app asks the project for a person:
@@ -50,6 +50,7 @@ function createConnectionService({ access, page = null, listModels = null, can, 
     chooseModel: step('chooseModel'),
     allowWebModel: step('allowWebModel'),
     organizationModel: step('organizationModel'),
+    webModel: step('webModel'),
     ...(listModels
       ? { listModels: async (org, form) => listModels(await modelConnection(org, form)) }
       : {}),

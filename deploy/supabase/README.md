@@ -726,8 +726,8 @@ select created_at, referrer from auth.flow_state order by created_at desc limit 
 
 **6. Try it once**, with an organization and a key made for that, as the repository's tests run the function in Node and the migration on PostgreSQL, not on Supabase:
 
-- In the desktop app, add a model service to the organization. On the page, enter its key, choose a model, and tick that it is used for the reviews of everybody, but not that the web app may use it.
-- In the web app, choose **Allow it on the web** under **Settings → General**, and confirm that. Run a small review on the web, then one on the desktop.
+- In the web app, add a model service to the organization under **Settings → Integrations**. On the page, enter its key, choose a model, and tick that it is used for the reviews of everybody, but not that the web app may use it.
+- Choose **Allow it on the web** under **Settings → General** there, and confirm that. Run a small review on the web, then one on the desktop.
 - In the desktop app, replace the key without the tick for the web app. The next review on the web has to be refused.
 - In the web app, confirm a member under **Settings → Access**. Cancel a request. Leave one for 15 minutes, and see that it is refused.
 

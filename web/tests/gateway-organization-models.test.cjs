@@ -163,7 +163,7 @@ describe('Feature: a worker asks for the organization model', () => {
       ...[
         412,
         'no_organization_model',
-        /Acme has no model yet.*Threatlint desktop app, in Settings/,
+        /^Acme has no model yet\. An administrator of Acme can choose one in Settings → Integrations/,
       ],
     ],
     [
@@ -283,6 +283,7 @@ describe('Feature: a page reads and ends the organization model on the web', () 
         },
         problem: null,
         web: { allowed: true, canStop },
+        needsPermission: true,
       });
       assert.equal(JSON.stringify(body).includes('marker-key'), false);
     }

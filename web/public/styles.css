@@ -6986,6 +6986,10 @@
   display: grid;
   gap: 26px;
 }
+/* The connections of the organization, above those that the page has of its own. */
+.shared-connections {
+  margin-bottom: 32px;
+}
 .integration-group h3 {
   font-size: 12px;
   font-weight: 500;

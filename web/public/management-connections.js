@@ -32,6 +32,7 @@
   toast,
   navigate,
   can,
+  gate,
   focusLost,
   providerFor,
   automaticServiceNow,
@@ -213,7 +214,7 @@
     if (connection.enabled !== false && connection.isDefault !== true) admin.push(setDefault);
     admin.push(edit, remove);
     for (const control of admin) {
-      control.dataset.managementAdmin = '';
+      gate(control);
       control.disabled = !can('manageSettings');
     }
     actions.append(...admin);

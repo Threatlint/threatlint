@@ -263,7 +263,7 @@ When the library has migration 0005, **Settings → Integrations** shows the con
 - **A tracker, source or model connection that somebody adds, or that goes to another address**, is announced to every other member the next time they open Threatlint, with the address and the name of the person who did it.
 - **Your own connections**, saved on this computer, stay for work without an organization. They are not listed while an organization is open.
 
-With a [confirmation page](#confirm-a-change-on-its-own-page), an administrator enters tokens and keys, and confirms each change, there.
+With a [confirmation page](#confirm-a-change-on-its-own-page), an administrator enters tokens and keys, and confirms each change, there. A [web app that shares your organizations](web-app.md#organizations-in-supabase) then shows and changes the model services too. The other connections of the organization are in the desktop app only for now.
 
 Threatlint uses the saved connections for source control, Jira, Azure Boards and GitHub Issues for every administrator and analyst while the organization is open: in **Connect source**, in reviews that read repositories or tickets, and in **Triage tickets**. Nobody enters the token again. If the organization has no such connection, Threatlint says so and does not use your own. Administrators can **Test** a connection. A connection shows **Saved** or **No token**. What is not used yet is under [Limits of organizations](#limits-of-organizations).
 
@@ -298,24 +298,24 @@ Threatlint Desktop from the release page carries the address of the page with th
 
 An administrator can choose one model for the whole organization. Members then start reviews without a key of their own. The library needs [migration 0009](../deploy/supabase/README.md#the-organizations-model-migration-0009).
 
-**To choose it (administrators):**
+**To choose it (administrators):** use the desktop app or, when the library has a [confirmation page](#confirm-a-change-on-its-own-page), a [web app that shares your organizations](web-app.md#organizations-in-supabase).
 
 1. Open **Settings → Integrations** and go to **Model services**.
 2. Choose **Connect** on the service: Anthropic, OpenAI, Google Gemini, xAI Grok, Amazon Bedrock or Microsoft Foundry.
 3. Enter the API key, choose **Load models**, and pick a model. Every model the key can use is allowed. For Microsoft Foundry, and for Claude on Amazon Bedrock, type its name.
 4. Leave **Use as the organization model** ticked, and save.
 
-With a [confirmation page](#confirm-a-change-on-its-own-page), steps 3 and 4 are there: choose **Continue**, enter the key on the page, choose **Load models**, and tick that it is used for the reviews of everybody.
+With a confirmation page, steps 3 and 4 are there: choose **Continue**, enter the key on the page, choose **Load models**, and tick that it is used for the reviews of everybody.
 
 To choose another connection later, press **Use for the organization** on it. The line above the services names the current **Organization model**. If you remove or turn off its connection, or take away its model, the organization has no model until you choose another; Threatlint asks first. The confirmation page does not save the connection of the organization model without a model.
 
-**To use it in the web app too (administrators):** a [web app that shares your organizations](web-app.md#organizations-in-supabase) cannot use the model until you allow it. In Threatlint Desktop, tick **Also use it on the web** above the model services. With a [confirmation page](#confirm-a-change-on-its-own-page) you can also choose **Allow it on the web** in the web app, under **Settings → General**. The library needs [migration 0011](../deploy/supabase/README.md#the-organizations-model-in-the-web-app-migration-0011).
+**To use it in the web app too (administrators):** the web app cannot use the model until you allow it. Tick **Also use it on the web** above the model services, or choose **Allow it on the web** under **Settings → General**, in either app. In the web app both need the confirmation page. The library needs [migration 0011](../deploy/supabase/README.md#the-organizations-model-in-the-web-app-migration-0011).
 
 - **The web app's server then receives the key** for each review or conversation. It keeps the key in memory until that ends, for a whole set of reviews if it is one, and never saves it. Somebody who breaks into that server can get this key, and no other of the organization when the library owner has set the [Site URL](../deploy/supabase/README.md#the-site-url) as described. Use a key made for this, with a spending limit at its service.
 - **It is for the model that is chosen now.** When another one is chosen, the web app stops until you allow it again. A new key for the same connection changes nothing. When it is entered on the confirmation page, both are asked again: tick what should stay.
-- **To end it**, clear the tick, or choose **Stop using it on the web** in the web app under **Settings → General**. It applies to every member at once; a review that runs can finish.
+- **To end it**, clear the tick, or choose **Stop using it on the web** under **Settings → General**, in either app. It applies to every member at once; a review that runs can finish.
 
-**What members see:** **Settings → General** shows the organization's model, whose key it runs with and where code is sent. Each person can [use their own model instead](model-providers.md#use-the-organization-model). Viewers see it too, but cannot start reviews.
+**What members see:** **Settings → General** shows the organization's model, whose key it runs with, where code is sent and whether the web app may use it. Each person can [use their own model instead](model-providers.md#use-the-organization-model). Viewers see it too, but cannot start reviews.
 
 - **The computer of whoever starts a review receives the key**, as with every other connection: the library records it, and Threatlint does not show it or write it to disk. For a review in the web app its server receives the key, not the person's computer. It is asked for again for each run. Limit and watch the key at its service, since all its use is paid there.
 - **Reviews, independent reviews (as the main model), chat, triage, scanner sets, imports and \*-Shell reviews** can run with it. Closing Semgrep findings as false positives works only with an Anthropic key without a gateway address, and not in the web app.
@@ -380,7 +380,7 @@ The numbers are kept in memory only. Threatlint drops them when you open another
 - If the library does not have migration 0009, no organization model can be chosen, and each person uses a model of their own. The pages say so.
 - If the library does not have migration 0011, the organization model cannot be used in the web app. Roles given there then open saved connections without a confirmation.
 - If the library does not have migration 0012, an administrator who is not confirmed can change connections and the model. Whoever breaks into the web app's server can also choose which organization Threatlint opens on a computer where you have not used it yet.
-- If the library has no [confirmation page](#confirm-a-change-on-its-own-page), the desktop app makes changes of connections itself, and the web app cannot allow its model or confirm members.
+- If the library has no [confirmation page](#confirm-a-change-on-its-own-page), the desktop app makes changes of connections itself. The web app then shows the model services, but cannot change them, choose or allow the model, or confirm members.
 - Scanners still use the keys and sign-ins of this computer, also while an organization is open, and so does a model of your own. Repositories do not: a review set reads them with the organization's connections only, and fails for a repository that none of them covers. The organization's saved connections for DefectDojo, SonarQube, Semgrep and ServiceNow are not used yet. A connection to a model service is used only as the organization model.
 - **History** is on the card of a connection, so the page does not show the history of one that was removed.
 - If the library does not have migration 0005, **Integrations** says so while an organization is open, and shows no connections.
