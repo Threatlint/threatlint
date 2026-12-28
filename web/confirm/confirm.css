@@ -73,7 +73,7 @@ h1 {
   line-height: 1.25;
 }
 .wider h1::before {
-  content: "⚠︎ " / "";
+  content: "⚠\fe0e  " / "";
   color: var(--step);
 }
 h2 {
