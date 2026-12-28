@@ -416,6 +416,7 @@ const TYPES = Object.freeze({
   p_after: 'text',
   p_reports: 'jsonb',
   p_actor: 'bigint',
+  p_action: 'text',
   p_fresh_at: 'timestamptz',
   p_invited_at: 'timestamptz',
   p_slug: 'text',
@@ -1252,6 +1253,11 @@ function gatewayCalls(orgId) {
     ['create_organization', { p_name: 'Globex', p_request: crypto.randomUUID() }],
     ...desktopCalls(orgId).filter(([name]) => TWINS.includes(name)),
     ['membership', { p_org: orgId }],
+    ['access', { p_org: orgId }],
+    ['github_link', { p_org: orgId }],
+    ['set_github_role', { p_org: orgId, p_role: 'viewer' }],
+    ['unlink_github', { p_org: orgId }],
+    ['github_ticket', { p_action: 'check' }],
   ];
 }
 
@@ -6475,6 +6481,27 @@ describe('Feature: organizations in Supabase (migration 0004)', { skip: SKIP }, 
             ],
             ['SELECT public.threatlint_gw_organization(p_id => $1::text)', [acme.id]],
             [
+              'SELECT public.threatlint_gw_access(p_actor => $1::bigint, p_org => $2::text)',
+              [ALICE.githubId, acme.id],
+            ],
+            [
+              'SELECT public.threatlint_gw_github_link(p_actor => $1::bigint, p_org => $2::text)',
+              [ALICE.githubId, acme.id],
+            ],
+            [
+              `SELECT public.threatlint_gw_set_github_role(p_actor => $1::bigint, p_org => $2::text,
+                 p_role => 'viewer')`,
+              [ALICE.githubId, acme.id],
+            ],
+            [
+              'SELECT public.threatlint_gw_unlink_github(p_actor => $1::bigint, p_org => $2::text)',
+              [ALICE.githubId, acme.id],
+            ],
+            [
+              "SELECT public.threatlint_gw_github_ticket(p_actor => $1::bigint, p_action => 'check')",
+              [ALICE.githubId],
+            ],
+            [
               'SELECT public.threatlint_gw_members(p_actor => $1::bigint, p_org => $2::text)',
               [ALICE.githubId, acme.id],
             ],
@@ -9420,7 +9447,7 @@ describe(
       );
     });
 
-    it('Scenario: Given a member of the 0001 library who signed in by email and then linked GitHub to that account when they sign in after 0004 then the library refuses them not_signed_in, and once the owner runs the README’s statement removing the other sign-in methods of accounts that have GitHub they sign in as their GitHub account, while an account with no GitHub keeps its own', async t => {
+    it('Scenario: Given a member of the 0001 library who signed in by email and then linked GitHub to that account when they sign in after 0004 then the library refuses them not_signed_in, the README’s query counts them, and once the owner runs its statement removing the other sign-in methods of accounts that have GitHub they sign in as their GitHub account, while an account with no GitHub keeps its own', async t => {
       const { db, seed } = await archivedProject(t, []);
       const member = { userId: seed.userId };
       await addIdentity(db, seed.userId, {
@@ -9447,9 +9474,14 @@ describe(
         identityData: { sub: other.userId, email: 'bob@example.com', email_verified: true },
       });
       await assert.rejects(desk(db, member, 'sync_me'), NOT_SIGNED_IN);
-      const [statement, ...rest] = readmeStatements('from auth.identities');
-      assert.deepEqual(rest, []);
+      // The README counts such accounts first: this one, and the one with no GitHub yet.
+      const [count, ...others] = readmeStatements('as refused_now');
+      const [statement, ...rest] = readmeStatements('delete from auth.identities');
+      assert.deepEqual([...others, ...rest], []);
+      const counted = async () => Object.values(await one(db, count)).map(Number);
+      assert.deepEqual(await counted(), [1, 1]);
       await db.query(statement);
+      assert.deepEqual(await counted(), [0, 1]);
       assert.equal(number((await desk(db, member, 'sync_me')).person.githubId), '1000009');
       const providers = await all(
         db,

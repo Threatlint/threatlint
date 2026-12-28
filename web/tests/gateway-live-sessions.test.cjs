@@ -7,7 +7,13 @@
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { createLiveSessions } = require('../lib/gateway/live-sessions.cjs');
+const { createMembership } = require('../lib/gateway/membership.cjs');
+const { createAccessControl } = require('../lib/rbac.cjs');
+const { createAuth } = require('../lib/web-auth.cjs');
 
 const ISSUER = 'https://tenant.auth0.test/';
 const ACME = { slug: 'acme', organizationId: 'org_Acme' };
@@ -83,6 +89,34 @@ function tunnel(req) {
     },
   };
   return value;
+}
+
+/** Workers that run for the given users, work in those `working` names, and the ids that were stopped. */
+function running(...users) {
+  const entries = new Map(users.map(user => [user.id, user]));
+  const stopped = [];
+  const working = new Set();
+  let leases = 0;
+  return {
+    stopped,
+    working,
+    openLeases: () => leases,
+    add: user => entries.set(user.id, user),
+    remove: id => entries.delete(id),
+    workers: {
+      runningIds: () => [...entries.keys()],
+      leaseIfReady(id) {
+        if (!entries.has(id)) return null;
+        leases++;
+        return { worker: {}, user: entries.get(id), release: () => leases-- };
+      },
+      isWorking: async id => working.has(id),
+      async stopProfile(id) {
+        stopped.push(id);
+        return entries.delete(id);
+      },
+    },
+  };
 }
 
 describe('Feature: active sessions carry the current company', () => {
@@ -452,31 +486,6 @@ describe('Feature: the tunnel sweep closes sockets that lost their session or ro
 });
 
 describe('Feature: work stops when its member may not work in the company any more', () => {
-  /** Workers that run for the given users, work in those `working` names, and the ids that were stopped. */
-  function running(...users) {
-    const entries = new Map(users.map(user => [user.id, user]));
-    const stopped = [];
-    const working = new Set();
-    let leases = 0;
-    return {
-      stopped,
-      working,
-      openLeases: () => leases,
-      workers: {
-        runningIds: () => [...entries.keys()],
-        leaseIfReady(id) {
-          if (!entries.has(id)) return null;
-          leases++;
-          return { worker: {}, user: entries.get(id), release: () => leases-- };
-        },
-        isWorking: async id => working.has(id),
-        async stopProfile(id) {
-          stopped.push(id);
-          return entries.delete(id);
-        },
-      },
-    };
-  }
   const member = (id, organizationId = ACME.organizationId) => ({
     id,
     company: { organizationId },
@@ -537,5 +546,357 @@ describe('Feature: work stops when its member may not work in the company any mo
     world.state.roles.set('carol', 'viewer');
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.deepEqual(work.stopped, ['bob']);
+  });
+});
+
+describe('Feature: what the Supabase project says of a member holds for sessions, sockets, publishing and work', () => {
+  const HOUR = 60 * 60_000;
+  const ALICE = '1000001';
+  const BOB = '1000002';
+  const BETA = 'org_Beta';
+  const MEMBER = {
+    ...{ access: 'member', role: 'administrator', suspended: false },
+    ...{ slug: 'acme', name: 'Acme' },
+  };
+  const FAILS = () => Promise.reject(new Error('gone'));
+  const HANGS = () => new Promise(() => {});
+
+  /** Real sessions, roles and remembered answers over a project that answers as state.says tells it. */
+  function world(t) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-live-members-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const state = { asked: [], looked: [], rounds: 0, time: 1_000_000, github: async () => false };
+    const answers = new Map();
+    const says = (person, answer, organization = ACME.organizationId) =>
+      answers.set(`${person} ${organization}`, answer);
+    const auth = createAuth({ directory });
+    const link = {
+      forPerson: person => ({
+        async access(organization) {
+          state.asked.push([person, organization]);
+          const answer = answers.get(`${person} ${organization}`) ?? MEMBER;
+          return typeof answer === 'function' ? answer() : answer;
+        },
+      }),
+    };
+    const membership = createMembership({ link, auth, issuer: ISSUER, now: () => state.time });
+    const access = createAccessControl({
+      ...{ directory, adminSubjects: [`github|${BOB}`], issuer: ISSUER, membership },
+    });
+    const freshness = {
+      look: person => {
+        state.looked.push(person);
+        return state.github();
+      },
+      round: async () => (state.rounds += 1),
+    };
+    const work = running();
+    const sessions = live(t, {
+      ...{ auth, access, membership, freshness, workers: work.workers, isClosing: () => false },
+      ...{ companies: null, organizations: null, stopWaitMs: 50 },
+    });
+    /** Signs a person in, with an open socket and a worker in which work runs. */
+    async function enter(person, organizationId = ACME.organizationId, provider = 'github') {
+      const company = { slug: 'old', name: 'Old', organizationId };
+      const { token } = auth.establish({
+        ...{ issuer: ISSUER, subject: `${provider}|${person}`, email: '', displayName: person },
+        ...{ expiresAt: Date.now() + HOUR, company },
+      });
+      const req = { headers: { cookie: `threatlint_session=${token}` } };
+      const { user, tokenHash } = auth.authenticate(req);
+      const socket = tunnel(req);
+      if (provider === 'github') await sessions.verifiedSession(req);
+      sessions.trackTunnel(socket);
+      work.add(user);
+      work.working.add(user.id);
+      const isLive = () => auth.isLive(tokenHash);
+      return { req, user, tokenHash, isLive, isOpen: () => !socket.socket.destroyed };
+    }
+    const advance = ms => (state.time += ms);
+    return { state, says, auth, access, sessions, work, enter, advance, directory };
+  }
+
+  const ROWS = [
+    { what: 'an administrator', answer: MEMBER, session: 'administrator', publishes: true },
+    {
+      ...{ what: 'an analyst', answer: { ...MEMBER, role: 'analyst' } },
+      ...{ session: 'analyst', publishes: true },
+    },
+    {
+      ...{ what: 'a viewer', answer: { ...MEMBER, role: 'viewer' }, session: 'viewer' },
+      ...{ publishes: true, socketCloses: true, workStops: true },
+    },
+    {
+      ...{ what: 'a suspended administrator', answer: { ...MEMBER, suspended: true } },
+      ...{ session: 'administrator', socketCloses: true },
+    },
+    ...['not_accepted', 'lost'].map(word => ({
+      ...{ what: word, answer: { access: word }, session: null, ends: true },
+      ...{ socketCloses: true, workStops: true },
+    })),
+    {
+      ...{ what: 'paused', answer: { access: 'paused' }, socketCloses: true, stopsInAnHour: true },
+      refusal: { status: 409, code: 'paused', message: /member of Acme\./ },
+    },
+    ...[
+      ['no answer', FAILS],
+      ['a bad answer', { access: 'yes' }],
+      [
+        'a refusal of the database',
+        () => Promise.reject(Object.assign(new Error(), { status: 403 })),
+      ],
+    ].map(([what, answer]) => ({
+      ...{ what, answer, stopsInAnHour: true, refusal: { status: 503, code: 'access_unknown' } },
+    })),
+  ];
+  for (const row of ROWS)
+    it(`Scenario: Given ${row.what}, when a member's session, socket, sync and work are checked, then each does what the table says`, async t => {
+      const { answer, session, refusal, ends = false } = row;
+      const inPlace = async () => {
+        const place = world(t);
+        const alice = await place.enter(ALICE);
+        place.says(ALICE, answer);
+        place.advance(3000);
+        return { ...place, alice };
+      };
+      const [request, sweep, sync, check] = await Promise.all([1, 2, 3, 4].map(inPlace));
+
+      const asking = request.sessions.verifiedSession(request.alice.req);
+      if (refusal) await assert.rejects(asking, refusal);
+      else if (session) {
+        const { user } = await asking;
+        assert.deepEqual(user.company, { ...ACME, name: 'Acme' });
+        assert.equal(request.access.permissionsFor(user).role, session);
+      } else assert.equal(await asking, null);
+
+      await sweep.sessions.expireTunnels();
+      assert.equal(sweep.alice.isOpen(), !row.socketCloses, 'socket');
+
+      assert.equal(await sync.sessions.mayPublish(sync.alice.user), row.publishes ?? false);
+
+      await check.sessions.stopLostWork();
+      assert.equal(check.work.stopped.length, row.workStops ? 1 : 0, 'work');
+      check.advance(HOUR);
+      await check.sessions.stopLostWork();
+      assert.equal(
+        check.work.stopped.length,
+        row.workStops || row.stopsInAnHour ? 1 : 0,
+        'an hour',
+      );
+      assert.equal(check.work.openLeases(), 0);
+      assert.equal(check.state.rounds, 2, 'GitHub is asked at each check');
+
+      for (const place of [request, sweep, sync, check]) assert.equal(place.alice.isLive(), !ends);
+    });
+
+  it('Scenario: Given a viewer or a suspended member without running work, when the check runs, then their worker goes on', async t => {
+    const { says, enter, work, sessions, advance } = world(t);
+    await enter(ALICE);
+    await enter(BOB);
+    work.working.clear();
+    says(ALICE, { ...MEMBER, role: 'viewer' });
+    says(BOB, { ...MEMBER, suspended: true });
+    advance(3000);
+    await sessions.stopLostWork();
+    assert.deepEqual(work.stopped, []);
+  });
+
+  it('Scenario: Given a sign-in without GitHub that says it is in an organization, when it is used, then it ends and nobody is asked', async t => {
+    const { enter, sessions, state } = world(t);
+    const sso = await enter('acme|sso', undefined, 'samlp');
+    assert.equal(await sessions.verifiedSession(sso.req), null);
+    assert.equal(sso.isLive(), false);
+    assert.deepEqual(state.asked, []);
+  });
+
+  it('Scenario: Given a paused member, when GitHub confirms them, then the request goes on, and without an answer it does not', async t => {
+    const { says, enter, sessions, state, advance } = world(t);
+    const alice = await enter(ALICE);
+    says(ALICE, { access: 'paused' });
+    advance(3000);
+    await assert.rejects(sessions.verifiedSession(alice.req), { code: 'paused' });
+    state.github = async () => {
+      says(ALICE, MEMBER);
+      return true;
+    };
+    assert.equal((await sessions.verifiedSession(alice.req)).user.id, alice.user.id);
+    assert.deepEqual(state.looked, [ALICE, ALICE]);
+  });
+
+  it('Scenario: Given a paused member whose page asks for much at once, when GitHub was asked, then the project is asked once for all of it', async t => {
+    const { says, enter, sessions, state, advance } = world(t);
+    const alice = await enter(ALICE);
+    says(ALICE, { access: 'paused' });
+    advance(3000);
+    const gate = deferred();
+    state.github = () => gate.promise;
+    state.asked.length = 0;
+    const asking = Array.from({ length: 20 }, () => sessions.verifiedSession(alice.req));
+    const answers = Promise.allSettled(asking);
+    await new Promise(setImmediate);
+    says(ALICE, MEMBER);
+    gate.resolve(true);
+    assert.ok((await answers).every(({ value }) => value?.user.id === alice.user.id));
+    assert.deepEqual([state.looked.length, state.asked.length], [1, 2]);
+  });
+
+  it('Scenario: Given a session store that cannot be written, when a member is lost, then their socket and work end all the same, and they get no answer', async t => {
+    const { says, enter, sessions, work, advance, auth } = world(t);
+    const [alice, bob] = [await enter(ALICE), await enter(BOB)];
+    auth.revoke = () => {
+      throw new Error('disk full');
+    };
+    for (const person of [ALICE, BOB]) says(person, { access: 'lost' });
+    await sessions.recheck(ACME.organizationId);
+    assert.deepEqual([alice.isOpen(), bob.isOpen()], [false, false]);
+    assert.deepEqual(work.stopped.sort(), [alice.user.id, bob.user.id].sort());
+    work.add(alice.user);
+    advance(3000);
+    await sessions.stopLostWork();
+    assert.equal(work.stopped.length, 3);
+    assert.equal(await sessions.mayPublish(alice.user), false);
+    await assert.rejects(sessions.verifiedSession(alice.req), { message: 'disk full' });
+  });
+
+  it('Scenario: Given a suspension that ended, when the member goes on, then everything opens again in the same session', async t => {
+    const { says, enter, sessions, access, advance } = world(t);
+    const alice = await enter(ALICE);
+    says(ALICE, { ...MEMBER, suspended: true });
+    advance(3000);
+    const { user } = await sessions.verifiedSession(alice.req);
+    const { permissions, explanation } = access.permissionsFor(user);
+    assert.equal(permissions.review, false);
+    assert.match(explanation, /suspended/);
+    says(ALICE, MEMBER);
+    advance(3000);
+    const again = await sessions.verifiedSession(alice.req);
+    assert.equal(access.permissionsFor(again.user).permissions.review, true);
+  });
+
+  it('Scenario: Given a project that does not answer, when sweeps go on, then a socket stays until the last answer is nine seconds old', async t => {
+    const { says, enter, sessions, advance } = world(t);
+    const alice = await enter(ALICE);
+    says(ALICE, FAILS);
+    for (let second = 1; second <= 9; second++) {
+      advance(1000);
+      await sessions.expireTunnels();
+      assert.equal(alice.isOpen(), true, `after ${second} seconds`);
+    }
+    advance(1000);
+    await sessions.expireTunnels();
+    assert.equal(alice.isOpen(), false);
+    assert.equal(alice.isLive(), true);
+  });
+
+  it('Scenario: Given an organization the project never answers about, when a member of another one is removed, then their socket and work end all the same', async t => {
+    const { says, enter, sessions, work, advance } = world(t);
+    const alice = await enter(ALICE);
+    const bob = await enter(BOB, BETA);
+    says(ALICE, HANGS);
+    says(BOB, { access: 'lost' }, BETA);
+    advance(3000);
+    void sessions.expireTunnels();
+    void sessions.stopLostWork();
+    await new Promise(setImmediate);
+    assert.deepEqual([alice.isOpen(), bob.isOpen()], [true, false]);
+    assert.deepEqual(work.stopped, [bob.user.id]);
+  });
+
+  it('Scenario: Given a step of a session, when its person is lost meanwhile, then that session gets 409 and lives until the step ends, and their others end', async t => {
+    const { says, enter, sessions, advance } = world(t);
+    const [acting, other] = [await enter(ALICE), await enter(ALICE)];
+    const gate = deferred();
+    const step = sessions.whileChanging(acting, () => gate.promise);
+    assert.equal(sessions.isChanging(acting.tokenHash), true);
+    says(ALICE, { access: 'lost' });
+    advance(3000);
+    await assert.rejects(sessions.verifiedSession(acting.req), {
+      ...{ status: 409, code: 'profile_changed' },
+    });
+    assert.deepEqual([acting.isLive(), other.isLive()], [true, false]);
+    gate.resolve('done');
+    assert.equal(await step, 'done');
+    assert.equal(sessions.isChanging(acting.tokenHash), false);
+    assert.equal(await sessions.verifiedSession(acting.req), null);
+    assert.equal(acting.isLive(), false);
+  });
+
+  it('Scenario: Given two steps of one session, when the first replaces the session or fails, then the second is refused or gets its turn', async t => {
+    const { enter, sessions, auth } = world(t);
+    const alice = await enter(ALICE);
+    const order = [];
+    const failing = sessions.whileChanging(alice, async () => {
+      order.push('fails');
+      throw new Error('no');
+    });
+    const replacing = sessions.whileChanging(alice, () => {
+      order.push('replaces');
+      return auth.replace(alice.tokenHash, { company: null });
+    });
+    const late = sessions.whileChanging(alice, () => order.push('late'));
+    await assert.rejects(failing, { message: 'no' });
+    await replacing;
+    await assert.rejects(late, { status: 409, code: 'profile_changed' });
+    assert.deepEqual(order, ['fails', 'replaces']);
+    assert.equal(sessions.isChanging(alice.tokenHash), false);
+  });
+
+  it('Scenario: Given a change in an organization, when it is looked at again, then who lost it is closed and stopped before that answers, a slow stop is not waited for, and other organizations are not asked about', async t => {
+    const { says, enter, sessions, state, work } = world(t);
+    const [alice, bob] = [await enter(ALICE), await enter(BOB)];
+    const elsewhere = await enter(ALICE, BETA);
+    const { stopProfile } = work.workers;
+    work.workers.stopProfile = id => {
+      void stopProfile(id);
+      return HANGS();
+    };
+    says(ALICE, { access: 'lost' });
+    state.asked.length = 0;
+    await sessions.recheck(ACME.organizationId);
+    assert.deepEqual(work.stopped, [alice.user.id]);
+    assert.deepEqual(
+      [alice, bob, elsewhere].map(({ isOpen }) => isOpen()),
+      [false, true, true],
+    );
+    assert.deepEqual(
+      [alice, bob, elsewhere].map(({ isLive }) => isLive()),
+      [false, true, true],
+    );
+    assert.deepEqual(state.asked.sort(), [
+      [ALICE, ACME.organizationId],
+      [BOB, ACME.organizationId],
+    ]);
+  });
+
+  it('Scenario: Given somebody who leaves in one browser, when the change is looked at, then the session of their other browser ends although nothing of it is open', async t => {
+    const { says, enter, sessions, work } = world(t);
+    const acting = await enter(ALICE, BETA);
+    const other = await enter(ALICE);
+    sessions.closeTunnels();
+    work.remove(other.user.id);
+    says(ALICE, { access: 'lost' });
+    await sessions.whileChanging(acting, () => sessions.recheck(ACME.organizationId));
+    assert.deepEqual([acting.isLive(), other.isLive()], [true, false]);
+  });
+
+  it('Scenario: Given roles from the project, when this gateway is asked to keep some of its own, then it writes none and a configured administrator has no say', async t => {
+    const { says, enter, access, directory } = world(t);
+    const bob = await enter(BOB);
+    says(BOB, { ...MEMBER, role: 'viewer' });
+    const identity = { issuer: ISSUER, subject: `github|${BOB}` };
+    for (const change of [
+      () => access.observe(bob.user, identity),
+      () => access.update(bob.user, { userId: bob.user.id, role: 'administrator' }),
+      () => access.assignIdentity(bob.user, { ...identity, role: 'administrator' }),
+      () => access.updateIdentity(bob.user, { ...identity, role: 'administrator' }),
+      () => access.removeIdentity(bob.user, identity),
+      () => access.grantCreator(identity, bob.user.company),
+      () => access.acceptInvitation(identity, bob.user.company, 'administrator'),
+      () => access.wasRemoved(identity, bob.user.company),
+      () => access.role(bob.user),
+    ])
+      assert.throws(change, { message: 'The roles of organizations are in the Supabase project' });
+    assert.deepEqual(access.access(bob.user).members, []);
+    assert.equal(fs.existsSync(path.join(directory, 'management')), false);
   });
 });

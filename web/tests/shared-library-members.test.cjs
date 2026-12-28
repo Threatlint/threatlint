@@ -81,8 +81,13 @@ function fakeGitHub() {
   return github;
 }
 
-/** The routes over a project; shared false: no project is configured. */
-async function setup(t, { signIn = 'github', launch, shared = true, ...options } = {}) {
+/**
+ * The routes over a project; shared false: no project is configured. onAccessChanged as on a server.
+ */
+async function setup(
+  t,
+  { signIn = 'github', launch, shared = true, onAccessChanged, ...options } = {},
+) {
   const project = await startOrganizationsProject(t, options);
   const { stub } = project;
   let time = Date.now();
@@ -112,6 +117,7 @@ async function setup(t, { signIn = 'github', launch, shared = true, ...options }
     client,
     organizations,
     lookup: createGitHubLookup({ fetchImpl: github.fetchImpl }),
+    onAccessChanged,
     now,
     log,
   });
@@ -1151,8 +1157,9 @@ describe('Feature: a call that does not go as asked', () => {
     assert.equal(context.github.calls.length, 0);
   });
 
-  it('Scenario: Given a change whose answer is lost, when the list shows that it was made, then it is a success', async t => {
-    const context = await inAcme(t);
+  it('Scenario: Given a change whose answer is lost, when the list shows that it was made, then it is a success, and a server is told of each', async t => {
+    const told = [];
+    const context = await inAcme(t, 'administrator', { onAccessChanged: org => told.push(org) });
     const { org, post, project } = context;
     const lose = name => project.loseAnswer(`threatlint_${name}`);
     done(await post('find', { organization: org, login: 'bob-acme' }));
@@ -1179,6 +1186,14 @@ describe('Feature: a call that does not go as asked', () => {
     const own = { githubId: OCTOCAT.githubId };
     done(await post('role', { organization: org, member: own, role: 'viewer' }));
     assert.equal(context.organizations.active().role, 'viewer');
+    assert.deepEqual(told, Array(6).fill(org));
+    refused(
+      await post('role', { organization: org, member: own, role: 'analyst' }),
+      403,
+      'forbidden',
+    );
+    done(await context.get(org));
+    assert.equal(told.length, 6, 'a refused change and a read are not told');
   });
 
   it('Scenario: Given a change that did not happen, when no answer says so and the list can be read, then 503, also when an older entry looks like the one that was asked for', async t => {

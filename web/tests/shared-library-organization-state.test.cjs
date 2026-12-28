@@ -578,7 +578,18 @@ describe('a membership that GitHub does not confirm', () => {
     assert.equal(synced(synced(open(), []), [], paused).lost, null);
   });
 
-  it('counts only when it is named in a valid way, and never opens or makes an entry', () => {
+  it('gets an entry when it is the open one and has none, with the least role', () => {
+    const record = synced({ ...open(), entries: [] }, [], paused);
+    const [entry, ...others] = record.entries;
+    assert.deepEqual(
+      [record.active, record.lost, others, entry.id, entry.role, entry.accepted, entry.paused],
+      [ACME, null, [], ACME, 'viewer', true, true],
+    );
+    const back = synced(record, [row(ACME, 'Acme')]);
+    assert.deepEqual([back.entries.length, back.entries[0].paused], [1, false]);
+  });
+
+  it('counts only when it is named in a valid way, and never opens or makes another entry', () => {
     for (const value of [
       null,
       'x',

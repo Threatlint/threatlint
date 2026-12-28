@@ -1,0 +1,382 @@
+'use strict';
+
+/**
+ * Feature: the web app's way to the organizations at the team library's project
+ * (lib/web-organizations/project-link.cjs): what it sends to PostgreSQL, how a failure is told to the shared
+ * modules, its time limits, and the tickets for the GitHub access service. The connections are a fake pool,
+ * or PostgreSQL with the real migrations when THREATLINT_TEST_DATABASE_URL names a disposable server; that
+ * both answer the functions alike is shared-library-organizations-conformance.test.cjs.
+ */
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { SupabaseError } = require('../lib/shared-library/client.cjs');
+const { createProjectLink } = require('../lib/web-organizations/project-link.cjs');
+const { SKIP, supabaseDatabase } = require('./helpers/supabase-pg.cjs');
+const { until } = require('./helpers/organization-library.cjs');
+
+const ALICE = '1000001';
+const BOB = '1000002';
+const PASSWORD = crypto.randomBytes(16).toString('hex');
+const TICKET = 'a'.repeat(64);
+const CONFIG = Object.freeze({
+  url: 'https://abcdefghijklmnopqrst.supabase.co',
+  key: 'sb_publishable_AAAAAAAAAAAAAAAAAAAAAA_BBBBBBBB',
+  host: 'abcdefghijklmnopqrst.supabase.co',
+  database: { host: 'db.example', port: 5432, user: 'threatlint_gateway', password: PASSWORD },
+});
+const failure = (code, message = 'said by the database') =>
+  Object.assign(new Error(message), code ? { code } : {});
+
+/** A link over fake pools. answer(query, pool) is what PostgreSQL does; service(body) the function. */
+function linked(t, { answer = () => null, connect, service, timings } = {}) {
+  const seen = { pools: {}, queries: [], released: [], service: [], logs: [] };
+  const createPool = options => {
+    const name = options.application_name;
+    const pool = { options, listeners: {}, ended: false };
+    seen.pools[name] = pool;
+    return {
+      on: (event, listener) => (pool.listeners[event] = listener),
+      async connect() {
+        await connect?.(name);
+        return {
+          on() {},
+          removeListener() {},
+          release: isOver => seen.released.push(Boolean(isOver)),
+          async query(query) {
+            seen.queries.push({ ...query, pool: name });
+            return { rows: [{ result: (await answer(query, name)) ?? null }] };
+          },
+        };
+      },
+      end: async () => (pool.ended = true),
+    };
+  };
+  const link = createProjectLink({
+    ...{ config: CONFIG, createPool, timings, log: message => seen.logs.push(message) },
+    async fetchImpl(url, init) {
+      const body = JSON.parse(init.body);
+      seen.service.push({ url: String(url), headers: new Headers(init.headers), body });
+      const { status = 200, ...said } = (await service?.(body)) ?? { ready: true };
+      return Response.json(said, { status });
+    },
+  });
+  t.after(() => link.close());
+  return { link, seen };
+}
+/** The SupabaseError that work ends with: its kind and code. It names nothing it should not. */
+async function failed(work) {
+  const error = await work.then(
+    () => assert.fail('it did not fail'),
+    cause => cause,
+  );
+  assert.ok(error instanceof SupabaseError, String(error?.stack));
+  for (const secret of [PASSWORD, CONFIG.database.host, TICKET, ALICE])
+    assert.equal(`${error.message} ${error.stack}`.includes(secret), false);
+  return [error.kind, error.code];
+}
+
+describe('Feature: a call of the project', () => {
+  it('Scenario: Given a person, when a module calls a function, then its twin is called with their number first and every value as a parameter', async t => {
+    const { link, seen } = linked(t, { answer: () => ({ done: true }) });
+    const alice = link.forPerson(ALICE);
+    const org = "org_a'); drop table people; --";
+    assert.deepEqual(await alice.rpc('threatlint_set_role', { p_org: org, p_role: 'viewer' }), {
+      done: true,
+    });
+    await alice.syncPerson({ login: 'alice', name: null, freshAt: '2026-12-27T12:00:00.000Z' });
+    await alice.syncPerson();
+    assert.deepEqual(
+      seen.queries.map(({ text, values, pool }) => [text, values, pool]),
+      [
+        [
+          'SELECT public.threatlint_gw_set_role(p_actor => $1::bigint, p_org => $2::text, p_role => $3::text) AS result',
+          [ALICE, org, 'viewer'],
+          'threatlint-web-work',
+        ],
+        ...[
+          ['alice', null, '2026-12-27T12:00:00.000Z'],
+          [null, null, null],
+        ].map(values => [
+          'SELECT public.threatlint_gw_sync_person(p_actor => $1::bigint, p_login => $2::text, p_name => $3::text, p_fresh_at => $4::timestamptz) AS result',
+          [ALICE, ...values],
+          'threatlint-web-work',
+        ]),
+      ],
+    );
+  });
+
+  it('Scenario: Given a name, an argument or a person that is not one of ours, when it is asked for, then nothing is sent', async t => {
+    const { link, seen } = linked(t);
+    const alice = link.forPerson(ALICE);
+    for (const name of [
+      'threatlint_publish_report',
+      'threatlint_gw_members',
+      'threatlint_sync_person',
+      'threatlint_access',
+      'threatlint_github_ticket',
+      'threatlint_constructor',
+      'members',
+      'threatlint_members(p_actor => 1)',
+      null,
+    ])
+      await assert.rejects(alice.rpc(name, {}), TypeError, String(name));
+    for (const args of [{ p_actor: BOB }, { p_org: 'org_a', 'p_x) --': 1 }])
+      await assert.rejects(alice.rpc('threatlint_members', args), TypeError);
+    await assert.rejects(alice.invoke('threatlint-credentials', { action: 'check' }), TypeError);
+    await assert.rejects(alice.invoke('threatlint-github', { action: 'remove' }), TypeError);
+    for (const person of [Number(ALICE), '0', '01', '', '1 or 1=1', null, `${ALICE}\n`])
+      assert.throws(() => link.forPerson(person), TypeError);
+    assert.deepEqual([seen.queries.length, seen.service.length], [0, 0]);
+    assert.ok(Object.isFrozen(alice));
+  });
+
+  for (const [what, error, said, isOver = false] of [
+    ['refuses the person', failure('42501', 'not_member: no'), ['forbidden', 'not_member']],
+    ['refuses the step', failure('P0001', 'last_admin: no'), ['refused', 'last_admin']],
+    ['has the row locked', failure('55P03'), ['unavailable', '55P03']],
+    ['gave the call up', failure('57014'), ['unavailable', '57014']],
+    ['has no such function', failure('42883'), ['not_found', 'PGRST202']],
+    [
+      'does not take this login for the gateway',
+      failure('42501', 'forbidden: only the Threatlint web gateway may call this'),
+      ['unavailable', 'not_the_gateway'],
+    ],
+    ['is shut down', failure('57P01'), ['unavailable', '57P01'], true],
+    ['breaks the connection', failure('08006'), ['unavailable', '08006'], true],
+    ['is gone', failure('ECONNRESET', PASSWORD), ['unavailable', 'network'], true],
+    ['is gone as it is written to', failure('EPIPE'), ['unavailable', 'network'], true],
+    ['does not answer', failure(null, 'Query read timeout'), ['unavailable', 'timeout'], true],
+  ])
+    it(`Scenario: Given a database that ${what}, when it is called, then the modules hear it as from the client, and the connection is ${isOver ? 'given up' : 'kept'}`, async t => {
+      const { link, seen } = linked(t, {
+        answer() {
+          throw error;
+        },
+      });
+      const { rpc } = link.forPerson(ALICE);
+      const [kind, code] = await failed(rpc('threatlint_members', { p_org: 'org_a' }));
+      assert.deepEqual([kind, code], said);
+      assert.deepEqual(seen.released, [isOver]);
+      assert.deepEqual(seen.logs, []);
+    });
+
+  for (const [what, error, code] of [
+    ['the password is wrong', failure('28P01', `no ${PASSWORD}`), '28P01'],
+    ['there are too many connections', failure('53300'), '53300'],
+    ['nobody listens', failure('ECONNREFUSED', 'connect db.example:5432'), 'network'],
+    ['none is free in time', failure(null, 'timeout exceeded when trying to connect'), 'timeout'],
+  ])
+    it(`Scenario: Given ${what}, when a connection is needed, then the project is unavailable, which says nothing about the person`, async t => {
+      const { link } = linked(t, {
+        connect() {
+          throw error;
+        },
+      });
+      const alice = link.forPerson(ALICE);
+      assert.deepEqual(await failed(alice.access('org_a')), ['unavailable', code]);
+      assert.deepEqual(await failed(alice.rpc('threatlint_members', { p_org: 'org_a' })), [
+        'unavailable',
+        code,
+      ]);
+    });
+
+  it('Scenario: Given the two pools, when they are made, then each has its own size and time limits, and an idle connection that breaks is only logged', async t => {
+    const { link, seen } = linked(t, { answer: () => ({ access: 'lost' }) });
+    const { 'threatlint-web-work': work, 'threatlint-web-access': access } = seen.pools;
+    assert.deepEqual([work.options.max, access.options.max], [8, 2]);
+    assert.equal(work.options.password, PASSWORD);
+    const asked = [];
+    const client = { query: async query => asked.push(query.text) };
+    for (const { options } of [work, access]) await options.onConnect(client);
+    assert.deepEqual(asked, [
+      "SET statement_timeout = 25000; SET TIME ZONE 'UTC'",
+      "SET statement_timeout = 3000; SET TIME ZONE 'UTC'",
+    ]);
+    await link.forPerson(ALICE).access('org_a');
+    const [{ pool, query_timeout: limit }] = seen.queries;
+    assert.equal(pool, 'threatlint-web-access');
+    assert.ok(limit > 0 && limit <= 3000);
+    work.listeners.error(failure('ECONNRESET', PASSWORD));
+    assert.deepEqual(seen.logs, ['Shared library: an idle database connection ended (network).']);
+  });
+
+  it('Scenario: Given a connection that is free too late, when access is asked for, then the query is not sent and the connection is kept', async t => {
+    const { link, seen } = linked(t, {
+      timings: { accessMs: 120 },
+      connect: () => new Promise(resolve => setTimeout(resolve, 100)),
+    });
+    assert.deepEqual(await failed(link.forPerson(ALICE).access('org_a')), [
+      'unavailable',
+      'timeout',
+    ]);
+    assert.deepEqual([seen.queries.length, seen.released], [0, [false]]);
+  });
+
+  it('Scenario: Given a link that closes, when it is called again, then nothing is sent', async t => {
+    const { link, seen } = linked(t);
+    const alice = link.forPerson(ALICE);
+    await link.close();
+    assert.ok(Object.values(seen.pools).every(pool => pool.ended));
+    assert.deepEqual(await failed(alice.access('org_a')), ['unavailable', 'closed']);
+    assert.deepEqual(await failed(alice.invoke('threatlint-github', { action: 'status' })), [
+      'unavailable',
+      'closed',
+    ]);
+    assert.equal(seen.queries.length, 0);
+  });
+});
+
+describe('Feature: asking the GitHub access service', () => {
+  const connect = {
+    ...{ action: 'connect', organization: 'org_a', githubOrganization: 'acme' },
+  };
+
+  it('Scenario: Given each action, when it is asked for, then a ticket for exactly that is got first and shown, and no token of a person is sent', async t => {
+    const { link, seen } = linked(t, { answer: () => ({ ticket: TICKET }) });
+    const alice = link.forPerson(ALICE);
+    for (const body of [{ action: 'status' }, { action: 'check', scope: 'all' }, connect])
+      assert.deepEqual(await alice.invoke('threatlint-github', body), { ready: true });
+    assert.deepEqual(
+      seen.queries.map(({ values }) => values),
+      [
+        [ALICE, 'status'],
+        [ALICE, 'check'],
+        [ALICE, 'connect', 'org_a'],
+      ],
+    );
+    assert.deepEqual(
+      seen.service.map(({ body }) => body),
+      [
+        { action: 'status', ticket: TICKET },
+        { action: 'check', scope: 'all', ticket: TICKET },
+        { ...connect, ticket: TICKET },
+      ],
+    );
+    for (const { url, headers } of seen.service) {
+      assert.equal(url, `${CONFIG.url}/functions/v1/threatlint-github-web`);
+      assert.equal(headers.get('apikey'), CONFIG.key);
+      assert.equal(headers.get('authorization')?.includes('person') ?? false, false);
+    }
+  });
+
+  it('Scenario: Given a service that repeats the ticket in its refusal, when it is told to the modules, then the ticket is not in it', async t => {
+    const { link } = linked(t, {
+      answer: () => ({ ticket: TICKET }),
+      service: () => ({ status: 400, code: 'P0001', message: `invalid: ${TICKET}` }),
+    });
+    const [kind] = await failed(link.forPerson(ALICE).invoke('threatlint-github', connect));
+    assert.equal(kind, 'refused');
+  });
+
+  it('Scenario: Given one person in two sessions and another person, when all ask at once, then only the same person’s same action waits, and a failure holds nobody up', async t => {
+    const gates = [];
+    const { link, seen } = linked(t, {
+      answer: () => ({ ticket: TICKET }),
+      service: () => new Promise(resolve => gates.push(resolve)),
+    });
+    const check = { action: 'check', scope: 'mine' };
+    const ask = (person, body = check) => link.forPerson(person).invoke('threatlint-github', body);
+    const first = failed(ask(ALICE));
+    const second = ask(ALICE);
+    const others = [ask(BOB), ask(ALICE, { action: 'status' })];
+    await until(() => gates.length === 3, 'three questions');
+    assert.equal(seen.queries.length, 3, 'the second waits before it has a ticket');
+    gates[0]({ status: 503, message: 'down' });
+    assert.equal((await first)[0], 'unavailable');
+    await until(() => gates.length === 4, 'the second question');
+    for (const answer of gates.slice(1)) answer({ ready: true });
+    await Promise.all([second, ...others]);
+  });
+
+  it('Scenario: Given a caller’s time limit, when it is over before its turn or while the ticket is got, then each hears so at once, and the service is not asked', async t => {
+    let release;
+    const gate = new Promise(resolve => (release = resolve));
+    const { link, seen } = linked(t, {
+      answer: () => gate.then(() => ({ ticket: TICKET })),
+    });
+    const { invoke } = link.forPerson(ALICE);
+    const asked = [1, 2].map(() => failed(invoke('threatlint-github', connect, { timeout: 300 })));
+    assert.deepEqual(await Promise.all(asked), Array(2).fill(['unavailable', 'timeout']));
+    const next = invoke('threatlint-github', connect);
+    assert.equal(seen.queries.length, 1);
+    assert.ok(seen.queries[0].query_timeout <= 300);
+    release();
+    assert.deepEqual(await next, { ready: true });
+    assert.deepEqual([seen.queries.length, seen.service.length], [2, 1]);
+  });
+
+  it('Scenario: Given a ticket that comes with too little time left, when the service would be asked, then it is not', async t => {
+    const { link, seen } = linked(t, {
+      timings: { enoughMs: 250 },
+      answer: () => new Promise(resolve => setTimeout(resolve, 200, { ticket: TICKET })),
+    });
+    const { invoke } = link.forPerson(ALICE);
+    assert.deepEqual(await failed(invoke('threatlint-github', connect, { timeout: 400 })), [
+      'unavailable',
+      'timeout',
+    ]);
+    assert.deepEqual([seen.queries.length, seen.service.length], [1, 0]);
+  });
+});
+
+describe('Feature: the same link on PostgreSQL', () => {
+  it(
+    'Scenario: Given the gateway’s role, when two people use one link, then each is who they are, times are UTC, a refusal keeps the connection, and a call that takes too long is given up',
+    { skip: SKIP },
+    async t => {
+      const db = await supabaseDatabase(t, { migrations: ['0001', '0002', '0003', '0004'] });
+      const { Pool } = require('pg');
+      const pools = [];
+      const link = createProjectLink({
+        config: CONFIG,
+        timings: { statementMs: 400, accessMs: 400 },
+        createPool({ onConnect, max }) {
+          const pool = new Pool({
+            ...{ ...db.pool.options, max },
+            async onConnect(client) {
+              await onConnect(client);
+              // The test's login is the server's administrator.
+              await client.query('SET ROLE threatlint_gateway');
+            },
+          });
+          pools.push(pool);
+          return pool;
+        },
+      });
+      t.after(() => link.close());
+      const [alice, bob] = [ALICE, BOB].map(link.forPerson);
+      const freshAt = new Date().toISOString();
+      const me = await alice.syncPerson({ login: 'alice-acme', name: 'Alice', freshAt });
+      assert.deepEqual(me.person, { githubId: 1000001, login: 'alice-acme', name: 'Alice' });
+      const acme = await alice.rpc('threatlint_create_organization', {
+        ...{ p_name: 'Acme', p_request: crypto.randomUUID() },
+      });
+      assert.match(acme.createdAt, /\+00:00$/);
+      const here = { p_org: acme.id };
+      assert.deepEqual(await failed(bob.rpc('threatlint_members', here)), [
+        'forbidden',
+        'not_member',
+      ]);
+      assert.deepEqual(await bob.access(acme.id), { access: 'lost' });
+      assert.equal((await alice.access(acme.id)).role, 'administrator');
+      assert.equal(pools[0].totalCount, 1);
+
+      const holder = await db.pool.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT 1 FROM threatlint_private.organizations FOR UPDATE');
+        const late = alice.rpc('threatlint_set_role', {
+          ...{ ...here, p_github_id: ALICE, p_role: 'viewer' },
+        });
+        assert.deepEqual(await failed(late), ['unavailable', '57014']);
+        assert.equal((await alice.access(acme.id)).role, 'administrator', 'nobody waits for it');
+      } finally {
+        await holder.query('ROLLBACK');
+        holder.release();
+      }
+      await alice.rpc('threatlint_delete_organization', here);
+      assert.deepEqual(await alice.access(acme.id), { access: 'lost' });
+    },
+  );
+});

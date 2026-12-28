@@ -53,6 +53,8 @@
  *                         a SEVERITY_LEVELS value of ./shared.cjs or 'UNSPECIFIED'.
  *   prepareCreate?(ctx, c) An async read before a create (DefectDojo reads its test's type); its result is
  *                         createRequest's prepared. A failure there creates nothing, so it is safe to retry.
+ *   prepareClose?(ctx, c, id) An async read before a close that fails when the ticket cannot be closed
+ *                         (Jira reads its transitions).
  * Adapters never call fetch, read files or settings, or see another connection: they get ctx.request,
  * bound to their own connection, URL builder, credential and host policy.
  */

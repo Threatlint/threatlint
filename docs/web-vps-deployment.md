@@ -192,7 +192,7 @@ THREATLINT_SUPABASE_ENCRYPTION_KEY=<the 32-byte base64 key>
 
 4. Store a copy of `THREATLINT_SUPABASE_ENCRYPTION_KEY` with the gateway's other secrets, outside the server. If it is lost, the invited email addresses and names in Supabase cannot be read again. Never put either key in the repository, the profile image, the browser or a profile worker; profile workers do not receive them.
 
-A key that is not 32 bytes in base64 stops the gateway at startup, and `journalctl -u threatlint-web` names the setting. If the project and secret key are set without the encryption key, the journal says so and invitations answer that the invitation store is unavailable. To check, send an invitation and confirm in the Supabase SQL editor that `public.threatlint_invitations` has its row, with `email_ciphertext` starting `v1:` and no readable address.
+A key that is not 32 bytes in base64 stops the gateway at startup, and `journalctl -u threatlint-web` names the setting. These settings create no Supabase users; leave `THREATLINT_SUPABASE_CREATE_USERS` unset when the desktop app signs in to the same project ([why](web-app.md#create-supabase-users-on-sign-in)). If the project and secret key are set without the encryption key, the journal says so and invitations answer that the invitation store is unavailable. To check, send an invitation and confirm in the Supabase SQL editor that `public.threatlint_invitations` has its row, with `email_ciphertext` starting `v1:` and no readable address.
 
 ## Configure Auth0 and verify the deployed app
 

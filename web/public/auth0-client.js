@@ -8,9 +8,9 @@
   const PENDING_COMPANY = 'threatlint.auth.pending-company.v1';
   function normalizeCompanySlug(value) {
     const slug = typeof value === 'string' ? value.trim().toLowerCase() : '';
-    if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(slug))
+    if (!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(slug))
       throw new Error(
-        'Use a company slug with 3–63 letters, numbers, and hyphens. Start and end with a letter or number.',
+        'Use a company slug with 2–63 letters, numbers, and hyphens. Start and end with a letter or number.',
       );
     return slug;
   }
@@ -67,6 +67,8 @@
       throw new Error(
         'Sign-in callback does not match this application. Contact your administrator.',
       );
+    // Shared organizations: everybody signs in alike, on every page, and opens one afterwards.
+    if (config.organizations === 'supabase') return config;
     if (companySlug && (config.company?.slug !== companySlug || !config.company?.organizationId))
       throw new Error('Company sign-in is not configured. Contact your administrator.');
     return config;
@@ -229,6 +231,46 @@
       );
     return token;
   }
+  /** Why the SDK answered no token: its own words are not for the page. */
+  function notSignedIn(error) {
+    return ['cancelled', 'timeout', 'access_denied'].includes(error?.error)
+      ? 'You did not finish signing in. Nothing was connected.'
+      : 'You could not be signed in. Nothing was connected. Try again.';
+  }
+  /**
+   * The access token of a sign-in with GitHub that is made now, in a window of its own, for a step that
+   * the session alone does not prove (POST /api/shared-library/github-access/connect). The page and its
+   * session stay as they are. Call it within a click, and before any await: a browser blocks the window
+   * otherwise. The SDK asks for a new token each time and never answers an earlier one. Auth0 may give it
+   * without a question while it has a session of its own; with askGitHub it asks GitHub in any case, so
+   * that somebody who used another account can change it.
+   */
+  async function signInAgain({ askGitHub = false } = {}) {
+    const popup = window.open('', 'threatlint-sign-in', 'width=400,height=600');
+    if (!popup) throw new Error('Allow pop-ups for this page, then choose Connect again.');
+    try {
+      const { client, config } = await initialize();
+      const token = await client
+        .getTokenWithPopup(
+          {
+            authorizationParams: {
+              connection: config.connections.github,
+              ...(askGitHub ? { prompt: 'login' } : {}),
+            },
+          },
+          { popup, timeoutInSeconds: 300 },
+        )
+        .catch(error => {
+          throw new Error(notSignedIn(error));
+        });
+      if (typeof token !== 'string' || !token) throw new Error(notSignedIn());
+      return token;
+    } catch (error) {
+      // The SDK leaves it open when the time is over.
+      popup.close();
+      throw error;
+    }
+  }
   async function logout() {
     const { client, config } = await initialize();
     clearPendingCompany();
@@ -240,6 +282,7 @@
     loginOrganization,
     completeRedirect,
     accessToken,
+    signInAgain,
     callbackPresent,
     logout,
     normalizeCompanySlug,

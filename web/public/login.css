@@ -415,6 +415,12 @@ html[data-starting] body {
   margin-left: 12px;
   color: var(--accent);
 }
+.workspace-organization small {
+  display: block;
+  margin-top: 3px;
+  font-weight: 400;
+  color: var(--muted);
+}
 @media (max-width: 900px) {
   .login-shell {
     grid-template-columns: 1fr 400px;

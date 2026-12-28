@@ -181,7 +181,7 @@ The role applies in Threatlint Desktop as in the browser, while the organization
 
 ### Members of a GitHub organization
 
-An organization can be connected to one GitHub organization. Its members then get in without an invitation. This works in the desktop app and with `npm start`, once the library owner has set it up ([Members of a GitHub organization](../deploy/supabase/README.md#members-of-a-github-organization-migration-0008)). Until then nothing of it shows.
+An organization can be connected to one GitHub organization. Its members then get in without an invitation. You connect it in the desktop app, with `npm start`, or in a web app that [uses the same organizations](web-app.md#organizations-in-supabase-trial), once the library owner has set it up ([Members of a GitHub organization](../deploy/supabase/README.md#members-of-a-github-organization-migration-0008)). Until then nothing of it shows.
 
 **If you are a member of the GitHub organization**, sign in to Threatlint with GitHub. The organization is in your list, and there is nothing to accept. If you joined the GitHub organization while Threatlint was open, choose **Check for invitations** in the organization's menu. Threatlint can wait up to 5 minutes before it looks on GitHub again, so if yours is not there yet, try again a little later. If someone has already invited you, you answer that invitation instead.
 
@@ -196,7 +196,7 @@ An organization can be connected to one GitHub organization. Its members then ge
 1. Choose **Install … on GitHub** and install the Threatlint app in the GitHub organization. The app can read who its members are, and nothing else.
 2. Enter the name of the GitHub organization as it is in its address, such as `acme-corp`.
 3. Choose the role its members get. **Administrator** is chosen at first: every member of the GitHub organization then becomes an administrator, who can change members, connections and settings and delete reports. Choose analyst or viewer if that is too much.
-4. Choose **Connect**. The members get in when they use Threatlint next.
+4. Choose **Connect**. In the web app a small window then signs you in with GitHub anew, with the account you use there; it may close without a question. The members get in when they use Threatlint next.
 
 The block then says which GitHub organization it is, who connected it and when. A new role there counts for those who join from then on; to change someone's role, use the list of members. A role you set there stays, also if the person leaves the GitHub organization and comes back.
 
@@ -212,7 +212,7 @@ If the block says that GitHub does not let Threatlint read the members, the GitH
 
 A GitHub organization can be connected to one organization at a time. If yours is connected to another one, an owner can end that by uninstalling the app on GitHub and installing it again.
 
-The web app has the list of members for its own organizations, with email invitations and without a connection to GitHub: see [Organization access controls](web-app.md#organization-access-controls).
+The web app has the list of members for its own organizations, with email invitations and without a connection to GitHub: see [Organization access controls](web-app.md#organization-access-controls). A web app that takes its organizations from the same project ([a trial](web-app.md#organizations-in-supabase-trial)) shows these organizations and members instead, and people who are in one through GitHub get in there too.
 
 ### Shared triage decisions
 

@@ -82,7 +82,7 @@ Personal profiles use the verified issuer and subject (`iss` + `sub`), which map
 
 ## Company sign-in
 
-Users first sign in with a configured provider. With organization management enabled, Threatlint looks up the verified identity's Auth0 memberships, including memberships added before the person's first Threatlint visit. It opens a single organization automatically, offers a choice when there are several, and offers organization creation when there are none, with the hint "Expecting an invitation? Open the link in your email." A person who opens an [invitation link](#invite-members) skips this choice: after sign-in, Threatlint accepts the invitation and opens that organization. A personal profile remains available. Choosing an organization starts a second organization-scoped Auth0 authorization; the initial personal cookie alone cannot enter it.
+Users first sign in with a configured provider. With organization management enabled, Threatlint looks up the verified identity's Auth0 memberships, including memberships added before the person's first Threatlint visit. It opens a single organization automatically, offers a choice when there are several, and offers organization creation when there are none, with the hint "Expecting an invitation? Open the link in your email." A person who opens an [invitation link](#invite-members) skips this choice: after sign-in, Threatlint accepts the invitation and opens that organization. A personal profile remains available. Choosing an organization starts a second organization-scoped Auth0 authorization; the initial personal cookie alone cannot enter it. This section and the next describe organizations in Auth0, which is the default; [Organizations in Supabase](#organizations-in-supabase-trial) works differently.
 
 Existing company entry points remain available at `https://app.threatlint.dev/c/<slug>/login`. Administrators may seed their names through a service-owned JSON registry and set `THREATLINT_COMPANIES_FILE` to its absolute path. Start with `web/companies.example.json` and replace the example organization IDs with real IDs from the configured tenant:
 
@@ -116,11 +116,14 @@ See Auth0's [user organization lookup](https://auth0.com/docs/api/management/v2/
 
 ### Create Supabase users on sign-in
 
-The gateway can give everyone who signs in with GitHub a user in the team library's Supabase project ([deploy/supabase/README.md](../deploy/supabase/README.md)), so the library owner no longer creates each account by hand. It creates the user the way that guide's **Add a member** step does: confirmed, with no password. It never makes them a library member: the owner still adds their `threatlint_members` row, so a new user sees no shared report until then.
+This is off unless you turn it on. The gateway can give everyone who signs in with GitHub a user in the team library's Supabase project ([deploy/supabase/README.md](../deploy/supabase/README.md)), so the library owner no longer creates each account by hand. It creates the user the way that guide's **Add a member** step does: confirmed, with no password. It never makes them a library member: the owner still adds their `threatlint_members` row, so a new user sees no shared report until then.
+
+**Leave it off when the desktop app signs in to the same project with GitHub.** A user made from an email address can also sign in by email, and Supabase links the person's later GitHub sign-in to that user. Organizations accept only accounts that sign in with GitHub alone, so that person is refused in the desktop app. To find and repair such accounts, see [Sign-in with GitHub only](../deploy/supabase/README.md#sign-in-with-github-only). Turn it on only for a library whose members sign in with an emailed code.
 
 1. In the Supabase project, open **Project Settings → API Keys** and create a secret key (`sb_secret_…`) for the gateway. A legacy `service_role` key also works.
 2. Set `THREATLINT_SUPABASE_URL` to the project URL and `THREATLINT_SUPABASE_SECRET_KEY` to that key in the gateway's restricted service configuration. The key bypasses row-level security: never put it in `org.json`, an installer, the browser or a worker. Profile workers do not receive it.
-3. Restart the gateway. A key that is not a secret or `service_role` key, a missing URL, or a URL that is not a Supabase project host (see `THREATLINT_SUPABASE_ALLOWED_HOSTS`) stops startup with a message that names the setting.
+3. Set `THREATLINT_SUPABASE_CREATE_USERS=1`. The project and key alone create no users: [invitations](#invitations-and-organizations-in-supabase) use them too. Before this setting existed, they did, so a gateway that has them without the setting says at startup that it creates no users; set it to `0` to leave that line out.
+4. Restart the gateway. A key that is not a secret or `service_role` key, a missing URL, or a URL that is not a Supabase project host (see `THREATLINT_SUPABASE_ALLOWED_HOSTS`), or another value than `1` or `0` for the setting, stops startup with a message that names the setting.
 
 Only a GitHub sign-in creates a user, and only when GitHub marked the email verified. Enterprise SSO sign-ins do not. An email that already has a user is left as it is. If Supabase cannot be reached or refuses, sign-in still completes, the gateway logs the reason without the email address, and the person's next GitHub sign-in tries again.
 
@@ -129,17 +132,61 @@ Only a GitHub sign-in creates a user, and only when GitHub marked the email veri
 In production the gateway keeps its organizations and member invitations in the same Supabase project, so every gateway replica and restart sees the same invitations. They are in the tables of [`0002_threatlint_gateway_directory.sql`](../deploy/supabase/migrations/0002_threatlint_gateway_directory.sql): organizations, invitations, each link sent, the accounts waiting for approval, and the history of each invitation.
 
 1. Apply both migrations to the project ([deploy/supabase/README.md](../deploy/supabase/README.md), step 1).
-2. Set `THREATLINT_SUPABASE_URL` and `THREATLINT_SUPABASE_SECRET_KEY` as in [Create Supabase users on sign-in](#create-supabase-users-on-sign-in).
+2. Set `THREATLINT_SUPABASE_URL` and `THREATLINT_SUPABASE_SECRET_KEY` as in steps 1 and 2 of [Create Supabase users on sign-in](#create-supabase-users-on-sign-in). Leave out its step 3: invitations need no Supabase users.
 3. Set `THREATLINT_SUPABASE_ENCRYPTION_KEY` to 32 random bytes in base64 (`openssl rand -base64 32`) in the same restricted service configuration. Never put it in the SPA, browser, profile workers, image or repository; profile workers do not receive it. Back it up with the gateway's other secrets: without it, the encrypted columns cannot be read again.
 4. Restart the gateway. A key that is not 32 bytes in base64 stops startup with a message that names the setting.
 
 The gateway encrypts every invited email address, the names of inviters and of accounts waiting for approval, and the organization names with AES-256-GCM before they leave it, bound to their row and column. To find an open invitation to the same address, it stores an HMAC of the address as well. Supabase never holds the key. Auth0 subjects (`github|123`) and Auth0 organization IDs stay readable; Auth0 holds them in clear as well. A link's token is stored only as its SHA-256 hash.
 
-Only the gateway reaches these tables: their rights are revoked from every API role, the secret key's `service_role` included, and the gateway calls `security definer` functions that only `service_role` may run. Nothing is deleted. An invitation ends with a status: `accepted`, `revoked`, `declined`, `expired` (recorded by the organization's next change after its link expired) or `withdrawn` (its email could not be sent). A trigger refuses every `delete` and `truncate`. To rotate the key, see [deploy/supabase/README.md](../deploy/supabase/README.md), step 7.
+Only the gateway reaches these tables: their rights are revoked from every API role, the secret key's `service_role` included, and the gateway calls `security definer` functions that only `service_role` may run, and from [migration 0010](../deploy/supabase/README.md#organizations-in-the-web-app-migration-0010) on also the gateway's own database role. Nothing is deleted. An invitation ends with a status: `accepted`, `revoked`, `declined`, `expired` (recorded by the organization's next change after its link expired) or `withdrawn` (its email could not be sent). A trigger refuses every `delete` and `truncate`. To rotate the key, see [deploy/supabase/README.md](../deploy/supabase/README.md), step 7.
 
 Each new organization is saved there before its creation completes, and at every start the gateway saves the organizations it knows and moves any invitations an earlier gateway kept in `management/invitations.json` into the project, once. An earlier invitation that is still open, for an address the organization has invited again since, is moved as revoked: the newer invitation's link is the one that works. Without the project and the key, a gateway on any address other than `127.0.0.1`, `localhost` or `[::1]` refuses invitations and organization creation with 503 and code `invitation_store_unavailable` (or `organization_operation_unavailable`), naming what to configure; sign-in and everything else keep working. A loopback development gateway without them keeps the same records, encrypted and never deleted, in `management/invitations.json` with its key in `management/invitations.key`.
 
 There are no password-creation commands, local password endpoints or development authentication bypasses. Old `accounts.json` files from the earlier local-account implementation are ignored. Their profile files are retained, but federated sign-in creates its own profile; legacy data is not automatically associated by matching email. Any future migration must explicitly prove the destination identity and preserve the source data.
+
+### Organizations in Supabase (trial)
+
+The web app can use the organizations of the desktop app: one list, in the team library's Supabase project, with the same members, roles, invitations and [access through a GitHub organization](shared-library.md). `THREATLINT_WEB_ORGANIZATIONS` chooses where the gateway takes its organizations from: `auth0` (the default) or `supabase`.
+
+> **This is a trial.** Connections and reports on the web are still separate from those of the desktop app, and nobody can be invited by email. Do not turn it on for a site that people use, and try it with a Supabase project made for the trial.
+
+To try it:
+
+1. Prepare the project up to [migration 0010](../deploy/supabase/README.md#organizations-in-the-web-app-migration-0010) and [connect the web gateway](../deploy/supabase/README.md#connect-the-web-gateway).
+2. Set `THREATLINT_WEB_ORGANIZATIONS=supabase`, `THREATLINT_ORGANIZATIONS_DATABASE_URL` (the connection string of the login `threatlint_gateway`), `THREATLINT_SUPABASE_URL` and `THREATLINT_SUPABASE_PUBLISHABLE_KEY` on the gateway, and restart it. A missing or wrong setting stops the start with a message that names it and never its value.
+
+The connection string is a secret: with it, somebody can act as any member of every organization. The gateway takes it out of its environment at the start and gives it to no profile worker.
+
+What people see:
+
+- **The sign-in page lists their organizations and invitations**, the same as in the desktop app. They open an organization, answer an invitation, or continue with the personal workspace. Somebody without an organization can create one. After a sign-in the only organization of a person opens by itself, if they have opened it before. **Check again** asks the project once more.
+- **The menu at the top right** switches between organizations, checks for invitations, creates an organization and leaves one, as [in the desktop app](shared-library.md). Every open tab then follows to the organization that was opened. Switching stops a review that runs in the window, so the page asks first.
+- **Settings → Access** has the members and their roles. An administrator adds somebody by GitHub username.
+- **Members of a [connected GitHub organization](shared-library.md#members-of-a-github-organization) get in by themselves.** An administrator who owns the GitHub organization connects it under **Settings → Access → GitHub organization**. **Connect** opens a small window that signs them in with GitHub anew, with the account they use here: the server's own session is not enough to connect. The window closes by itself when the sign-in service still knows them. If it was another account, they switch on github.com and choose **Connect** again. Allow pop-ups for the site. If the window is closed first, nothing is connected and what was typed stays. This needs the [web app's function](../deploy/supabase/README.md#organizations-in-the-web-app-migration-0010) with its three settings; without them the page says that the project is not set up for it.
+- **The same block says how many people the server has room for at a time**, because a connected GitHub organization can bring many at once. Raise [`THREATLINT_MAX_PROFILES`](#build-and-start) before you connect a large one. Whoever finds no room is told so on the sign-in page.
+- **When access is paused, cannot be checked or has ended**, the sign-in page says so, and other organizations and the personal workspace can be opened from there.
+
+What is different from organizations in Auth0:
+
+- **People sign in with GitHub.** Only a GitHub account can be in an organization. Somebody who signs in another way has a personal workspace.
+- **Signing in opens the personal workspace.** An organization is opened after that. The gateway then asks the project and, for a member, replaces the browser session by one with that organization, which lives no longer than the one before. The old cookie stops working.
+- **`/c/<slug>/` serves only the organization that the session has open.** Every other address goes to the login page, whether there is such an organization or not.
+- **The project alone decides who may do what.** `THREATLINT_ADMIN_SUBJECTS`, the roles claim, the companies file, the Auth0 Management settings and roles saved on the gateway have no effect in organizations. The routes `/auth/organizations`, `/auth/invitations` and `/api/access/` (but `GET /api/access`) answer 409 with code `organizations_moved`, and whoever may not use them by role still gets 403.
+- **The gateway does not start while it still has organizations of Auth0.** They cannot be moved yet, and their people would lose them without a word. [Count them](#count-the-organizations) first.
+
+What the project says of a member holds within seconds. The gateway asks again after 3 seconds and counts an answer for at most 9:
+
+| The project says | Requests | Open sockets | Work that runs in the background |
+| --- | --- | --- | --- |
+| Member | By role | Stay; closed for a viewer | Goes on; a viewer's is stopped |
+| Member of a suspended organization | Reading only | Closed | Goes on; nothing is published |
+| No member any more, or not accepted | The session ends | Closed | Stopped |
+| Paused: GitHub has not confirmed the membership for an hour | 409, code `paused` | Closed | Goes on for at most an hour; nothing is published |
+| Nothing: the project does not answer | 503, code `access_unknown` | Closed after about 10 seconds | Goes on for at most an hour; nothing is published |
+
+A review or a chat that runs over a socket ends when that socket is closed. Review sets, scanner sets, imports and jobs are the work in the background. A change of a connection or a tracked finding that waits for another one, or for a provider, is asked about again before it is made. A pause or an outage ends no session: everything opens again when there is an answer, and personal workspaces are not touched by either. Somebody whose organization is paused can still open another one, or `/login?workspace=personal`. The gateway asks GitHub about people who use the web app every 20 minutes, so a membership through GitHub is not paused while GitHub answers.
+
+GitHub answers a gateway without credentials about 60 questions an hour, so administrators share **Find**: 10 usernames an hour for one person and 25 for all, of which the last 10 are for people who have asked fewer than three times. When these are used up, Find says that GitHub does not answer for now. An invitation by username works all the same. Changing or removing somebody who was found that way and has not accepted yet may need a question too, and then has to wait.
 
 ## Organization access controls
 
@@ -301,6 +348,20 @@ Changes to the gateway's records (sign-ins, members and roles, integration setti
 `GET /healthz` adds `database` (`ok`, or `unavailable` when the database does not answer or the gateway has lost its database lock or been superseded by another gateway) and `documents` (`ok`, or `retrying` while a gateway record waits to be saved again) and answers 503 with `"status": "degraded"` when either is not `ok`. Without a database it answers `{"status":"ok"}` as before.
 
 Back up the database (`pg_dump --format=custom`) together with the state directory: integration settings in the database are encrypted with key files that stay in the state directory. The [PostgreSQL runbook](https://github.com/Threatlint/threatlint/blob/main/deploy/postgres/README.md) has the provisioning, backup, restore and password-rotation steps.
+
+## Count the organizations
+
+`web/organizations-count.cjs` prints how many organizations the gateway has and how much each is used: members with a saved role and how they sign in, administrators, people removed, shared reports with the date of the latest, and whether it has integration records (deleted ones included). It reads the gateway's own records, from PostgreSQL when `THREATLINT_DATABASE_URL` is set and from the state directory otherwise. It takes no lock, applies no migration and writes nothing, so it can run while the gateway serves.
+
+Run it on the server with the gateway's environment, as the service user and with the file system read-only:
+
+```sh
+sudo systemd-run --quiet --pipe --wait --uid=threatlint-web --gid=threatlint-web \
+  --property=EnvironmentFile=/etc/threatlint-web/web.env --property=ProtectSystem=strict \
+  /usr/bin/env node /opt/threatlint/current/web/organizations-count.cjs
+```
+
+The output holds numbers and dates only: no person, email address or organization name. Add `--names` to show each organization's web address (`/c/<slug>/`). A line that starts with `CHECK:` names something to look at, such as an organization without an administrator who signs in with GitHub. The numbers are what this gateway saved, not checked against Auth0 or Supabase: an organization or a member removed only there still counts. Organizations this gateway never saw, people who never opened the organization, and open invitations are not counted.
 
 ## Shared findings and reports
 

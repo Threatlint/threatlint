@@ -8,8 +8,8 @@
  *
  * organizationRecordsConfig(env) answers:
  * - null when the secret key is unset (supabaseUsersConfig is null): no Supabase project;
- * - { disabled } when the project is set but THREATLINT_SUPABASE_ENCRYPTION_KEY is not: Supabase user
- *   creation still works, invitations and organization creation do not (outside loopback development);
+ * - { disabled } when the project is set but THREATLINT_SUPABASE_ENCRYPTION_KEY is not: invitations and
+ *   organization creation do not work then (outside loopback development);
  * - { url, key, encryptionKey, previousKeys } when all are set.
  *
  * It throws, naming the setting and never its value, when the encryption key or a previous key is not

@@ -227,7 +227,8 @@ Ratcheted rules, each with an allowlist in the test:
   there is one: `servicenow.cjs` and the six family modules that load on
   first use and read its constants back (the allowlisted exception to the
   split rule below).
-- Only entry files and `lib/management-gateway.cjs` require route modules.
+- Only entry files, `lib/management-gateway.cjs` and
+  `lib/gateway/organization-routes.cjs` require route modules.
   `ALLOWED_ROUTE_EDGES` lists the two lazy requires in
   `lib/mcp-workflows.cjs` that reuse the design-input and scan-import parsers.
 
@@ -2360,7 +2361,8 @@ whole file is already that static half.
 Adding a deferred script can reorder asynchronous work on the page, and the
 proof reports that as a DOM difference. Headless Chromium sometimes rasters
 the same page two ways. When a screenshot is the only difference, the proof
-renders that page again, up to four times on each side. It is set aside as
+renders that page again, up to eight times on each side, and the side that goes
+first changes each time. It is set aside as
 raster noise, and listed, only when both sides once produced the identical
 image.
 

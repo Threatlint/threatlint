@@ -8,6 +8,7 @@ const { signInClaimsAccepted } = require('../auth0-config.cjs');
 const { ROLE_CLAIM } = require('../rbac.cjs');
 const { viewerText } = require('../permissions.cjs');
 const { unavailable } = require('../auth0-management.cjs');
+const { accessEndedText } = require('./organization-routes.cjs');
 
 // Express 5 (send@1) applies dotfiles 'ignore' to the whole absolute path; these files are fixed paths
 // inside the install, which may itself sit under a dot directory (for example ~/.local).
@@ -25,6 +26,12 @@ const SEND_FILE = { dotfiles: 'allow' };
  * (web-server.cjs): once the database has it the answer is { ok: true }; otherwise it is still a success, { ok: true, saved: false, warning }, because
  * the session is ended and the cookie goes either way and the browser must go on to end the identity
  * provider's session. A sign-out the database refuses outright changes nothing and is answered 503.
+ * With organizationsInSupabase everybody signs in for themselves and opens an organization afterwards
+ * (organization-routes.cjs), and /c/:slug is only the session's own organization: every other one goes to
+ * /login, whether there is such an organization or not. The configuration and the session then say
+ * organizations: 'supabase'. GET /auth/session also says which access ended (401 access_ended), and whose
+ * session it is when the open organization is paused or cannot be checked.
+ * sessionEnded(tokenHash) is told which session ended.
  */
 function registerAccountRoutes(
   app,
@@ -49,24 +56,34 @@ function registerAccountRoutes(
     tenantOrigin,
     secure,
     supabaseUsers = null,
+    organizationsInSupabase = false,
+    sessionEnded = () => {},
     log = line => console.error(line),
   },
 ) {
   const PUBLIC = path.join(webRoot, 'public');
+  // Absent with the organizations of Auth0: a page takes that for them.
+  const mode = organizationsInSupabase ? { organizations: 'supabase' } : {};
   app.get('/auth/config', (req, res) => {
-    if (req.query.company === undefined) return res.json(configuration);
+    // Everybody signs in alike there, and the answer says nothing about which organizations exist.
+    if (organizationsInSupabase || req.query.company === undefined)
+      return res.json({ ...configuration, ...mode });
     const company = companies.get(req.query.company);
     if (!company) return res.status(404).json({ error: 'Company workspace not found' });
     res.json({ ...configuration, company });
   });
+  /** The 401 of a request without a session. It names the organization that the person of its cookie lost. */
+  function signInNeeded(req) {
+    const lost = organizationsInSupabase ? auth.accessEnded(req) : null;
+    return lost === null
+      ? { error: 'Sign in to continue' }
+      : { error: accessEndedText(lost), code: 'access_ended' };
+  }
   app.get('/auth/session', async (req, res, next) => {
     try {
       const session = await verifiedSession(req);
       if (!session)
-        return res
-          .set('X-Threatlint-Auth', 'required')
-          .status(401)
-          .json({ error: 'Sign in to continue' });
+        return res.set('X-Threatlint-Auth', 'required').status(401).json(signInNeeded(req));
       const current = access.permissionsFor(session.user);
       res.json({
         user: session.user,
@@ -75,10 +92,19 @@ function registerAccountRoutes(
         permissions: current.permissions,
         ...(current.permissions.review
           ? {}
-          : { explanation: viewerText(session.user.company.name) }),
+          : { explanation: current.explanation ?? viewerText(session.user.company.name) }),
+        ...mode,
       });
     } catch (error) {
-      next(error);
+      // The sign-in page then offers this person's other organizations, and its steps name the profile.
+      const namesUser =
+        organizationsInSupabase && ['paused', 'access_unknown'].includes(error.code);
+      const user = namesUser && activeSession(req)?.user;
+      if (!user) return next(error);
+      if (error.retryAfter) res.set('Retry-After', String(error.retryAfter));
+      res
+        .status(error.status)
+        .json({ error: error.message, code: error.code, user: { id: user.id } });
     }
   });
   app.use('/auth', express.json({ limit: '8kb' }));
@@ -100,6 +126,14 @@ function registerAccountRoutes(
             error: 'Sign in with GitHub to use Threatlint.',
           });
         }
+        if (
+          organizationsInSupabase &&
+          (claims.org_id !== undefined || req.headers['x-threatlint-company'] !== undefined)
+        )
+          return res.status(403).json({
+            error: 'Sign in without an organization, then open it here.',
+            code: 'organization_sign_in_off',
+          });
         const identity = await auth0Client.getUserInfo({
           accessToken: req.auth0.token,
           expectedSubject: claims.sub,
@@ -157,7 +191,7 @@ function registerAccountRoutes(
             })
             .catch(error => log(`${error.message}; it is tried again at the next sign-in.`));
         // Only the verified issuer + subject determines ownership; email never links profiles.
-        auth.logout(req);
+        sessionEnded(auth.logout(req));
         expireTunnels();
         res
           .set('Set-Cookie', sessionCookie(result, { secure }))
@@ -174,12 +208,16 @@ function registerAccountRoutes(
   app.post('/auth/logout', async (req, res, next) => {
     try {
       const profile = req.headers['x-threatlint-profile'];
-      if (profile !== undefined && activeSession(req)?.user.id !== profile)
+      // Another tab may just have opened an organization: this page then still means the profile before.
+      const current = activeSession(req)?.user.id ?? auth.replacedProfile(req);
+      if (profile !== undefined && current !== profile)
         return res.status(409).json({
           error: 'Your active profile changed. Reload this page.',
           code: 'profile_changed',
         });
-      auth.logout(req);
+      const ended = auth.logout(req);
+      auth.forgetLoss(ended);
+      sessionEnded(ended);
       expireTunnels();
       res.set('Set-Cookie', clearCookie({ secure }));
       const warning = await saved('You are signed out on this gateway.', { signOut: true });
@@ -353,10 +391,12 @@ function registerAccountRoutes(
     next();
   });
   app.get(['/c/:slug', '/c/:slug/', '/c/:slug/login'], (req, res, next) => {
-    const company = companies.get(req.params.slug);
-    if (!company) return res.status(404).send('Company workspace not found');
     const session = activeSession(req);
-    if (session?.user.company?.organizationId !== company.organizationId)
+    const own = session?.user.company;
+    if (organizationsInSupabase && own?.slug !== req.params.slug) return res.redirect('/login');
+    const company = organizationsInSupabase ? own : companies.get(req.params.slug);
+    if (!company) return res.status(404).send('Company workspace not found');
+    if (own?.organizationId !== company.organizationId)
       return res.sendFile(path.join(PUBLIC, 'login.html'), SEND_FILE);
     // False positive: a path of this site, with the saved slug that validSlug (companies.cjs) checked.
     // nosemgrep: javascript.express.web.tainted-redirect-express.tainted-redirect-express

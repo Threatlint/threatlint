@@ -107,10 +107,12 @@
       "name": "Team library"
     },
     {
-      "name": "Organizations"
+      "name": "Organizations",
+      "description": "The web app has these only with `THREATLINT_WEB_ORGANIZATIONS=supabase`. A step there can also answer: 401 when nobody is signed in, or with `access_ended` when your access to the open organization ended; 409 `profile_changed` when another step has changed the session, or `github_needed` without a GitHub sign-in; 429 after 100 steps in 15 minutes; and 503 `access_unknown` when your access cannot be checked now. A step that opens another organization, or none, answers with a new session cookie."
     },
     {
-      "name": "Organization members"
+      "name": "Organization members",
+      "description": "The web app has these only with `THREATLINT_WEB_ORGANIZATIONS=supabase`. A step there can also answer: 401 when nobody is signed in, or with `access_ended` when your access to the open organization ended; 409 `profile_changed` when another step has changed the session, or `github_needed` without a GitHub sign-in; 429 after 100 steps in 15 minutes; and 503 `access_unknown` when your access cannot be checked now. A step that opens another organization, or none, answers with a new session cookie."
     },
     {
       "name": "Organization decisions"
@@ -36056,7 +36058,7 @@
         ],
         "responses": {
           "200": {
-            "description": "`organization`, `available`, `link` (null when nothing is connected), `mayChange` and `app`.",
+            "description": "`organization`, `available`, `link` (null when nothing is connected), `mayChange` and `app`; on the hosted web app also `places`, how many people the server has room for at a time.",
             "content": {
               "application/json": {
                 "schema": {
@@ -36155,6 +36157,10 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
+                    },
+                    "places": {
+                      "type": "integer",
+                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -36186,7 +36192,7 @@
           "Organization members"
         ],
         "summary": "Connects the open organization to a GitHub organization.",
-        "description": "You must be an owner of the GitHub organization, and the Threatlint app must be installed there. Every member of it then gets into the open organization without an invitation, with the role you choose.\n\nAsks GitHub and writes to the team library.",
+        "description": "You must be an owner of the GitHub organization, and the Threatlint app must be installed there. Every member of it then gets into the open organization without an invitation, with the role you choose.\n\nOn the hosted web app it also needs the header `Authorization`: `Bearer` and an access token of the sign-in provider with the `openid` scope, from a sign-in with the same GitHub account in the last four minutes. The desktop app needs none.\n\nAsks GitHub and writes to the team library.",
         "x-permission": "manageMembers",
         "requestBody": {
           "required": true,
@@ -36330,6 +36336,10 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
+                    },
+                    "places": {
+                      "type": "integer",
+                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -36340,7 +36350,7 @@
             "description": "`invalid_github_organization`, `invalid_role` or `invalid_organization`."
           },
           "403": {
-            "description": "`not_an_owner`: GitHub does not confirm that you are an owner, or the app is not installed there, is suspended or may not read the members. `forbidden`: the team library says that you are not an administrator. `not_lasting`: you are an administrator only through GitHub and cannot change this. `not_member`: you have no access to this organization."
+            "description": "`not_an_owner`: GitHub does not confirm that you are an owner, or the app is not installed there, is suspended or may not read the members. `forbidden`: the team library says that you are not an administrator. `not_lasting`: you are an administrator only through GitHub and cannot change this. `not_member`: you have no access to this organization. `sign_in_again`: hosted web app only: the access token is missing, not valid, too old, or of another account. Your session goes on."
           },
           "409": {
             "description": "`already_connected`: this organization is connected already; `connected_elsewhere`: the GitHub organization is connected to another one; `limit`: a limit of the library is reached; `suspended`: the open organization is suspended; `github_access_off`: the library has no access through GitHub; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none."
@@ -36349,7 +36359,7 @@
             "description": "`rate_limited`: too many requests. Wait before you try again."
           },
           "503": {
-            "description": "`github_unavailable`: GitHub could not be asked. `list_not_read`: the change was made and only the answer could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached."
+            "description": "`github_unavailable`: GitHub could not be asked, or on the hosted web app the sign-in service. `list_not_read`: the change was made and only the answer could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `not_configured`: hosted web app only: the library is not set up to connect GitHub organizations on the web. `sign_in_unavailable`: hosted web app only: the access token could not be checked, as the sign-in service did not answer."
           }
         }
       }
@@ -36498,6 +36508,10 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
+                    },
+                    "places": {
+                      "type": "integer",
+                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -36658,6 +36672,10 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
+                    },
+                    "places": {
+                      "type": "integer",
+                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -37297,8 +37315,11 @@
           "401": {
             "description": "Hosted web app only: nobody is signed in, or you are no longer a member of the company."
           },
+          "409": {
+            "description": "Hosted web app only: with organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one."
+          },
           "503": {
-            "description": "Hosted web app only: `organization_management_unavailable`: the sign-in provider cannot be asked now."
+            "description": "Hosted web app only: `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now."
           }
         }
       }
@@ -37310,7 +37331,7 @@
           "Hosted web app"
         ],
         "summary": "Answers the public sign-in settings of this deployment.",
-        "description": "No sign-in is needed.",
+        "description": "No sign-in is needed. With organizations in Supabase, `organizations` says so, and `company` is ignored: everybody signs in alike and opens an organization afterwards.",
         "parameters": [
           {
             "name": "company",
@@ -37318,14 +37339,14 @@
             "description": "Short name (slug) of a company workspace, to get its details too.",
             "schema": {
               "type": "string",
-              "pattern": "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$",
               "description": "Short name (slug) of a company workspace, to get its details too."
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "`provider`, `domain`, `clientId`, `audience`, `redirectUri`, `connections` and `enabledProviders`, and `company` when one was named.",
+            "description": "`provider`, `domain`, `clientId`, `audience`, `redirectUri`, `connections` and `enabledProviders`, and `company` when one was named; `organizations`: `supabase` with organizations in Supabase.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37379,6 +37400,13 @@
                           "type": "string"
                         }
                       }
+                    },
+                    "organizations": {
+                      "type": "string",
+                      "enum": [
+                        "supabase"
+                      ],
+                      "description": "Only with organizations in Supabase."
                     }
                   }
                 }
@@ -37386,7 +37414,7 @@
             }
           },
           "404": {
-            "description": "The company workspace does not exist."
+            "description": "The company workspace does not exist. Never with organizations in Supabase."
           }
         }
       }
@@ -37400,7 +37428,7 @@
         "summary": "Tells who is signed in with the session cookie, and what they may do.",
         "responses": {
           "200": {
-            "description": "`user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role` and `permissions`; also `explanation` for a viewer.",
+            "description": "`user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role` and `permissions`; also `explanation` for a viewer, or when the organization is suspended, and `organizations`: `supabase` with organizations in Supabase.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37469,7 +37497,14 @@
                     },
                     "explanation": {
                       "type": "string",
-                      "description": "Only for a viewer: why you may only view."
+                      "description": "Only when you may only view: the reason."
+                    },
+                    "organizations": {
+                      "type": "string",
+                      "enum": [
+                        "supabase"
+                      ],
+                      "description": "Only with organizations in Supabase."
                     }
                   }
                 }
@@ -37477,10 +37512,86 @@
             }
           },
           "401": {
-            "description": "Nobody is signed in."
+            "description": "Nobody is signed in. With organizations in Supabase, `access_ended`: your access to the organization of this session ended in the last ten minutes, and `error` names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "access_ended"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. `user` has your `id`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "paused"
+                      ]
+                    },
+                    "user": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The signed-in profile. Send its `id` as `X-Threatlint-Profile` with the next step."
+                    }
+                  }
+                }
+              }
+            }
           },
           "503": {
-            "description": "`organization_management_unavailable`: the sign-in provider cannot be asked now."
+            "description": "`organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. `user` has your `id` then.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "organization_management_unavailable",
+                        "access_unknown"
+                      ]
+                    },
+                    "user": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The signed-in profile. Send its `id` as `X-Threatlint-Profile` with the next step."
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -37503,7 +37614,7 @@
             "description": "Short name of the company workspace being opened. The token must be for its organization.",
             "schema": {
               "type": "string",
-              "pattern": "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$",
               "description": "Short name of the company workspace being opened. The token must be for its organization."
             }
           }
@@ -37582,7 +37693,7 @@
             "description": "The access token is missing or not valid, or the identity cannot be verified."
           },
           "403": {
-            "description": "The sign-in type is not allowed, the token is a machine token or lacks the `openid` scope, or you do not belong to the organization."
+            "description": "The sign-in type is not allowed, the token is a machine token or lacks the `openid` scope, or you do not belong to the organization. `organization_sign_in_off`: this web app has its organizations in Supabase; sign in without one, then open it."
           },
           "429": {
             "description": "Too many sign-ins: after 100 sign-in attempts from one address in 15 minutes, or while 4 sign-ins are already running."
@@ -37708,7 +37819,7 @@
             "description": "Nobody is signed in."
           },
           "409": {
-            "description": "`profile_changed`: another person is signed in than `X-Threatlint-Profile` names."
+            "description": "`profile_changed`: another person is signed in than `X-Threatlint-Profile` names. `organizations_moved`: this web app has its organizations in Supabase; use the endpoints under /api/shared-library."
           },
           "503": {
             "description": "Organizations are not set up on this deployment, or `organization_management_unavailable`: the sign-in provider cannot be asked now."
@@ -37803,7 +37914,7 @@
             "description": "The key belongs to an organization that you have left since."
           },
           "409": {
-            "description": "`profile_changed`; or you already belong to an organization, an earlier creation is unfinished, or the key was used with another name."
+            "description": "`profile_changed`; or you already belong to an organization, an earlier creation is unfinished, or the key was used with another name. `organizations_moved`: this web app has its organizations in Supabase; use the endpoints under /api/shared-library."
           },
           "429": {
             "description": "More than 100 such requests in 15 minutes."
@@ -37908,7 +38019,7 @@
             "description": "The sign-in type is not allowed, or `invitation_sign_in_again`: the session is not the personal one of this account."
           },
           "409": {
-            "description": "`profile_changed`: another person is signed in than `X-Threatlint-Profile` names."
+            "description": "`profile_changed`: another person is signed in than `X-Threatlint-Profile` names. `organizations_moved`: this web app has its organizations in Supabase; use the endpoints under /api/shared-library."
           },
           "410": {
             "description": "The invitation is no longer valid, or the token is missing or malformed."

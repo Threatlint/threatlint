@@ -175,8 +175,26 @@ test('GitHub adapter creates and closes using documented endpoints, bounded tran
   );
   assert.equal(created.externalId, '7');
   assert.equal(created.url, 'https://github.com/example/application/issues/7');
+  const refused = {
+    ...provider,
+    beforeWrite: async () => {
+      throw new Error('not any more');
+    },
+  };
+  const writes = () => provider.requests.filter(({ method }) => method !== 'GET').length;
+  const before = writes();
+  await assert.rejects(trackers.closeIssue(connection, '7', 'Evidence', refused), {
+    message: 'not any more',
+  });
+  await assert.rejects(trackers.createIssue(connection, { title: 'T', body: 'B' }, refused), {
+    ...{ message: 'not any more', safeToRetry: true },
+  });
+  assert.equal(writes(), before);
   const closed = await trackers.closeIssue(connection, '7', 'False-positive evidence', provider);
   assert.equal(closed.closed, true);
+  await assert.rejects(trackers.closeIssue(connection, '7', 'Evidence', refused), {
+    message: 'not any more',
+  });
   const patch = provider.requests.find(item => item.method === 'PATCH');
   assert.deepEqual(patch.body, { state: 'closed', state_reason: 'not_planned' });
   for (const request of provider.requests) {
@@ -221,7 +239,13 @@ test('Jira uses ADF create fields and an available Done transition with the revi
   await trackers.createIssue(connection, { title: 'A finding', body: 'Evidence' }, { fetchImpl });
   assert.equal(requests[0].body.fields.description.type, 'doc');
   assert.equal(requests[0].body.fields.project.key, 'SEC');
-  await trackers.closeIssue(connection, 'SEC-4', 'Review evidence', { fetchImpl });
+  let askedAfter;
+  await trackers.closeIssue(connection, 'SEC-4', 'Review evidence', {
+    fetchImpl,
+    beforeWrite: async () => (askedAfter = requests.at(-1)),
+  });
+  assert.equal(askedAfter.options.method, 'GET');
+  assert.match(askedAfter.url, /\/transitions$/);
   const transition = requests.find(
     item => item.options.method === 'POST' && item.url.endsWith('/transitions'),
   );

@@ -316,6 +316,35 @@ describe('Feature: the gateway entry point with a database', () => {
   });
 });
 
+describe('Feature: the gateway checks where its organizations are before it starts', () => {
+  const PROJECT = {
+    THREATLINT_WEB_ORGANIZATIONS: 'supabase',
+    THREATLINT_SUPABASE_URL: 'https://abcdefghijklmnopqrst.supabase.co',
+    THREATLINT_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_example',
+  };
+  for (const [what, env, message] of [
+    [
+      'an unknown place',
+      { THREATLINT_WEB_ORGANIZATIONS: 'files' },
+      /THREATLINT_WEB_ORGANIZATIONS must be auth0 or supabase/,
+    ],
+    ['no login for the project', PROJECT, /supabase needs THREATLINT_ORGANIZATIONS_DATABASE_URL/],
+    [
+      'another login than the gateway’s own',
+      { ...PROJECT, THREATLINT_ORGANIZATIONS_DATABASE_URL: 'postgresql://postgres:x@127.0.0.1/p' },
+      /it must sign in as threatlint_gateway/,
+    ],
+  ])
+    it(`Scenario: Given ${what}, when the gateway starts, then it exits 1 with the reason and takes no state lock`, async t => {
+      const gateway = startGatewayProcess(t, () => env);
+      const { code, output } = await gateway.result();
+      assert.equal(code, 1, output);
+      assert.match(output, message);
+      assert.equal(output.includes('postgres:x@'), false);
+      assert.equal(fs.existsSync(path.join(gateway.root, 'state', 'gateway.lock')), false);
+    });
+});
+
 /**
  * Opt-in: the entry point against a real PostgreSQL server, skipped unless THREATLINT_TEST_DATABASE_URL
  * names a database on this machine. Each scenario uses its own throwaway schema.

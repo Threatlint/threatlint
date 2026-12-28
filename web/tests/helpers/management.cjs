@@ -76,11 +76,19 @@ function aggregateForm(document) {
 }
 
 /**
- * The Management page while `organization` is open, not booted yet: ready() lets it boot. api answers
+ * The Management page while `organization` is open, not booted yet: ready() lets it boot. web: in the web
+ * app, whose session has it open. api answers
  * its requests (helpers/organization-workbench.cjs), and globals are more of the page's window.
  * answers.confirm is what the person says to a question.
  */
-function organizationPage({ api, organization, storage = new Map(), before, globals = {} }) {
+function organizationPage({
+  api,
+  organization,
+  web = false,
+  storage = new Map(),
+  before,
+  globals = {},
+}) {
   const document = createDocument({
     autoCreate: true,
     Element: FormAwareElement,
@@ -97,17 +105,23 @@ function organizationPage({ api, organization, storage = new Map(), before, glob
   const confirm = question => confirmed.push(question) > 0 && answers.confirm;
   let ready;
   const profile = {
-    web: false,
-    user: null,
-    person: { githubId: '583231' },
-    organization,
+    ...(web
+      ? {
+          ...{ web, sharedOrganizations: true, webOrganization: organization },
+          ...{ person: null, organization: null },
+          user: {
+            id: 'web-profile',
+            company: { slug: 'acme', name: organization.name, organizationId: organization.id },
+          },
+        }
+      : { web, user: null, person: { githubId: '583231' }, organization }),
     storage: createStorage(storage),
     ready: new Promise(resolve => {
       ready = resolve;
     }),
-    fetch: async (url, { method, body } = {}) => {
+    fetch: async (url, { method, body, headers } = {}) => {
       const sent = body ? JSON.parse(body) : undefined;
-      requests.push({ url, method: method || 'GET', body: sent });
+      requests.push({ url, method: method || 'GET', body: sent, headers });
       const answer = await api(url, sent, method || 'GET');
       return response(answer.body, { status: answer.status });
     },

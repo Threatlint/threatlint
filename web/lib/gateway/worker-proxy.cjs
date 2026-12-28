@@ -177,8 +177,8 @@ function createWorkerProxy({
     let session;
     try {
       session = await verifiedSession(req);
-    } catch {
-      return reject('503 Service Unavailable');
+    } catch (error) {
+      return reject(error?.status === 409 ? '409 Conflict' : '503 Service Unavailable');
     }
     if (!session) return reject('401 Unauthorized');
     try {

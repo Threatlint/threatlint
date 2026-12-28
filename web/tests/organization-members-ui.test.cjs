@@ -5,10 +5,12 @@
  * (web/public/management-members.js), with the GitHub organization it is connected to
  * (web/public/management-github-access.js). The real page scripts run in the fake DOM, and their requests go
  * to a whole Workbench (helpers/organization-workbench.cjs), so what the page sends and what the server
- * answers are the real ones; GitHub is a fake fetch. The same screen in the web app is held by
- * ui-management-flows-invariants.test.cjs, and the routes by shared-library-members.test.cjs.
+ * answers are the real ones; GitHub is a fake fetch. The web app that shares its organizations has the same
+ * list; the one with its own is held by ui-management-flows-invariants.test.cjs, and the routes by
+ * shared-library-members.test.cjs.
  */
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { describe, it } = require('node:test');
 const { parseCss } = require('./helpers/css-reader.cjs');
 const { DetailEvent, plain, publicSource, settle } = require('./helpers/dom.cjs');
@@ -52,13 +54,14 @@ const github = {
  * The octocat's Workbench with Acme open and its page on Roles & access. people(project, acme) sets who
  * else is there. instead maps a request's path to an answer that the server does not give; access is
  * one for the role that the page asks for as it starts. linked and automatic are inAcme's: Acme is
- * connected to a GitHub organization, and the octocat is in it only through that. quiet() ends once the page has every answer it
+ * connected to a GitHub organization, and the octocat is in it only through that. web: the page is the web
+ * app's, and signInAgain what its window for signing in answers. quiet() ends once the page has every answer it
  * asked for, and has drawn them.
  */
 async function pageIn(
   t,
   role = 'administrator',
-  { people, wait = true, access, linked, automatic } = {},
+  { people, wait = true, access, linked, automatic, web, signInAgain } = {},
 ) {
   const here = await inAcme(t, role, { integrations: github, linked, automatic });
   people?.(here.project, here.acme);
@@ -95,7 +98,8 @@ async function pageIn(
   const page = organizationPage({
     api,
     organization: { id: here.acme.id, name: 'Acme', role },
-    globals: { ThreatlintSharedLibrary: library },
+    web,
+    globals: { ThreatlintSharedLibrary: library, ThreatlintAuth: { signInAgain } },
   });
   const { $, document } = page;
   const changed = [];
@@ -553,6 +557,29 @@ describe('Feature: an administrator changes who is in the open organization', ()
   });
 });
 
+describe('Feature: the web app that shares its organizations has the same list', () => {
+  it('Scenario: Given the web app, when Access opens, then the list of the shared organization shows, not the gateway’s, and the page says what is separate from the desktop app', async t => {
+    const p = await pageIn(t, 'administrator', { web: true, linked: true });
+    assert.ok(p.row(ALICE_GITHUB.name));
+    assert.ok(p.form().querySelector('button').textContent === 'Find', 'by GitHub username');
+    assert.equal(
+      p.$('management-access-scope').textContent,
+      'You are an administrator in Acme. Your role is the same in the app and on the web.',
+    );
+    assert.match(
+      p.$('management-scope').textContent,
+      / Connections and reports on the web are separate from those of the desktop app\.$/,
+    );
+    await p.press(p.row(ALICE_GITHUB.name), 'Remove access');
+    assert.equal(p.row(ALICE_GITHUB.name), undefined);
+    assert.equal(p.changed.length, 1);
+    assert.equal(p.$('organization-access-received').children.length, 0);
+    // Connections and tokens are not there on the web.
+    const paths = p.requests.map(({ url }) => url.split('?')[0]);
+    assert.deepEqual([...new Set(paths)].sort(), [ACCESS, GITHUB, MEMBERS, `${MEMBERS}/remove`]);
+  });
+});
+
 describe('Feature: members who came through the GitHub organization are marked', () => {
   const bob = { ...BOB_GITHUB, name: 'Bob' };
   const automatic = (project, acme, person, role = 'analyst') =>
@@ -658,6 +685,8 @@ describe('Feature: the open organization is connected to a GitHub organization',
     select.value = role;
     select.dispatchEvent(new Event('change'));
   };
+
+  const room = p => /This server has room for [^.]*\./.exec(p.block.textContent)?.[0];
 
   it('Scenario: Given a project without this access, when Roles & access opens, then nothing is said of it', async t => {
     const p = await pageIn(t);
@@ -848,5 +877,83 @@ describe('Feature: the open organization is connected to a GitHub organization',
     held.resolve(late);
     await p.quiet();
     assert.equal(p.block.querySelector('select').value, 'analyst');
+  });
+
+  describe('in the web app that shares its organizations', () => {
+    /** The page of the web app with the form filled in, and the window for signing in to answer. */
+    const filledIn = async (t, signInAgain) => {
+      const p = await pageIn(t, 'administrator', { ...{ web: true, wait: false }, signInAgain });
+      p.instead.set(GITHUB, answering(p, { app, places: 8 }));
+      p.section('access');
+      await shows(p);
+      p.block.querySelector('input').value = 'acme-corp';
+      choose(p, 'viewer');
+      p.connect = () => p.block.querySelector('#management-github-connect');
+      return p;
+    };
+
+    it('Scenario: Given the web app, when an owner connects, then they sign in within the click, the token goes only in the header, and the block names the places', async t => {
+      const token = crypto.randomBytes(24).toString('hex');
+      const signedIn = Promise.withResolvers();
+      let asked = 0;
+      const p = await filledIn(t, () => {
+        asked += 1;
+        return signedIn.promise;
+      });
+      assert.equal(room(p), 'This server has room for 8 people at a time.');
+      p.instead.set(`${GITHUB}/connect`, answering(p, { link, places: 1 }));
+      p.connect().click();
+      assert.equal(asked, 1, 'a browser opens a window only within the click');
+      assert.match(p.block.textContent, /Sign in with GitHub in the window that opened/);
+      await p.quiet();
+      assert.deepEqual(p.sent(GITHUB), [], 'nothing is sent before the sign-in');
+      signedIn.resolve(token);
+      await until(() => p.toasts.length, 'the connection');
+      await p.quiet();
+      const { headers, ...request } = p.requests.at(-1);
+      assert.deepEqual(plain(request), {
+        ...{ url: `${GITHUB}/connect`, method: 'POST' },
+        body: { organization: p.org, githubOrganization: 'acme-corp', role: 'viewer' },
+      });
+      assert.equal(headers.Authorization, `Bearer ${token}`);
+      assert.equal(room(p), 'This server has room for 1 person at a time.');
+      p.block.querySelector('#management-github-role-save').click();
+      await until(() => p.requests.at(-1).url.endsWith('/role'), 'another step');
+      await p.quiet();
+      const others = p.requests.filter(({ url }) => !url.endsWith('/connect'));
+      assert.equal(asked, 1);
+      const elsewhere = [others, request, p.toasts, [...p.storage], p.block.textContent, p.asked];
+      assert.equal(JSON.stringify(elsewhere).includes(token), false);
+    });
+
+    it('Scenario: Given a sign-in with another account, when the owner connects again, then GitHub is asked in any case, also after a try that failed for another reason', async t => {
+      const asked = [];
+      const p = await filledIn(t, async options => {
+        asked.push(options.askGitHub);
+        return crypto.randomBytes(24).toString('hex');
+      });
+      for (const code of ['not_an_owner', 'sign_in_again', 'sign_in_unavailable', 'not_an_owner']) {
+        const refused = { status: 403, body: { error: `Refused: ${code}`, code } };
+        p.instead.set(`${GITHUB}/connect`, async () => refused);
+        p.connect().click();
+        await until(() => !p.connect().disabled, 'the end of the step');
+        assert.equal(refusalOf(p), `Refused: ${code}`);
+      }
+      assert.deepEqual(asked, [false, false, true, true]);
+    });
+
+    it('Scenario: Given a sign-in that was not finished, when the window closes, then nothing is sent and what was typed stays', async t => {
+      const p = await filledIn(t, async () => {
+        throw new Error('You did not finish signing in. Nothing was connected.');
+      });
+      const before = p.requests.length;
+      p.connect().click();
+      await until(() => !p.connect().disabled, 'the end of the step');
+      assert.equal(refusalOf(p), 'You did not finish signing in. Nothing was connected.');
+      assert.equal(p.requests.length, before);
+      assert.equal(p.block.querySelector('input').value, 'acme-corp');
+      assert.equal(p.block.querySelector('select').value, 'viewer');
+      assert.doesNotMatch(p.block.textContent, /in the window that opened/);
+    });
   });
 });

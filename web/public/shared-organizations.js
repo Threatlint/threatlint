@@ -3,7 +3,7 @@
 // The organizations of a team library: the header's menu, the one dialog (an invitation, the
 // choice of an organization, a new one), the line at every start control that says where the results
 // go, the notices about lost access, and the page's own checks of the membership. Only
-// on a desktop signed in with GitHub to a project with organizations: the status then holds
+// where somebody is signed in with GitHub to a project with organizations: the status then holds
 // `organization` (lib/shared-library/organizations.cjs says what is in it), and nothing here shows
 // without it. shared-library.js owns the status and hands it over through
 // window.ThreatlintSharedLibrary; this script keeps no copy of it. Every name comes from other
@@ -19,6 +19,10 @@
 // with. It keeps the text typed in the start forms, and the next page says what is open now. A reload
 // would stop a review that runs in this window, so it waits until the review ends; after a refused
 // start (threatlint:start-refused) it waits for the person.
+//
+// On the web the browser's session holds the open organization, and web-profile.js loads the page when
+// that has changed. Nothing here loads it, and nothing waits for a review: a step that changes the
+// session stops the review, so it asks first.
 (() => {
   const { el, button, toast } = window.ThreatlintKernel;
   const $ = id => document.getElementById(id);
@@ -46,6 +50,7 @@
   const AGAIN = 'threatlint.organization-loaded-again';
   const NOTHING_NEW =
     'Nothing new yet. If someone invited your GitHub username, sign in with GitHub again to pick it up.';
+  const NOTHING_NEW_ON_WEB = 'Nothing new. Try again in a few minutes.';
   const GITHUB_UNASKED =
     'GitHub could not be asked just now, so an organization you are in through GitHub may be missing here.';
   const GITHUB_STILL = 'GitHub still does not answer. Try again in a few minutes.';
@@ -53,6 +58,14 @@
   const FAILED = 'The team library did not answer. Try again.';
   const SAVING = 'Saving your answer…';
   const WITHOUT = 'Work without an organization';
+  const STOPS = 'This stops the review that runs in this window. Go on?';
+  /** What the dialog says otherwise on the web, by the element. */
+  const WEB_NOTES = Object.freeze({
+    'organization-choose-note':
+      'You can switch at any time. Switching stops a review that is still running.',
+    'organization-create-note':
+      'You’ll be its first administrator. People join when somebody adds them, or through a GitHub organization that it is connected to.',
+  });
   /** Why reports for an organization wait here (publisher.cjs waiting()), as waitingReports() ends its sentence. */
   const REASONS = Object.freeze({
     not_member: () => 'you no longer have access there',
@@ -104,6 +117,7 @@
   // after a lost answer never makes a second one.
   let attempt = { name: '', request: '' };
 
+  const web = () => window.ThreatlintProfile?.web === true;
   const text = value => (typeof value === 'string' ? value.trim() : '');
   const whole = value => (Number.isInteger(value) && value >= 0 ? value : 0);
   const status = () => library?.status() || null;
@@ -266,7 +280,8 @@
    * The one rule for a reload nobody asked for: the status names another open organization (or
    * none), another role in it, or another person, than this page was loaded with. The page then loads with those, so it
    * never repeats for the same difference. Signed out in another window is none; while a sign-in is
-   * in progress nothing is decided.
+   * in progress nothing is decided. On the web the session decides instead: the status may differ from
+   * it for a moment.
    */
   function followStatus() {
     if (busy || reloading || held) return;
@@ -280,8 +295,10 @@
       (active()?.id ?? null) === loaded &&
       text(active()?.role) === loadedRole &&
       (!person || !loadedPerson || person === loadedPerson);
+    if (same) return;
+    if (web()) void window.ThreatlintProfile.check().catch(() => {});
     // A page that could not read its status may fail to again, so it loads again only once.
-    if (!same && (!unread || firstTry())) reload();
+    else if (!unread || firstTry()) reload();
   }
   function firstTry() {
     try {
@@ -378,7 +395,8 @@
     if (waitingReports().total) items.push(menuItem(`${waitingReports().title}…`, showWaiting));
     if (open) items.push(menuItem(WITHOUT, workWithout));
     if (open) items.push(menuItem(`Leave ${nameOf(open)}…`, () => leave(open)));
-    items.push(separator(), menuItem('Sign out', signOut));
+    // On the web the header has it.
+    if (!web()) items.push(separator(), menuItem('Sign out', signOut));
     $('organization-menu').replaceChildren(...items);
   }
 
@@ -427,7 +445,8 @@
   }
   function say(message, signInAgain = false) {
     $('organization-message').textContent = message;
-    $('organization-sign-in-again').hidden = !signInAgain;
+    // The web app has no sign-in that this page could start.
+    $('organization-sign-in-again').hidden = !signInAgain || web();
   }
 
   /** The part a person without an open organization goes on with, or ''. */
@@ -572,7 +591,9 @@
     openedItself = true;
     showPart(value.screen, { byItself: true });
   }
-  const windowStore = () => window.ThreatlintProfile?.sessionStorage || window.sessionStorage;
+  /** On the web the profile's own store is another one for each organization. */
+  const windowStore = () =>
+    (!web() && window.ThreatlintProfile?.sessionStorage) || window.sessionStorage;
   /** Leaves value for the page that loads next; without a window store that page says less. */
   function keep(key, value) {
     try {
@@ -711,10 +732,12 @@
    * in the dialog, else as a toast. work() answers whether the page loads again (then the buttons
    * stay off, unless a review holds the reload). A refusal is said in the dialog, which opens for it
    * when the step came from elsewhere, and the status is read again: the step may have worked, or
-   * another window changed something.
+   * another window changed something. stops: it changes the open organization, which on the web ends a
+   * review that runs in this window. closes: the dialog has nothing more to ask after it.
    */
-  async function step(doing, work, { title = '', field = '' } = {}) {
+  async function step(doing, work, { title = '', field = '', stops = false, closes = false } = {}) {
     if (busy || reloading || !block()) return;
+    if (stops && web() && reviewing && !window.confirm(STOPS)) return;
     const from = document.activeElement;
     setBusy(true);
     $('organization-error').textContent = '';
@@ -725,8 +748,8 @@
     let refusal = '';
     try {
       if (await work()) {
-        reload({ asked: true });
-        if (reloading) return;
+        if (await loadsAgain()) return;
+        if (closes) library.closeDialog(dialog());
       }
     } catch (error) {
       refusal = text(error?.message) || FAILED;
@@ -754,6 +777,13 @@
     renderNotices();
   }
 
+  /** Whether the page loads now, after a step that ends with it. On the web only for another session. */
+  async function loadsAgain() {
+    if (!web()) reload({ asked: true });
+    else if (await library.reload()) reloading = true;
+    return reloading;
+  }
+
   /** The open dialog's title takes the focus when a button that was turned off had it. */
   function keepFocus() {
     const at = document.activeElement;
@@ -773,18 +803,22 @@
         await send('open', { organization: entry.id });
         return true;
       },
-      { title: `${nameOf(entry)} was not opened` },
+      { title: `${nameOf(entry)} was not opened`, stops: true },
     );
   }
 
   function accept() {
     const entry = invitation();
     if (!entry) return undefined;
-    return step(`Joining ${nameOf(entry)}…`, async () => {
-      await send('accept', { organization: entry.id });
-      keep(JOINED, entry.id);
-      return true;
-    });
+    return step(
+      `Joining ${nameOf(entry)}…`,
+      async () => {
+        await send('accept', { organization: entry.id });
+        keep(JOINED, entry.id);
+        return true;
+      },
+      { stops: true },
+    );
   }
 
   function decline() {
@@ -804,10 +838,11 @@
   }
 
   function leave(entry) {
+    const waiting = web() ? '' : ' Reports that still wait on this computer are not delivered.';
     if (
       busy ||
       !window.confirm(
-        `Leave ${nameOf(entry)}? Everything made for it stays there, and you can no longer see or delete it. Reports that still wait on this computer are not delivered.${entry.lasting === false ? ' You joined through GitHub, and you do not get in that way again: someone there has to add you.' : ''}`,
+        `Leave ${nameOf(entry)}? Everything made for it stays there, and you can no longer see or delete it.${waiting}${entry.lasting === false ? ' You joined through GitHub, and you do not get in that way again: someone there has to add you.' : ''}`,
       )
     )
       return undefined;
@@ -817,7 +852,7 @@
         await send('leave', { organization: entry.id });
         return true;
       },
-      { title: `You did not leave ${nameOf(entry)}` },
+      { title: `You did not leave ${nameOf(entry)}`, stops: true },
     );
   }
 
@@ -842,7 +877,7 @@
         await send('create', { ...attempt });
         return true;
       },
-      { field: 'organization-name' },
+      { field: 'organization-name', stops: true },
     );
   }
 
@@ -854,7 +889,8 @@
         await send('not-now', {});
         return true;
       },
-      { title: 'Your answer was not saved' },
+      // With none open it changes nothing for work that runs.
+      { title: 'Your answer was not saved', stops: Boolean(active()), closes: true },
     );
   }
 
@@ -894,11 +930,11 @@
    * Asks for invitations again and shows one, else says that there is none, but only when the
    * project was asked now: for a click the local server asks it at most every 15 seconds, whichever
    * window the clicks came from. An invitation by username is found only by a new GitHub sign-in,
-   * which also asks now, so that is offered. GitHub is asked before the project, so an organization
-   * may be there, or confirmed, without an invitation: then the list shows.
+   * which also asks now, so that is offered, but not on the web. GitHub is asked before the project, so
+   * an organization may be there, or confirmed, without an invitation: then the list shows.
    */
   function check(doing = 'Checking for invitations…') {
-    const clicked = Date.now();
+    const isAsked = fromNow();
     const usable = () =>
       entries()
         .filter(entry => entry.accepted === true && entry.paused !== true)
@@ -914,17 +950,26 @@
         part = 'invitation';
       } else if (usable().some(id => !before.includes(id))) part = 'choose';
       else if (block()?.state === 'offline') say(UNREACHABLE);
-      else if (block()?.syncedAt >= clicked && githubLine())
+      else if (isAsked() && githubLine())
         // The list and the form say it beside the button already.
         say(part ? GITHUB_STILL : githubLines());
-      else if (block()?.syncedAt >= clicked) say((!part && githubLines()) || NOTHING_NEW, true);
+      else if (isAsked())
+        say((!part && githubLines()) || (web() ? NOTHING_NEW_ON_WEB : NOTHING_NEW), true);
       else say(notAsked(block()?.syncedAt), true);
       return false;
     });
   }
+  /**
+   * Answers later whether the list was read after this moment. The clock of the web app's server is
+   * another one than this browser's, so there any newer time counts.
+   */
+  function fromNow() {
+    const at = web() ? whole(block()?.syncedAt) + 1 : Date.now();
+    return () => block()?.syncedAt >= at;
+  }
   function notAsked(at) {
     const last = new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-    return `Your invitations were last read at ${last}, and they are read at most every 15 seconds. Try again in a moment, or sign in with GitHub again to check now.`;
+    return `Your invitations were last read at ${last}, and they are read at most every 15 seconds. Try again in a moment${web() ? '' : ', or sign in with GitHub again to check now'}.`;
   }
   function checkFromMenu() {
     showPart('', { title: 'Check for invitations' });
@@ -933,7 +978,7 @@
 
   /** Try again beside the notice that the open organization is paused. */
   async function askAgain() {
-    const clicked = Date.now();
+    const isAsked = fromNow();
     await step(
       'Asking GitHub…',
       async () => {
@@ -941,9 +986,7 @@
         if (block()?.state === 'offline') toast(UNREACHABLE);
         else if (active()?.paused === true)
           toast(
-            block().syncedAt >= clicked
-              ? GITHUB_STILL
-              : 'GitHub was asked a moment ago. Try again in 15 seconds.',
+            isAsked() ? GITHUB_STILL : 'GitHub was asked a moment ago. Try again in 15 seconds.',
           );
         return false;
       },
@@ -1079,11 +1122,14 @@
     if (library || !window.ThreatlintSharedLibrary) return;
     library = window.ThreatlintSharedLibrary;
     // web-profile.js read the status this page was loaded with. When that read failed, the page shows
-    // this computer's reports only, whatever the status says since: it was loaded with none.
-    unread = !window.ThreatlintProfile?.sharedLibrary;
-    loaded = window.ThreatlintProfile?.organization?.id ?? null;
-    loadedRole = text(window.ThreatlintProfile?.organization?.role);
+    // this computer's reports only, whatever the status says since: it was loaded with none. On the web
+    // it read the session instead, and no page is there without it.
+    unread = !web() && !window.ThreatlintProfile?.sharedLibrary;
+    const open = window.ThreatlintProfile?.[web() ? 'webOrganization' : 'organization'];
+    loaded = open?.id ?? null;
+    loadedRole = text(open?.role);
     loadedPerson = text(window.ThreatlintProfile?.person?.githubId);
+    if (web()) for (const [id, note] of Object.entries(WEB_NOTES)) write(id, note);
     if (!unread) forgetTry();
     joined = take(JOINED);
     takeNote();

@@ -46,31 +46,38 @@ const { routeSteps } = require('../shared-library/route-step.cjs');
 
 const MEMBERS = '/api/shared-library/members';
 
-/** shared: the shared library (createSharedLibrary), or null when none is configured. */
+/**
+ * shared: the shared library (createSharedLibrary), or null when none is configured. sharedFor(req)
+ * answers it instead where each request has a person of its own.
+ */
 function registerSharedMemberRoutes(
   app,
-  { shared = null, log = message => console.error(message) } = {},
+  { shared = null, sharedFor = () => shared, log = message => console.error(message) } = {},
 ) {
-  const step = routeSteps(shared, log);
+  const step = routeSteps(sharedFor, log);
   const route = (name, work) => app.post(`${MEMBERS}/${name}`, step(work));
   app.get(
     MEMBERS,
-    step((body, req) => shared.members.list(req.query.organization)),
+    step((body, req, shared) => shared.members.list(req.query.organization)),
   );
-  route('find', ({ organization, login }) => shared.members.find({ organization, login }));
-  route('add', ({ organization, login, githubId, role }) =>
+  route('find', ({ organization, login }, req, shared) =>
+    shared.members.find({ organization, login }),
+  );
+  route('add', ({ organization, login, githubId, role }, req, shared) =>
     shared.members.add({ organization, login, githubId, role }),
   );
-  route('invite', ({ organization, login, role }) =>
+  route('invite', ({ organization, login, role }, req, shared) =>
     shared.members.invite({ organization, login, role }),
   );
-  route('revoke', ({ organization, invitation }) =>
+  route('revoke', ({ organization, invitation }, req, shared) =>
     shared.members.revoke({ organization, invitation }),
   );
-  route('role', ({ organization, member, role }) =>
+  route('role', ({ organization, member, role }, req, shared) =>
     shared.members.setRole({ organization, member, role }),
   );
-  route('remove', ({ organization, member }) => shared.members.remove({ organization, member }));
+  route('remove', ({ organization, member }, req, shared) =>
+    shared.members.remove({ organization, member }),
+  );
 }
 
 module.exports = { registerSharedMemberRoutes };

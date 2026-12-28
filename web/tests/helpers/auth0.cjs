@@ -21,6 +21,7 @@ function createAuth0Fixture() {
     email = 'alice@example.test',
     displayName = 'Alice',
     claims = {},
+    header = {},
     userInfo,
   } = {}) {
     const at = Math.floor(Date.now() / 1000);
@@ -35,7 +36,9 @@ function createAuth0Fixture() {
       ...claims,
     };
     const data = [
-      Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid })).toString('base64url'),
+      Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid, ...header })).toString(
+        'base64url',
+      ),
       Buffer.from(JSON.stringify(payload)).toString('base64url'),
     ].join('.');
     const token = `${data}.${crypto.sign('RSA-SHA256', Buffer.from(data), privateKey).toString('base64url')}`;

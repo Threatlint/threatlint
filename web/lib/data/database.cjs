@@ -886,6 +886,7 @@ function createDatabase({
 }
 
 module.exports = {
+  checkedUrl,
   createDatabase,
   transientDatabaseError,
   untilDatabaseReady,

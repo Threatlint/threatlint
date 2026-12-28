@@ -1,0 +1,293 @@
+'use strict';
+
+/**
+ * The web app's way to the organizations in the team library's Supabase project, in the place of the
+ * Supabase client that the shared modules (../shared-library/organizations.cjs and the others) use on a
+ * person's computer. A desktop app calls the project as the signed-in person. The web app has no such
+ * token: it calls PostgreSQL with the login threatlint_gateway and names the person, a GitHub account
+ * number, in each call. So the number must be one that the web app verified itself (github-number.cjs).
+ *
+ *   createProjectLink({ config, fetchImpl, createPool, log, timings }) -> {
+ *     forPerson(githubId) -> { rpc, invoke, syncPerson, access }, frozen to that person
+ *     close() }
+ *   config is webOrganizationsConfig()'s (config.cjs)
+ *
+ *   rpc(name, args)      a desktop function of the contract (threatlint_members): its twin for a gateway
+ *                        (threatlint_gw_members) is called, with p_actor. Only those of FUNCTIONS, and only
+ *                        with their arguments: a name or a value never becomes part of the SQL
+ *   syncPerson({ login, name, freshAt })   in the place of threatlint_sync_me
+ *   access(org)          what the person may do there right now (threatlint_gw_access). It has connections
+ *                        and a short time limit of its own, so slow work never delays this answer. A
+ *                        failure is no answer: never take it for a lost access
+ *   invoke('threatlint-github', json, { secrets, timeout })   the GitHub access service, through its
+ *                        entrance for a web gateway: a ticket from the database says who asks. The database
+ *                        keeps one ticket of a person for each action, so those calls wait for each other,
+ *                        in all of the person's sessions
+ *
+ * What the modules pass as token is not used. Every failure is a SupabaseError of the kinds that the
+ * client throws (client.cjs), so the modules treat both ways alike. No error and no log line names a
+ * person, a value of a call, the database's address or its password.
+ */
+const {
+  SupabaseError,
+  createSupabaseClient,
+  databaseError,
+} = require('../shared-library/client.cjs');
+
+const { createTurns } = require('../turns.cjs');
+
+const TIMINGS = Object.freeze({
+  /** How long a call may wait for a connection, a new one included. */
+  connectMs: 5000,
+  /** PostgreSQL gives a call up after this and undoes it. */
+  statementMs: 25_000,
+  /** The gateway gives it up after this: later, so that normally the database says how it ended. */
+  callMs: 30_000,
+  /** All of access(). */
+  accessMs: 3000,
+  /** A call of the GitHub access service whose caller names no time limit, ticket included. */
+  serviceMs: 30_000,
+  /**
+   * With less than this left nothing is sent: giving a query up would cost a good connection, and the
+   * service would do what its caller no longer hears of.
+   */
+  enoughMs: 50,
+});
+/** Connections: the login may have 20 (deploy/supabase/README.md). */
+const CONNECTIONS = Object.freeze({ work: 8, access: 2 });
+
+const ORG = Object.freeze({ p_org: 'text' });
+const MEMBER = Object.freeze({ p_org: 'text', p_github_id: 'bigint' });
+/** The functions threatlint_gw_* that this link calls, with their arguments after p_actor. */
+const FUNCTIONS = Object.freeze({
+  sync_person: { p_login: 'text', p_name: 'text', p_fresh_at: 'timestamptz' },
+  access: ORG,
+  github_ticket: { p_action: 'text', p_org: 'text' },
+  create_organization: { p_name: 'text', p_request: 'uuid' },
+  accept_organization: ORG,
+  decline_organization: ORG,
+  open_organization: ORG,
+  leave_organization: ORG,
+  delete_organization: ORG,
+  organization_state: ORG,
+  members: ORG,
+  add_member: { ...MEMBER, p_login: 'text', p_name: 'text', p_role: 'text' },
+  invite: { p_org: 'text', p_login: 'text', p_role: 'text' },
+  revoke_invitation: { p_org: 'text', p_invitation: 'uuid' },
+  set_role: { ...MEMBER, p_role: 'text' },
+  remove_member: MEMBER,
+  github_link: ORG,
+  set_github_role: { p_org: 'text', p_role: 'text' },
+  unlink_github: ORG,
+});
+/** Functions of this link alone: no module asks for them by name. */
+const OWN = new Set(['sync_person', 'access', 'github_ticket']);
+
+const SERVICE = 'threatlint-github';
+const WEB_SERVICE = 'threatlint-github-web';
+const ACTIONS = new Set(['status', 'check', 'connect']);
+const GITHUB_NUMBER = /^[1-9][0-9]{0,15}$/;
+/** Each of PostgreSQL's has a digit, and Node's EPIPE and EPERM have none. */
+const SQL_STATE = /^(?=.*[0-9])[0-9A-Z]{5}$/;
+/** After these the connection is not used again: it is broken, or the server ends it. */
+const CONNECTION_OVER = /^(?:08|57P)/;
+const TIMED_OUT = /timeout/i;
+
+/** The HTTP status that PostgREST gives a SQLSTATE: client.cjs goes by it. */
+function statusOf(state) {
+  if (state === '42501') return 403;
+  if (state === 'P0001') return 400;
+  if (state === '23503' || state === '23505') return 409;
+  if (state === '42883' || state === '42P01') return 404;
+  if (/^(?:08|53)/.test(state)) return 503;
+  if (/^(?:0L|0P|28)/.test(state)) return 403;
+  if (/^(?:25|2D|38|39|3B|40|54|55|56|57|58|F0|HV|P0|XX|42P17)/.test(state)) return 500;
+  return 400;
+}
+
+const unavailable = (code, message) => new SupabaseError('unavailable', code, message);
+const closing = () => unavailable('closed', 'The shared library is closing');
+const timedOut = () => unavailable('timeout', 'The shared library database did not answer in time');
+
+const stateOf = error => (SQL_STATE.test(String(error?.code)) ? error.code : null);
+
+/** Why there is no connection: never the person's doing, whatever the database says. */
+function notConnected(error) {
+  const state = stateOf(error);
+  if (!state && TIMED_OUT.test(String(error?.message))) return timedOut();
+  return unavailable(state ?? 'network', 'The shared library database could not be reached');
+}
+
+/** The SupabaseError of a call that PostgreSQL refused, or that had no answer. */
+function failureOf(error) {
+  const state = stateOf(error);
+  if (!state || CONNECTION_OVER.test(state)) return notConnected(error);
+  // A project without the function's migration, as PostgREST says it.
+  if (state === '42883') return databaseError(404, { code: 'PGRST202', message: '' });
+  const message = String(error.message || '');
+  // The login is set up wrong. As 'forbidden' the person would be told that their role is.
+  if (/^forbidden: only the Threatlint web gateway\b/.test(message) || /^28/.test(state))
+    return unavailable('not_the_gateway', 'The shared library database refused the web gateway');
+  return databaseError(statusOf(state), { code: state, message });
+}
+
+/** { text, values } of a call: names and types from FUNCTIONS, everything else a parameter. */
+function statementOf(name, actor, args) {
+  const types = FUNCTIONS[name];
+  const keys = Object.keys(args);
+  if (!keys.every(key => Object.hasOwn(types, key)))
+    throw new TypeError(`An argument of ${name} is not known`);
+  const list = keys.map((key, n) => `, ${key} => $${n + 2}::${types[key]}`).join('');
+  return {
+    text: `SELECT public.threatlint_gw_${name}(p_actor => $1::bigint${list}) AS result`,
+    values: [actor, ...keys.map(key => args[key] ?? null)],
+  };
+}
+
+function createProjectLink({
+  config,
+  fetchImpl = globalThis.fetch,
+  createPool = options => new (require('pg').Pool)(options),
+  log = message => console.error(message),
+  timings = {},
+}) {
+  const settings = { ...TIMINGS, ...timings };
+  const service = createSupabaseClient({ url: config.url, key: config.key, fetchImpl });
+  let closed = false;
+
+  function poolFor(what, { connectMs, statementMs }) {
+    const pool = createPool({
+      ...config.database,
+      application_name: `threatlint-web-${what}`,
+      max: CONNECTIONS[what],
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: connectMs,
+      // Not as options of the connection: a pooler may leave those out.
+      onConnect: client =>
+        client.query({
+          text: `SET statement_timeout = ${Number(statementMs)}; SET TIME ZONE 'UTC'`,
+          query_timeout: connectMs,
+        }),
+    });
+    // An idle connection that breaks says so here; without a listener the process would end.
+    pool.on('error', error =>
+      log(`Shared library: an idle database connection ended (${stateOf(error) ?? 'network'}).`),
+    );
+    return pool;
+  }
+  const { connectMs, statementMs, accessMs } = settings;
+  const pools = {
+    work: poolFor('work', { connectMs, statementMs }),
+    access: poolFor('access', { connectMs: accessMs, statementMs: accessMs }),
+  };
+
+  /** What the function answers, within ms once there is a connection. */
+  async function ask(pool, statement, ms) {
+    if (closed) throw closing();
+    let connection;
+    try {
+      connection = await pool.connect();
+    } catch (error) {
+      throw closed ? closing() : notConnected(error);
+    }
+    // Without a listener, a connection that breaks while it is in use would end the process.
+    const onError = () => {};
+    connection.on('error', onError);
+    let isOver = false;
+    try {
+      const left = ms();
+      if (left < settings.enoughMs) throw timedOut();
+      const { rows } = await connection.query({ ...statement, query_timeout: left });
+      const [{ result }] = rows;
+      // A function that answers nothing gives '' or null, by the language it is written in.
+      return result === '' ? null : result;
+    } catch (error) {
+      if (error instanceof SupabaseError) throw error;
+      const state = stateOf(error);
+      isOver = !state || CONNECTION_OVER.test(state);
+      throw failureOf(error);
+    } finally {
+      connection.removeListener('error', onError);
+      connection.release(isOver);
+    }
+  }
+
+  const call = (actor, name, args, ms = () => settings.callMs) =>
+    ask(pools.work, statementOf(name, actor, args), ms);
+
+  // ── The GitHub access service ─────────────────────────────────────────────────────────────────
+
+  /** The calls of one person for one action take turns. */
+  const inLine = createTurns();
+
+  async function askService(actor, json, { secrets = [], timeout = settings.serviceMs } = {}) {
+    const { action, organization } = json;
+    if (!ACTIONS.has(action)) throw new TypeError('An action of the GitHub access is required');
+    const end = performance.now() + timeout;
+    const left = () => end - performance.now();
+    let hasGivenUp = false;
+    const answer = inLine(`${actor} ${action}`, async () => {
+      // Its caller has given up, and would not see what a late try to connect did.
+      if (hasGivenUp) throw timedOut();
+      const { ticket } = await call(
+        actor,
+        'github_ticket',
+        { p_action: action, ...(action === 'connect' ? { p_org: organization } : {}) },
+        () => Math.min(settings.callMs, left()),
+      );
+      if (hasGivenUp || left() < settings.enoughMs) throw timedOut();
+      return service.invoke(
+        WEB_SERVICE,
+        { ...json, ticket },
+        { secrets: [ticket, ...secrets], timeout: left() },
+      );
+    });
+    // Its caller waits no longer than it said, also for its turn. The line goes on when the call has ended.
+    let timer;
+    const late = new Promise((_resolve, reject) => {
+      timer = setTimeout(() => {
+        hasGivenUp = true;
+        reject(timedOut());
+      }, timeout);
+    });
+    return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+  }
+
+  // ── One person ────────────────────────────────────────────────────────────────────────────────
+
+  function forPerson(githubId) {
+    if (typeof githubId !== 'string' || !GITHUB_NUMBER.test(githubId))
+      throw new TypeError('A verified GitHub account number is required');
+    return Object.freeze({
+      async rpc(name, args = {}) {
+        const [, twin] = /^threatlint_([a-z_]+)$/.exec(String(name)) || [];
+        if (!twin || !Object.hasOwn(FUNCTIONS, twin) || OWN.has(twin))
+          throw new TypeError('A function that the web gateway may call is required');
+        return call(githubId, twin, args);
+      },
+      async invoke(name, json, options) {
+        if (name !== SERVICE) throw new TypeError('The web gateway asks the GitHub access only');
+        return askService(githubId, json, options);
+      },
+      syncPerson: async ({ login = null, name = null, freshAt = null } = {}) =>
+        call(githubId, 'sync_person', { p_login: login, p_name: name, p_fresh_at: freshAt }),
+      async access(org) {
+        const end = performance.now() + accessMs;
+        const statement = statementOf('access', githubId, { p_org: org });
+        return ask(pools.access, statement, () => end - performance.now());
+      },
+    });
+  }
+
+  /** No further call. Those that run end within their time limits; ends when their connections have. */
+  async function close() {
+    if (closed) return;
+    closed = true;
+    service.close();
+    await Promise.allSettled(Object.values(pools).map(pool => pool.end()));
+  }
+
+  return { forPerson, close };
+}
+
+module.exports = { createProjectLink, statementOf, WEB_FUNCTIONS: FUNCTIONS };

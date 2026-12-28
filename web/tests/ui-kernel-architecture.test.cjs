@@ -629,6 +629,11 @@ const URL_SINKS = [
   ['app.js', "link.href = '#'", 'a fixed in-page fragment'],
   ['auth0-client.js', "script.src = '/vendor/auth0-spa-js.js'", 'a fixed same-origin script'],
   [
+    'auth0-client.js',
+    "window.open('', 'threatlint-sign-in', 'width=400,height=600')",
+    'an empty window, which the Auth0 SDK sends to the sign-in page',
+  ],
+  [
     'codex-login.js',
     "$('codex-verification-url').href = url",
     "the kernel's checkedHttpsUrl, after the server's auth.openai.com allowlist",
@@ -680,6 +685,7 @@ const URL_SINKS = [
     'one of two fixed same-origin paths with a fixed query',
   ],
   ['login.js', "location.replace('/')", 'a fixed same-origin path'],
+  ['login.js', "location.replace('/login')", 'a fixed same-origin path'],
   ['login.js', "location.assign('/login?workspace=personal')", 'a fixed same-origin path'],
   [
     'management-github-access.js',
@@ -715,6 +721,11 @@ const URL_SINKS = [
   ['sources-page.js', 'link.href = href', "repository links: the kernel's checkedPlainHttpsUrl"],
   ['two-shell.js', 'link.href = url', BLOB],
   ['web-profile.js', 'location.replace(loginPath())', SIGN_IN],
+  [
+    'web-profile.js',
+    "location.replace(`${home}${location.hash || ''}`)",
+    '/c/<slug>/ only for a slug of the company pattern, otherwise /',
+  ],
   [
     'web-profile.js',
     "location.replace(`${canonical}${location.hash || ''}`)",

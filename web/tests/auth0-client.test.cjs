@@ -2,9 +2,11 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { GenericError, PopupCancelledError, PopupTimeoutError } = require('@auth0/auth0-spa-js');
 
 const helperScript = new vm.Script(
   fs.readFileSync(path.join(__dirname, '../public/auth0-client.js'), 'utf8'),
@@ -34,6 +36,8 @@ function setup({
   callbackCompany = null,
   callbackWorkspace,
   desktop = false,
+  blocked = false,
+  signInError,
 } = {}) {
   const calls = [];
   const hints = new Map();
@@ -60,6 +64,11 @@ function setup({
       calls.push({ kind: 'token', options });
       return token;
     },
+    getTokenWithPopup: async (options, settings) => {
+      calls.push({ kind: 'popup', options, settings });
+      if (signInError) throw signInError;
+      return token;
+    },
     logout: async options => {
       calls.push({ kind: 'logout', options });
     },
@@ -75,6 +84,11 @@ function setup({
     getItem: key => hints.get(key) || null,
     setItem: (key, value) => hints.set(key, value),
     removeItem: key => hints.delete(key),
+  };
+  const popup = { close: () => calls.push({ kind: 'close' }) };
+  window.open = (...parts) => {
+    calls.push({ kind: 'open', parts });
+    return blocked ? null : popup;
   };
   if (desktop) window.threatlintDesktop = { version: '1.0' };
   const context = vm.createContext({
@@ -102,7 +116,10 @@ function setup({
     fetch: async (url, options) => {
       calls.push({ kind: 'fetch', url, options });
       if (url.startsWith('/auth/config')) {
-        const slug = new URL(url, 'https://app.threatlint.dev').searchParams.get('company');
+        // With the shared organizations the gateway ignores the slug.
+        const slug =
+          config.organizations !== 'supabase' &&
+          new URL(url, 'https://app.threatlint.dev').searchParams.get('company');
         return {
           ok: !slug || !!companies[slug],
           json: async () => ({ ...config, ...(slug ? { company: companies[slug] } : {}) }),
@@ -126,7 +143,7 @@ function setup({
     },
   });
   helperScript.runInContext(context);
-  return { auth: window.ThreatlintAuth, calls, hints };
+  return { auth: window.ThreatlintAuth, calls, hints, popup };
 }
 
 test('helper is inert on desktop and loads one bundled SDK only when authentication is requested', async () => {
@@ -229,6 +246,17 @@ test('Auth0 logout uses the registered root return URL and never starts login', 
     calls.some(call => call.kind === 'login' || call.kind === 'token'),
     false,
   );
+});
+
+test('Scenario: Given the address of a shared organization, when somebody signs out, then the provider’s session ends too', async () => {
+  const { auth, calls } = setup({
+    pathname: '/c/acme/',
+    config: { ...publicConfig, organizations: 'supabase' },
+  });
+  await auth.logout();
+  assert.equal(calls.filter(call => call.kind === 'logout').length, 1);
+  const { authorizationParams } = calls.find(call => call.kind === 'create').options;
+  assert.equal(Object.hasOwn(authorizationParams, 'organization'), false);
 });
 
 test('a callback URL outside this application is rejected before SDK initialization', async () => {
@@ -473,7 +501,8 @@ test('native desktop never initializes Auth0 or fetches configuration', async ()
 test('company slug routing accepts only bounded slug syntax', () => {
   const { auth } = setup();
   assert.equal(auth.normalizeCompanySlug('  ACME-TEAM  '), 'acme-team');
-  for (const value of ['ab', '../acme', 'acme/other', '-acme', 'acme-', 'a'.repeat(64), '<script>'])
+  assert.equal(auth.normalizeCompanySlug('HP'), 'hp');
+  for (const value of ['a', '../acme', 'acme/other', '-acme', 'acme-', 'a'.repeat(64), '<script>'])
     assert.throws(() => auth.normalizeCompanySlug(value), /company slug/);
 });
 
@@ -538,3 +567,71 @@ test('Scenario: Given a personal sign-in that just completed, when the invitatio
   const empty = setup({ token: '' });
   await assert.rejects(empty.auth.accessToken(), /did not return an access token/);
 });
+
+const SHARED = { ...publicConfig, organizations: 'supabase' };
+
+test('Scenario: Given a click, when a fresh sign-in is asked for, then the window opens before anything else, and the token of that sign-in is answered and kept nowhere', async () => {
+  const token = crypto.randomBytes(24).toString('hex');
+  const { auth, calls, hints, popup } = setup({ pathname: '/c/acme/', config: SHARED, token });
+  const signingIn = auth.signInAgain();
+  // Read before any await, so the window was opened within the click.
+  assert.deepEqual(plain(calls[0]), {
+    kind: 'open',
+    parts: ['', 'threatlint-sign-in', 'width=400,height=600'],
+  });
+  assert.equal(await signingIn, token);
+  const { options, settings } = calls.find(call => call.kind === 'popup');
+  assert.deepEqual(plain(options), { authorizationParams: { connection: 'github' } });
+  assert.equal(settings.popup, popup, 'the window of the click, not one that the SDK opens later');
+  assert.equal(settings.timeoutInSeconds, 300);
+  // Not one from the SDK's memory, and no session of ours begins.
+  assert.deepEqual(
+    calls.map(call => call.kind),
+    ['open', 'fetch', 'create', 'popup'],
+  );
+  assert.equal(hints.size, 0);
+  await auth.signInAgain({ askGitHub: true });
+  assert.deepEqual(plain(calls.at(-1).options), {
+    authorizationParams: { connection: 'github', prompt: 'login' },
+  });
+});
+
+const UNFINISHED = 'You did not finish signing in. Nothing was connected.';
+const FAILED = 'You could not be signed in. Nothing was connected. Try again.';
+for (const [what, options, said, steps] of [
+  ['blocked', { blocked: true }, 'Allow pop-ups for this page, then choose Connect again.', []],
+  ['closed', { signInError: new PopupCancelledError({}) }, UNFINISHED, ['popup', 'close']],
+  [
+    'left open too long',
+    { signInError: new PopupTimeoutError({}) },
+    UNFINISHED,
+    ['popup', 'close'],
+  ],
+  [
+    'left by refusing',
+    { signInError: new GenericError('access_denied', 'user github|42') },
+    UNFINISHED,
+    ['popup', 'close'],
+  ],
+  [
+    'answered with an error',
+    { signInError: new GenericError('state_mismatch', 'Invalid state') },
+    FAILED,
+    ['popup', 'close'],
+  ],
+  ['answered without a token', { token: '' }, FAILED, ['popup', 'close']],
+  [
+    'opened without a configuration',
+    { config: { ...SHARED, clientId: '' } },
+    'Sign-in is not configured. Contact your administrator.',
+    ['close'],
+  ],
+])
+  test(`Scenario: Given a window for signing in that is ${what}, when a fresh sign-in is asked for, then the page can say so and no window stays`, async () => {
+    const { auth, calls } = setup({ config: SHARED, ...options });
+    await assert.rejects(auth.signInAgain(), { message: said });
+    assert.deepEqual(
+      calls.map(call => call.kind).filter(kind => !['fetch', 'create'].includes(kind)),
+      ['open', ...steps],
+    );
+  });

@@ -22,13 +22,17 @@ const AVIT_REQUEST =
   /^\/api\/(?:sidekick\/(?!jobs\/).+|sidekick\/jobs|scanners\/[^/]+\/resolve|mcp)\/?$/i;
 
 /** A bounded private call into the current user's isolated worker. The organization registry
- * stays at the gateway; source credentials enter only the requesting member's runtime. */
+ * stays at the gateway; source credentials enter only the requesting member's runtime. A body may be an
+ * async function: it is asked once the worker runs, as a start may take long. */
 async function workerCall(workers, user, pathname, body) {
   const lease = await workers.acquire(user);
+  // Only runningOnly() answers null.
+  if (!lease) return null;
   try {
     const { worker } = lease;
+    const content = typeof body === 'function' ? await body() : body;
     return await new Promise((resolve, reject) => {
-      const payload = body === undefined ? null : JSON.stringify(body);
+      const payload = content === undefined ? null : JSON.stringify(content);
       let settled = false;
       const finish = (error, value) => {
         if (settled) return;
@@ -89,9 +93,16 @@ async function workerCall(workers, user, pathname, body) {
   }
 }
 
+/** workers as workerCall takes them, but a worker that does not run is not started. */
+const runningOnly = workers => ({ acquire: async user => workers.leaseIfReady(user.id) });
+
 /**
  * Mounts the organization management routes. Each scope's registry document is read and written through
  * `documents` (the file adapter unless one is given); its encryption key stays in the scope directory.
+ * confirmChange(req) fails when the person may not make the request any more (routes/management.cjs).
+ * With confirmScm(req), an async mayUseScm that asks the Supabase project, handScm asks it right before the
+ * hand-over, as minting tokens takes time, and { socket: true } reaches only a worker that runs: one that
+ * was just stopped because its member was removed must not start again to be handed connections.
  */
 function registerGatewayManagement(
   app,
@@ -102,6 +113,8 @@ function registerGatewayManagement(
     integrations = {},
     documents,
     mayUseScm = () => true,
+    confirmScm = null,
+    confirmChange = async () => {},
     scmChanged = () => {},
   },
 ) {
@@ -121,6 +134,7 @@ function registerGatewayManagement(
     documents,
     integrations,
     hosted: true,
+    confirm: confirmChange,
     actor: req => userForRequest(req).id,
     serviceNowSource: req =>
       workerCall(workers, userForRequest(req), '/internal/management/servicenow/source'),
@@ -142,12 +156,10 @@ function registerGatewayManagement(
     // The activation input (connection-activation.cjs): a PAT row's own token or a minted one, never a
     // password or private key, and only the activation fields.
     activateSource: (req, input) =>
-      workerCall(
-        workers,
-        userForRequest(req),
-        '/internal/management/source',
-        pickActivation(input),
-      ),
+      workerCall(workers, userForRequest(req), '/internal/management/source', async () => {
+        await confirmChange(req);
+        return pickActivation(input);
+      }),
   });
   const network = {
     fetchImpl: integrations.fetchImpl,
@@ -161,7 +173,7 @@ function registerGatewayManagement(
    * call) is handed any: anyone else's worker, and a worker whose registry cannot be read, is handed an
    * empty list, so it keeps no connection it may not use or that may have been removed. Never throws.
    */
-  async function handScm(req) {
+  async function handScm(req, { socket = false } = {}) {
     let connections = [];
     try {
       if (mayUseScm(req))
@@ -171,11 +183,14 @@ function registerGatewayManagement(
             resolve: row => activationInput(row, activationAuth(network)),
           },
         ));
+      if (!(await (confirmScm ?? mayUseScm)(req))) connections = [];
     } catch {
       /* Hand over none rather than rows that may be stale. */
+      connections = [];
     }
     try {
-      await workerCall(workers, userForRequest(req), '/internal/management/scm', { connections });
+      const reached = confirmScm && socket ? runningOnly(workers) : workers;
+      await workerCall(reached, userForRequest(req), '/internal/management/scm', { connections });
     } catch {
       /* The proxy reaches the worker next and answers its own error. */
     }
@@ -185,7 +200,7 @@ function registerGatewayManagement(
   // rows (prepareHandoff: each provider's default, plus the row ?connection= names) over the private
   // worker transport, as activateSource hands it a source, and every connection triage may name, by id
   // and name only (trackerChoices). The request body is left unread for the proxy. When the registry
-  // cannot be read empty lists are handed over, so the worker keeps no row that may have been removed.
+  // cannot be read, or the member may not make the request any more, empty lists are handed over, so the worker keeps no row that may have been removed.
   app.use(async (req, _res, next) => {
     if (AVIT_REQUEST.test(req.path)) await handScm(req);
     if (!TRACKER_REQUEST.test(req.path)) return next();
@@ -202,9 +217,13 @@ function registerGatewayManagement(
       choices = [];
     }
     try {
-      await workerCall(workers, userForRequest(req), '/internal/management/trackers', {
-        connections,
-        choices,
+      await workerCall(workers, userForRequest(req), '/internal/management/trackers', async () => {
+        try {
+          await confirmChange(req);
+          return { connections, choices };
+        } catch {
+          return { connections: [], choices: [] };
+        }
       });
     } catch {
       /* The proxy reaches the worker next and answers its own error. */

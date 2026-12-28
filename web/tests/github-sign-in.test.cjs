@@ -491,6 +491,7 @@ describe('Feature: the sign-in files hold no character a reviewer cannot see, ev
     path.join(WEB, 'lib', 'org-config.cjs'),
     path.join(WEB, 'lib', 'routes', 'github-sign-in.cjs'),
     path.join(WEB, 'lib', 'routes', 'shared-library.cjs'),
+    path.join(WEB, 'lib', 'routes', 'shared-status.cjs'),
     path.join(WEB, 'lib', 'routes', 'shared-organizations.cjs'),
     path.join(WEB, 'lib', 'routes', 'shared-members.cjs'),
     path.join(WEB, 'lib', 'routes', 'shared-github-access.cjs'),

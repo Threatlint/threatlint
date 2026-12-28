@@ -10,8 +10,9 @@
  * Change the two together; helpers/organizations-conformance.cjs runs both. The functions of 0004 that
  * 0008 replaces are in supabase-orgs-fake.cjs. Not copied: waits (a busy organization refuses at once).
  *
- * startGithubAccess(project) puts the real Edge Function threatlint-github, with GitHub in memory
- * (github-app-stub.cjs), in front of the project:
+ * startGithubAccess(project) puts the real Edge Functions threatlint-github and threatlint-github-web
+ * (which believes the subject of a person's own sign-in token, personToken, unchecked: the real check is
+ * github-access-web.test.cjs's), with GitHub in memory (github-app-stub.cjs), in front of the project:
  *
  *   github            GitHub: .organization, .member, .answers, .calls, … as the stub's header says
  *   link(org, { by, login, role, members, joined })   a GitHub organization (acme-corp) that org is
@@ -26,6 +27,7 @@ const crypto = require('node:crypto');
 /** The project's secret key, with which a request without a token runs as service_role. */
 const SECRET_KEY = 'sb_secret_example';
 const FUNCTION_PATH = '/functions/v1/threatlint-github';
+const WEB_FUNCTION_PATH = `${FUNCTION_PATH}-web`;
 /** Times are whole microseconds, as in supabase-orgs-fake.cjs. */
 const SECOND = 1_000_000;
 const MINUTE = 60 * SECOND;
@@ -44,8 +46,9 @@ const GITHUB_FUNCTIONS = Object.freeze({
   threatlint_unlink_github: { p_org: 'text' },
   threatlint_github_caller: { p_org: 'text?' },
 });
-/** Those of the Edge Function, for service_role alone. */
+/** Those of the Edge Functions, for service_role alone; the first is of 0010. */
 const SERVICE_FUNCTIONS = Object.freeze({
+  threatlint_svc_github_ticket: { p_ticket: 'text' },
   threatlint_svc_github_candidates: { p_actor: 'bigint', p_scope: 'text' },
   threatlint_svc_github_scanned: { p_actor: 'bigint', p_position: 'uuid', p_done: 'boolean' },
   threatlint_svc_github_record: {
@@ -124,6 +127,8 @@ function organizationGithub(project, tools) {
   const links = new Map();
   const checks = new Map();
   const scans = new Map();
+  /** 0010's web_tickets, by person and action. */
+  const tickets = new Map();
   for (const [name, value] of Object.entries(GITHUB_SETTINGS)) project.settings[name] ??= value;
 
   // ── Helpers ──
@@ -326,6 +331,31 @@ function organizationGithub(project, tools) {
       });
     }
     return { githubId: Number(actor) };
+  }
+
+  /** op_github_ticket (0010) */
+  function ticketFor({ actor, now }, { p_action: action, p_org: orgId = null }) {
+    if (
+      !['status', 'check', 'connect'].includes(action) ||
+      (action === 'connect') !== (orgId !== null)
+    )
+      refuse('invalid', 'a ticket is for status, for check, or for connect with an organization');
+    caller({ actor, now }, { p_org: orgId });
+    const ticket = crypto.randomBytes(32).toString('hex');
+    tickets.set(`${actor} ${action}`, {
+      ...{ github_id: actor, action, org_id: orgId, ticket, issued_at: now, used_at: null },
+    });
+    return { ticket };
+  }
+
+  /** op_use_github_ticket (0010) */
+  function useTicket({ now }, { p_ticket: ticket }) {
+    const row = [...tickets.values()].find(
+      each => each.ticket === ticket && each.used_at === null && each.issued_at > now - MINUTE,
+    );
+    if (!row) deny('forbidden', 'this ticket is not valid; ask for a new one');
+    row.used_at = now;
+    return { githubId: Number(row.github_id), action: row.action, organization: row.org_id };
   }
 
   // ── For the Edge Function ──
@@ -698,7 +728,12 @@ function organizationGithub(project, tools) {
 
   /** Everything known of GitHub and of who asked becomes ms older, as if that time had passed. */
   function age(ms) {
-    for (const row of [...links.values(), ...checks.values(), ...scans.values()])
+    for (const row of [
+      ...links.values(),
+      ...checks.values(),
+      ...scans.values(),
+      ...tickets.values(),
+    ])
       for (const [name, value] of Object.entries(row))
         if (/_(at|since)$/.test(name) && !name.startsWith('ended') && value !== null)
           row[name] = value - ms * 1000;
@@ -736,6 +771,8 @@ function organizationGithub(project, tools) {
       threatlint_set_github_role: setGithubRole,
       threatlint_unlink_github: unlink,
       threatlint_github_caller: caller,
+      threatlint_gw_github_ticket: ticketFor,
+      threatlint_svc_github_ticket: useTicket,
       threatlint_svc_github_candidates: candidates,
       threatlint_svc_github_scanned: scanned,
       threatlint_svc_github_record: record,
@@ -746,7 +783,7 @@ function organizationGithub(project, tools) {
 
 /**
  * The real Edge Function in front of any project with 0008 and this secret key, over a GitHub in
- * memory: { github, app, handle, ask(token, body) }. now is the project's clock.
+ * memory: { github, app, handle, handleWeb, ask(token, body) }. now is the project's clock.
  */
 async function githubFunction({ url, key, fetchImpl, now }) {
   // Loaded here, as it makes a key: most tests of organizations need no GitHub.
@@ -758,10 +795,23 @@ async function githubFunction({ url, key, fetchImpl, now }) {
   } = require('./github-app-stub.cjs');
   const clock = { ...createClock(), now };
   const github = createGithub({ clock });
-  const handle = await githubAccessService(
-    (target, init) => (String(target).startsWith(url) ? fetchImpl : github.fetchImpl)(target, init),
-    { now, timers: clock.timers, secretKeys: JSON.stringify({ default: SECRET_KEY }) },
-  );
+  const serve = options =>
+    githubAccessService(
+      (target, init) =>
+        (String(target).startsWith(url) ? fetchImpl : github.fetchImpl)(target, init),
+      {
+        now,
+        timers: clock.timers,
+        secretKeys: JSON.stringify({ default: SECRET_KEY }),
+        ...options,
+      },
+    );
+  const handle = await serve();
+  const personIn = async token => {
+    const claims = JSON.parse(Buffer.from(String(token).split('.')[1] ?? '', 'base64url') || '{}');
+    return Number(/^github\|(\d+)$/.exec(claims.sub)?.[1]) || null;
+  };
+  const handleWeb = await serve({ person: { ready: true, personIn } });
   async function ask(token, body) {
     const answer = await handle(
       new Request(`${url}${FUNCTION_PATH}`, {
@@ -772,14 +822,14 @@ async function githubFunction({ url, key, fetchImpl, now }) {
     );
     return { status: answer.status, body: await answer.json() };
   }
-  return { github, app: APP_ID, handle, ask };
+  return { github, app: APP_ID, handle, handleWeb, ask };
 }
 
 async function startGithubAccess(project) {
   const { stub } = project;
   const { fetchImpl: toProject, url, key } = stub;
   const access = await githubFunction({ url, key, fetchImpl: toProject, now: () => stub.now() });
-  const { github, app, handle } = access;
+  const { github, app, handle, handleWeb } = access;
   const served = [];
   return {
     ...{ github, served },
@@ -800,9 +850,12 @@ async function startGithubAccess(project) {
       return corp;
     },
     async fetchImpl(target, init) {
-      if (new URL(String(target)).pathname !== FUNCTION_PATH) return toProject(target, init);
+      const serve = { [FUNCTION_PATH]: handle, [WEB_FUNCTION_PATH]: handleWeb }[
+        new URL(String(target)).pathname
+      ];
+      if (!serve) return toProject(target, init);
       served.push(JSON.parse(init.body));
-      return handle(new Request(target, init));
+      return serve(new Request(target, init));
     },
   };
 }

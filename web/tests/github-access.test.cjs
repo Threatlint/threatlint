@@ -13,6 +13,7 @@
  * shared-library-org-github-rls.test.cjs, the record's shared-library-organization-state.test.cjs.
  */
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -65,7 +66,7 @@ const PAUSED =
  * GitHub, 'status' and 'connect' for the function's other actions, 'sync' for a sync. service answers for the
  * function when it is set, and network for the project and the function; checkMs is the longest look at GitHub.
  */
-async function setup(t, { checkMs = 5000, ...options } = {}) {
+async function setup(t, { checkMs = 5000, onAccessChanged, ...options } = {}) {
   const project = await startOrganizationsProject(t, options);
   const { stub } = project;
   let time = Date.now();
@@ -108,7 +109,9 @@ async function setup(t, { checkMs = 5000, ...options } = {}) {
     });
     const parts = { session, organizations };
     parts.members = createOrganizationMembers({ ...common, session, organizations, lookup });
-    parts.githubAccess = createGithubAccess({ ...common, session, organizations, check });
+    parts.githubAccess = createGithubAccess({
+      ...{ ...common, session, organizations, check, onAccessChanged },
+    });
     made.push(parts);
     return Object.assign(context, parts, { client });
   };
@@ -896,8 +899,10 @@ describe('Feature: the link to a GitHub organization', () => {
     refused(await context.post(`${BASE}/role`, context.acme, { role: 'viewer' }), 403, 'forbidden');
   });
 
-  it('Scenario: Given answers that were lost, when the link is made, changed or ended, then the project is read, and the change counts', async t => {
-    const context = await unlinked(t);
+  it('Scenario: Given answers that were lost, when the link is made, changed or ended, then the project is read, the change counts, and a server is told of each', async t => {
+    const told = [];
+    const onAccessChanged = org => told.push(org);
+    const context = await unlinked(t, 'administrator', { onAccessChanged });
     const { acme } = context;
     owning(context);
     context.service = async (url, init) => {
@@ -914,6 +919,9 @@ describe('Feature: the link to a GitHub organization', () => {
     loseAnswer(context, 'threatlint_unlink_github');
     const ended = await context.post(`${BASE}/disconnect`, acme);
     assert.deepEqual([ended.status, ended.body.link], [200, null]);
+    assert.deepEqual(told, Array(3).fill(acme.id));
+    await context.read(acme);
+    assert.equal(told.length, 3, 'a read is not told');
   });
 
   const conflict = text => refusing(400, 'P0001', `conflict: ${text}`);
@@ -957,6 +965,60 @@ describe('Feature: the link to a GitHub organization', () => {
       const answer = await context.post(`${BASE}/connect`, context.acme, form);
       refused(answer, status, code);
       assert.match(answer.body.error, text);
+      assert.deepEqual(linksOf(context, context.acme), []);
+    });
+
+  /** What the web app's gateway asks: connect with the token of the person's own fresh sign-in. */
+  const withToken = ({ githubAccess, acme }, personToken) =>
+    githubAccess.connect({ organization: acme.id, ...form, personToken });
+
+  it('Scenario: Given the token of a fresh sign-in, when it is sent, then it is in the body and kept out of errors and logs; without one the request is as before', async t => {
+    const context = await unlinked(t);
+    const { acme, client, logs } = context;
+    const token = crypto.randomBytes(24).toString('hex');
+    const { invoke } = client;
+    const failures = [];
+    t.mock.method(client, 'invoke', (...call) =>
+      invoke(...call).catch(error => {
+        failures.push([error.message, error.detail]);
+        throw error;
+      }),
+    );
+    const bodies = [];
+    context.service = async (url, { body }) => {
+      bodies.push(body);
+      return refusing(400, 'P0001', `limit: ${token} came too often`)();
+    };
+    await refusal(withToken(context, token), 409, 'limit');
+    const plain = `{"action":"connect","organization":"${acme.id}","githubOrganization":"Acme-Corp","role":"analyst"}`;
+    assert.deepEqual(JSON.parse(bodies[0]), { ...JSON.parse(plain), personToken: token });
+    assert.match(failures[0].join(), /\[REDACTED\] came too often/);
+    const told = await withToken(context, token).catch(error => [error.message, error.stack]);
+    assert.equal(JSON.stringify([failures, told, logs]).includes(token), false);
+    // The route takes none from a page.
+    await context.post(`${BASE}/connect`, acme, { ...form, personToken: token });
+    assert.deepEqual(bodies.slice(2), [plain]);
+  });
+
+  for (const [said, status, text, code = said] of [
+    ['sign_in_again', 403, 'Sign in with GitHub again to connect.'],
+    [
+      'not_configured',
+      503,
+      'This project is not set up to connect GitHub organizations on the web.',
+    ],
+    [
+      'unavailable',
+      503,
+      'GitHub or the sign-in service could not be asked just now. Try again shortly.',
+      'github_unavailable',
+    ],
+  ])
+    it(`Scenario: Given a function that refuses the web app with ${said}, when an owner connects there, then the refusal says what to do, and nothing is linked`, async t => {
+      const context = await unlinked(t);
+      context.service = refusing(status, 'P0001', `${said}: the function's own words`);
+      const token = crypto.randomBytes(24).toString('hex');
+      await assert.rejects(withToken(context, token), { status, code, message: text });
       assert.deepEqual(linksOf(context, context.acme), []);
     });
 

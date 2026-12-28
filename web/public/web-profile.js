@@ -16,6 +16,10 @@
     },
     // Why the person may only view, in the server's words, or ''.
     explanation: '',
+    // On the web only: whether its organizations are the shared ones, and the one that is open,
+    // { id, name, role }. profile.organization is the desktop's and stays null there.
+    sharedOrganizations: false,
+    webOrganization: null,
     ready: null,
   };
   let identityResolved = false;
@@ -70,22 +74,62 @@
     const headers = new Headers(options.headers || url?.headers);
     headers.set('X-Threatlint-Profile', profile.user.id);
     const response = await fetch(url, { ...options, headers });
+    if (leaving && response.status === 401 && target.pathname !== '/auth/logout')
+      return new Promise(() => {});
     if (response.status === 409) profile.check().catch(() => {});
     return response;
   };
-  // The company pattern web/lib/companies.cjs enforces, checked here on both sources too: a profile
-  // slug outside it is ignored, so the page path decides as when the profile has no company.
+  // The company pattern web/lib/companies.cjs enforces, checked here too, or ''.
+  function slugOf(user) {
+    const slug = user?.company?.slug;
+    return typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(slug) ? slug : '';
+  }
+  // A profile slug outside the pattern is ignored, so the page path decides as when the profile has
+  // no company. The shared organizations have one sign-in page, whose list has them all.
   function loginPath() {
-    const slug = profile.user?.company?.slug;
+    if (profile.sharedOrganizations) return '/login';
     const company =
-      (typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(slug) ? slug : '') ||
-      /^\/c\/([a-z0-9][a-z0-9-]{1,61}[a-z0-9])(?:\/|$)/.exec(location.pathname || '/')?.[1];
+      slugOf(profile.user) ||
+      /^\/c\/([a-z0-9][a-z0-9-]{0,61}[a-z0-9])(?:\/|$)/.exec(location.pathname || '/')?.[1];
     return company ? `/c/${company}/login` : '/login';
   }
   profile.loginPath = loginPath;
-  const redirect = () => {
-    location.replace(loginPath());
+  /** The sign-in page, saying that the identity provider's session may still be active. */
+  const redirectWithNotice = () => {
+    location.replace(`${loginPath()}?notice=provider-logout`);
   };
+  const redirect = () => {
+    if (hasFailedSignOut) redirectWithNotice();
+    else location.replace(loginPath());
+  };
+  /** The address of a user's organization, or of the personal workspace. */
+  function homeOf(user) {
+    const slug = slugOf(user);
+    return slug ? `/c/${slug}/` : '/';
+  }
+  // How long each part of a sign-out may take: ending the session here, and leaving for the identity
+  // provider, after which the sign-in page says that it may not have ended there.
+  const SIGN_OUT_MS = 15 * 1000;
+  // While the person signs out: the session ends before the provider's does, and nothing that notices it
+  // (the closed socket, a request) may load the sign-in page first. The provider would keep its session.
+  let leaving = false;
+  // Whether a sign-out failed here. It may still have ended the session later, without the provider's.
+  let hasFailedSignOut = false;
+  // How often loadPageOf ran here: a 401 to a question from before is about the session before.
+  let pageLoads = 0;
+  /** Loads the page of the session's organization, or of the personal workspace. */
+  function loadPageOf(user) {
+    pageLoads += 1;
+    const home = homeOf(user);
+    // replace() to the same address with a hash would only move to the hash.
+    if (location.pathname === home) location.reload();
+    else location.replace(`${home}${location.hash || ''}`);
+  }
+  const askSession = () =>
+    fetch('/auth/session', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
   let channel;
   try {
     channel = new BroadcastChannel('threatlint-auth');
@@ -93,35 +137,45 @@
     /* older browsers still recheck on focus */
   }
   channel?.addEventListener('message', () => {
-    if (profile.web) location.reload();
+    if (!profile.web || leaving) return;
+    // This address may be of an organization that the session does not have open any more.
+    if (profile.sharedOrganizations) profile.check().catch(() => {});
+    else location.reload();
   });
   profile.check = async () => {
     if (!profile.web) return true;
-    const response = await fetch('/auth/session', {
-      cache: 'no-store',
-      credentials: 'same-origin',
-    });
+    const loadsBefore = pageLoads;
+    const response = await askSession();
+    if (leaving) return false;
     if (response.status === 401) {
-      redirect();
+      if (pageLoads === loadsBefore) redirect();
       return false;
     }
-    if (!response.ok) return false;
+    if (!response.ok) {
+      // The project says nothing good of another organization that was opened meanwhile. The sign-in
+      // page says what, and this page is not that organization's.
+      const { user } = profile.sharedOrganizations ? await response.json() : {};
+      if (user && user.id !== profile.user.id) redirect();
+      return false;
+    }
     const current = await response.json();
     if (current.user?.id !== profile.user.id) {
-      location.reload();
+      if (profile.sharedOrganizations) loadPageOf(current.user);
+      else location.reload();
       return false;
     }
     if (current.user.company?.slug !== profile.user.company?.slug) {
       profile.user = current.user;
-      const slug = current.user.company?.slug;
-      const canonical =
-        typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(slug)
-          ? `/c/${slug}/`
-          : '/';
+      const canonical = homeOf(current.user);
       location.replace(`${canonical}${location.hash || ''}`);
       return false;
     }
     if (current.role && current.role !== profile.role) {
+      location.reload();
+      return false;
+    }
+    // A suspended member keeps the role and loses the rights.
+    if (profile.sharedOrganizations && (current.explanation || '') !== profile.explanation) {
       location.reload();
       return false;
     }
@@ -132,6 +186,51 @@
     }
     return true;
   };
+  /**
+   * After a step with a shared organization on the web: loads the page of the session when the step
+   * brought another one, and tells the other tabs. Whether another page loads now. Never rejects:
+   * without an answer the page stays, and the next check finds what changed.
+   */
+  profile.reload = async () => {
+    if (!profile.sharedOrganizations) return false;
+    try {
+      const response = await askSession();
+      if (leaving) return true;
+      if (!response.ok) {
+        redirect();
+        return true;
+      }
+      const { user } = await response.json();
+      if (user.id === profile.user.id) return false;
+      channel?.postMessage({ type: 'session-changed' });
+      loadPageOf(user);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const NOT_SIGNED_OUT = 'Sign out could not complete. Please try again.';
+  const inTime = work =>
+    Promise.race([
+      work,
+      new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new Error(NOT_SIGNED_OUT)), SIGN_OUT_MS);
+      }),
+    ]);
+  /** Ends the session here. Fails only when it goes on, or when nobody knows. */
+  async function endSession() {
+    const request = profile.fetch('/auth/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      credentials: 'same-origin',
+    });
+    const response = await inTime(request).catch(() => null);
+    if (response?.ok || response?.status === 401) return;
+    // It may have ended before (409: no profile is left to compare), or its answer was lost.
+    const session = await inTime(askSession()).catch(() => null);
+    if (session?.status !== 401) throw new Error(NOT_SIGNED_OUT);
+  }
   /** Runs write once the page's own text is there to be replaced. */
   function whenParsed(write) {
     if (document.readyState === 'loading')
@@ -188,26 +287,23 @@
     }
     signout.addEventListener('click', async () => {
       signout.disabled = true;
-      let sessionRevoked = false;
+      leaving = true;
       try {
-        const response = await profile.fetch('/auth/logout', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-          credentials: 'same-origin',
-        });
-        if (!response.ok && response.status !== 401)
-          throw new Error('Sign out could not complete. Please try again.');
-        sessionRevoked = true;
-        channel?.postMessage({ type: 'session-changed' });
-        await window.ThreatlintAuth.logout();
+        await endSession();
       } catch (error) {
-        if (sessionRevoked) {
-          location.replace(`${loginPath()}?notice=provider-logout`);
-          return;
-        }
+        leaving = false;
+        hasFailedSignOut = true;
         signout.disabled = false;
         document.getElementById('web-profile-error').textContent = error.message;
+        profile.check().catch(() => {});
+        return;
+      }
+      channel?.postMessage({ type: 'session-changed' });
+      try {
+        // It answers before the browser has left this page, which may still fail.
+        await inTime(window.ThreatlintAuth.logout().then(() => new Promise(() => {})));
+      } catch {
+        redirectWithNotice();
       }
     });
   }
@@ -306,9 +402,10 @@
   /**
    * What every request that starts work says: the organization whose name its start controls show, or
    * 'none', so that the local server refuses it when another window has opened another one since. {}
-   * without organizations.
+   * without organizations, and on the web, where the profile id of each request does this.
    */
   profile.startsFor = () => {
+    if (profile.web) return {};
     const status = window.ThreatlintSharedLibrary?.status() ?? profile.sharedLibrary;
     return status?.schema === '0004'
       ? { organization: status.organization?.active?.id ?? 'none' }
@@ -330,10 +427,7 @@
       return;
     }
     // The Electron/local server has no auth endpoint and serves its app HTML instead.
-    const response = await fetch('/auth/session', {
-      cache: 'no-store',
-      credentials: 'same-origin',
-    });
+    const response = await askSession();
     if (response.status === 401) {
       redirect();
       throw new Error('Sign in to continue.');
@@ -365,6 +459,14 @@
       manageMembers: false,
     };
     profile.explanation = data.explanation || '';
+    profile.sharedOrganizations = data.organizations === 'supabase';
+    const { company } = data.user;
+    if (profile.sharedOrganizations && company)
+      profile.webOrganization = {
+        id: company.organizationId,
+        name: company.name,
+        role: profile.role,
+      };
     identityResolved = true;
     whenParsed(showIdentity);
     window.addEventListener('focus', () => profile.check().catch(() => {}));

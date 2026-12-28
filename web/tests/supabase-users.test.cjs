@@ -12,11 +12,13 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   supabaseUsersConfig,
+  createUsersConfig,
   createSupabaseUsers,
   signInProvider,
 } = require('../lib/supabase-users.cjs');
 const { createWebApp } = require('../web-server.cjs');
 const { createAuth0Fixture } = require('./helpers/auth0.cjs');
+const { withEnvironment } = require('./helpers/fs-env.cjs');
 const { boundPort } = require('./helpers/ports.cjs');
 
 const PROJECT = 'https://abcdefghijklmnopqrst.supabase.co';
@@ -99,6 +101,46 @@ describe('Feature: the gateway settings for Supabase user creation', () => {
         error =>
           error.message.includes('THREATLINT_SUPABASE_URL') && !error.message.includes(SECRET),
       );
+  });
+});
+
+describe('Feature: creating Supabase users is a setting of its own', () => {
+  const project = { THREATLINT_SUPABASE_SECRET_KEY: SECRET, THREATLINT_SUPABASE_URL: PROJECT };
+
+  for (const value of [undefined, '', '0'])
+    it(`Scenario: Given the project and secret key that invitations use and the setting ${JSON.stringify(value)}, then no user is created, and only without the setting a line says so`, () => {
+      const lines = [];
+      const env = { ...project, THREATLINT_SUPABASE_CREATE_USERS: value };
+      assert.equal(
+        createUsersConfig(env, line => lines.push(line)),
+        null,
+      );
+      assert.equal(lines.length, value === '0' ? 0 : 1);
+      assert.ok(
+        lines.every(line => /create no Supabase users/.test(line) && !line.includes(SECRET)),
+      );
+    });
+
+  it('Scenario: Given no Supabase project at all, then nothing is logged', () => {
+    assert.equal(createUsersConfig({}, assert.fail), null);
+  });
+
+  it('Scenario: Given the setting is 1, then the project and key are used', () => {
+    assert.deepEqual(createUsersConfig({ ...project, THREATLINT_SUPABASE_CREATE_USERS: ' 1 ' }), {
+      url: PROJECT,
+      key: SECRET,
+    });
+  });
+
+  it('Scenario: Given another value, or 1 without a secret key, then startup stops and names the setting', () => {
+    assert.throws(
+      () => createUsersConfig({ ...project, THREATLINT_SUPABASE_CREATE_USERS: 'yes' }),
+      /THREATLINT_SUPABASE_CREATE_USERS must be 1/,
+    );
+    assert.throws(
+      () => createUsersConfig({ THREATLINT_SUPABASE_CREATE_USERS: '1' }),
+      /Set THREATLINT_SUPABASE_SECRET_KEY as well as THREATLINT_SUPABASE_CREATE_USERS/,
+    );
   });
 });
 
@@ -233,8 +275,12 @@ describe('Feature: a Supabase Auth user for a GitHub identity', () => {
   });
 });
 
-/** A gateway with the Auth0 fixture and a fake Supabase; options.supabaseUsers and answer pass on. */
-async function gateway(t, { answer, supabaseUsers = { url: PROJECT, key: SECRET } } = {}) {
+/**
+ * A gateway with the Auth0 fixture and a fake Supabase; options.supabaseUsers and answer pass on.
+ * With env, the gateway reads its Supabase settings from these environment variables instead.
+ */
+async function gateway(t, { answer, env, supabaseUsers = { url: PROJECT, key: SECRET } } = {}) {
+  if (env) withEnvironment(t, env);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-supabase-users-'));
   const provider = createAuth0Fixture(),
     supabase = supabaseFixture(answer),
@@ -261,7 +307,7 @@ async function gateway(t, { answer, supabaseUsers = { url: PROJECT, key: SECRET 
     auth0: { ...provider.configuration, enabledProviders: ['github'] },
     auth0Fetch: provider.fetch,
     auth0Management: { clientId: '', clientSecret: '' },
-    supabaseUsers,
+    supabaseUsers: env ? undefined : supabaseUsers,
     supabaseFetch: supabase.fetch,
     log: line => logged.push(line),
   });
@@ -320,6 +366,23 @@ describe('Feature: signing in to the web gateway with GitHub creates the Supabas
     assert.equal((await signIn('github|bob', { email: 'bob@example.test' })).status, 200);
     assert.equal(supabase.requests.length, 2);
   });
+
+  for (const [setting, created] of [
+    [undefined, 0],
+    ['1', 1],
+  ])
+    it(`Scenario: Given the project and secret key that invitations use and THREATLINT_SUPABASE_CREATE_USERS ${setting || 'unset'}, then a GitHub sign-in creates ${created} users`, async t => {
+      const { signIn, supabase } = await gateway(t, {
+        env: {
+          THREATLINT_SUPABASE_URL: PROJECT,
+          THREATLINT_SUPABASE_SECRET_KEY: SECRET,
+          THREATLINT_SUPABASE_CREATE_USERS: setting,
+        },
+      });
+      assert.equal((await signIn('github|alice')).status, 200);
+      const users = supabase.requests.filter(request => request.url.includes('/auth/v1/admin/'));
+      assert.equal(users.length, created);
+    });
 
   it('Scenario: Given the feature is off, then sign-in sends nothing to Supabase', async t => {
     const { signIn, supabase } = await gateway(t, { supabaseUsers: false });

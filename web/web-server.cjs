@@ -24,7 +24,22 @@ const { createRateLimiter } = require('./lib/gateway/rate-limits.cjs');
 const { createLiveSessions } = require('./lib/gateway/live-sessions.cjs');
 const { registerMemberRoutes } = require('./lib/gateway/member-routes.cjs');
 const { registerAccountRoutes } = require('./lib/gateway/account-routes.cjs');
-const { supabaseUsersConfig, createSupabaseUsers } = require('./lib/supabase-users.cjs');
+const { createMembership, pausedAccess } = require('./lib/gateway/membership.cjs');
+const { createGithubFreshness } = require('./lib/gateway/github-freshness.cjs');
+const {
+  registerOrganizationRoutes,
+  registerOrganizationAccess,
+} = require('./lib/gateway/organization-routes.cjs');
+const { createGitHubLookup } = require('./lib/github-lookup.cjs');
+const {
+  webOrganizationsConfig,
+  ORGANIZATIONS_ENV,
+  DATABASE_URL_ENV,
+} = require('./lib/web-organizations/config.cjs');
+const { createProjectLink } = require('./lib/web-organizations/project-link.cjs');
+const { createGitHubNames } = require('./lib/web-organizations/github-number.cjs');
+const { createModuleSets } = require('./lib/web-organizations/module-sets.cjs');
+const { createUsersConfig, createSupabaseUsers } = require('./lib/supabase-users.cjs');
 const { createWorkerProxy } = require('./lib/gateway/worker-proxy.cjs');
 const { webOrigin, originAllowed } = require('./lib/gateway/origin-policy.cjs');
 const { requestPath, withoutParameter } = require('./lib/gateway/request-path.cjs');
@@ -39,10 +54,24 @@ const {
   unsavedReport,
 } = require('./lib/data/documents.cjs');
 // One loopback set for the Workbench: lib/http.cjs guards the local runner with the same three hosts.
-const { LOOPBACK_HOSTS } = require('./lib/http.cjs');
+const { HttpError, LOOPBACK_HOSTS } = require('./lib/http.cjs');
 
 // The install's web/ folder: the sign-in pages and the packaged Auth0 SPA SDK are served from here.
 const webRoot = __dirname;
+/**
+ * With organizations in Supabase, where a page load goes when the Workbench cannot be opened now, by the
+ * code of the refusal. Fixed addresses that are served before the session gate, so none leads back here.
+ */
+const SIGN_IN_PAGES = new Map([
+  ['paused', '/login'],
+  ['access_unknown', '/login'],
+  ['profile_capacity', '/login?notice=full'],
+]);
+/** Whether a browser loads a page. The pages' own requests take any type, and get the refusal itself. */
+const isPageLoad = ({ method, path: route, headers }) =>
+  method === 'GET' &&
+  !route.toLowerCase().startsWith('/api/') &&
+  Boolean(headers.accept?.includes('text/html'));
 
 function createWebApp(options = {}) {
   const origin = webOrigin(
@@ -50,24 +79,40 @@ function createWebApp(options = {}) {
   );
   const logLine = typeof options.log === 'function' ? options.log : line => console.error(line);
   const configuration = auth0Configuration(origin, options.auth0, process.env, logLine);
-  // GitHub sign-ins get a Supabase Auth user (lib/supabase-users.cjs) when the gateway holds
-  // the team library's secret key. options.supabaseUsers replaces the environment's settings; false is off.
+  // GitHub sign-ins get a Supabase Auth user (lib/supabase-users.cjs) only when
+  // THREATLINT_SUPABASE_CREATE_USERS is 1. options.supabaseUsers replaces the environment's settings;
+  // false is off.
   const supabaseProject =
-    options.supabaseUsers === undefined ? supabaseUsersConfig() : options.supabaseUsers || null;
+    options.supabaseUsers === undefined
+      ? createUsersConfig(process.env, logLine)
+      : options.supabaseUsers || null;
+  // Organizations in the team library's Supabase project (lib/web-organizations/config.cjs), or null: they
+  // are Auth0's. { config } from main(); tests add the link's transports, the GitHub lookup and the clock.
+  const shared = options.webOrganizations || null;
   const authShutdown = new AbortController();
   const tenantOrigin = `https://${configuration.domain}`;
   const csp = `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss: ${tenantOrigin}; frame-src ${tenantOrigin}; worker-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
   // These are official SDK transports. Test injection changes transport, never token validation.
-  const sdkFetch = async (url, init = {}) =>
-    (options.auth0Fetch || fetch)(url, {
-      ...init,
-      redirect: 'error',
-      signal: AbortSignal.any([
-        authShutdown.signal,
-        AbortSignal.timeout(10_000),
-        ...(init.signal ? [init.signal] : []),
-      ]),
-    });
+  /** How often the tenant did not answer: the SDK says the same of that as of a token that is wrong. */
+  let auth0Failures = 0;
+  const sdkFetch = async (url, init = {}) => {
+    try {
+      const response = await (options.auth0Fetch || fetch)(url, {
+        ...init,
+        redirect: 'error',
+        signal: AbortSignal.any([
+          authShutdown.signal,
+          AbortSignal.timeout(10_000),
+          ...(init.signal ? [init.signal] : []),
+        ]),
+      });
+      if (response.status === 429 || response.status >= 500) auth0Failures += 1;
+      return response;
+    } catch (error) {
+      auth0Failures += 1;
+      throw error;
+    }
+  };
   const auth0Router = createAuth0Api({
     domain: configuration.domain,
     clientId: configuration.clientId,
@@ -79,6 +124,8 @@ function createWebApp(options = {}) {
     clientId: configuration.clientId,
     customFetch: sdkFetch,
   });
+  /** How many profiles have a worker at a time. */
+  const places = Number(process.env.THREATLINT_MAX_PROFILES || 8);
   const directory = options.directory || stateDirectory();
   const mode = options.mode || process.env.THREATLINT_PROFILE_MODE || 'docker';
   if (mode === 'process' && !LOOPBACK_HOSTS.has(origin.hostname))
@@ -93,6 +140,9 @@ function createWebApp(options = {}) {
     throw new TypeError('changeSaveMs must be whole milliseconds');
   const release = options.stateLock || acquireStateLock(directory);
   let auth, workers, access, companies, organizations, invitations, librarySync, records;
+  let link = null,
+    membership = null,
+    freshness = null;
   // Settles once the organization records are brought up to date at startup (never rejects).
   let recordsStartup = Promise.resolve();
   // The gateway's PostgreSQL database (web/lib/data/database.cjs), when main() or a test gives one.
@@ -137,11 +187,22 @@ function createWebApp(options = {}) {
       now: options.now,
       documents,
     });
+    if (shared) {
+      if (companies.list().length)
+        throw new Error(
+          `This gateway still has organizations of Auth0. Set ${ORGANIZATIONS_ENV}=auth0; moving them is not possible yet.`,
+        );
+      const { config, createPool, fetchImpl, now } = shared;
+      link = createProjectLink({ config, createPool, fetchImpl, log: logLine });
+      membership = createMembership({ link, auth, issuer: `${tenantOrigin}/`, now });
+      freshness = createGithubFreshness({ link, membership, now, log: logLine });
+    }
     access = createAccessControl({
       directory,
       adminSubjects: options.adminSubjects,
       issuer: `${tenantOrigin}/`,
       documents,
+      membership,
     });
     const management = createAuth0Management({
       ...(options.auth0Management || {}),
@@ -179,7 +240,7 @@ function createWebApp(options = {}) {
       ...(options.now ? { now: options.now } : {}),
     });
     if (!records.available && records.reason) logLine(records.reason);
-    if (records.store === 'supabase')
+    if (records.store === 'supabase' && !shared)
       // In the background: an earlier gateway's invitations move to Supabase once, every known
       // organization is saved, and values a previous key sealed are sealed again. A failure is retried
       // at the next start; creating an invitation saves its organization anyway.
@@ -227,7 +288,7 @@ function createWebApp(options = {}) {
         directory,
         mode,
         image: process.env.THREATLINT_PROFILE_IMAGE || 'threatlint-profile:local',
-        maxWorkers: Number(process.env.THREATLINT_MAX_PROFILES || 8),
+        maxWorkers: places,
         ...(process.env.THREATLINT_PROFILE_NAMESPACE
           ? { namespace: process.env.THREATLINT_PROFILE_NAMESPACE }
           : {}),
@@ -237,6 +298,7 @@ function createWebApp(options = {}) {
         ...(options.workerSealCli === false ? { sealCli: false } : {}),
       });
   } catch (error) {
+    void link?.close();
     release();
     throw error;
   }
@@ -254,6 +316,8 @@ function createWebApp(options = {}) {
     // so mayPublish (live-sessions.cjs, created below) asks the company and membership checks a request
     // passes, and revokes the sessions of a member who lost the organization.
     canPublish: async user => {
+      // It asks the project first; the role alone may be too old to say anything.
+      if (shared) return mayPublish(user);
       try {
         access.permissionsFor(user);
       } catch {
@@ -286,6 +350,10 @@ function createWebApp(options = {}) {
   let closing = false;
   // live-sessions.cjs and account-routes.cjs read the flag through this function, never a copy.
   const isClosing = () => closing;
+  const live = createLiveSessions({
+    ...{ auth, companies, organizations, access, workers, isClosing },
+    ...{ membership, freshness },
+  });
   const {
     activeSession,
     verifiedSession,
@@ -296,7 +364,24 @@ function createWebApp(options = {}) {
     expireTunnels,
     stopSweep,
     closeTunnels,
-  } = createLiveSessions({ auth, companies, organizations, access, workers, isClosing });
+  } = live;
+  // The shared organization modules, one set for each browser session.
+  let sets = null;
+  if (shared) {
+    // One lookup, because all questions share GitHub's allowance for this address.
+    const lookup = shared.lookup || createGitHubLookup();
+    sets = createModuleSets({
+      ...{ link, lookup, names: createGitHubNames({ lookup }), project: shared.config.host },
+      onAccessChanged: organizationId => live.recheck(organizationId),
+      pausedText: name => pausedAccess(name).message,
+      log: logLine,
+      ...(shared.now ? { now: shared.now } : {}),
+    });
+  }
+  /** The browser session of tokenHash has ended. */
+  const endSet = tokenHash => {
+    if (tokenHash) void sets?.end(tokenHash);
+  };
 
   const allowed = (req, mutation) => originAllowed(origin, req, mutation);
   app.use((req, res, next) => {
@@ -326,6 +411,13 @@ function createWebApp(options = {}) {
   });
   // Worker lifecycle probes are gateway-internal and are never forwarded from browser requests.
   app.use('/internal', (_req, res) => res.status(404).json({ error: 'Not found' }));
+  if (shared)
+    registerOrganizationRoutes(app, {
+      ...{ auth, live, membership, sets, endSet, limit, isClosing, secure },
+      ...{ project: shared.config.host, log: logLine, places },
+      ...{ auth0Router, clientId: configuration.clientId, tenantOrigin },
+      auth0Failures: () => auth0Failures,
+    });
   registerAccountRoutes(app, {
     webRoot,
     configuration,
@@ -346,6 +438,8 @@ function createWebApp(options = {}) {
     saved,
     tenantOrigin,
     secure,
+    organizationsInSupabase: Boolean(shared),
+    sessionEnded: endSet,
     supabaseUsers:
       supabaseProject &&
       createSupabaseUsers({
@@ -396,30 +490,55 @@ function createWebApp(options = {}) {
       next(error);
     }
   });
-  registerMemberRoutes(app, {
-    access,
-    auth,
-    organizations,
-    invitations,
-    workers,
-    limit,
-    expireTunnels,
-    forgetMemberships,
-    saved,
-    // Supabase commits a revoke or decline in its RPC; only the gateway documents need the flush.
-    invitationSaved: records?.store === 'supabase' ? async () => null : saved,
-    tenantOrigin,
-    secure,
-  });
+  if (shared) registerOrganizationAccess(app, { access });
+  else
+    registerMemberRoutes(app, {
+      access,
+      auth,
+      organizations,
+      invitations,
+      workers,
+      limit,
+      expireTunnels,
+      forgetMemberships,
+      saved,
+      // Supabase commits a revoke or decline in its RPC; only the gateway documents need the flush.
+      invitationSaved: records?.store === 'supabase' ? async () => null : saved,
+      tenantOrigin,
+      secure,
+    });
+  // Source-control credentials reach only a worker whose member may start the runs that use them.
+  const mayUseScm = req =>
+    access.permissionsFor(req.threatlintSession.user).permissions.review === true;
+  /** Fails when the person of req may not make it any more. It may have waited since the gate. */
+  async function confirmChange(req) {
+    if (closing) throw new HttpError('The gateway is stopping. Try again shortly.', 503);
+    const session = await verifiedSession(req).catch(error => {
+      // Auth0 does not answer: said as the gate says it.
+      if (error.code !== 'organization_management_unavailable') throw error;
+      throw Object.assign(new HttpError(error.message, error.status), { code: error.code });
+    });
+    if (!session) throw new HttpError('Sign in to continue', 401);
+    const { permissions } = access.permissionsFor(session.user);
+    if (!permissions[requiredPermission(req.method, req.path)])
+      throw new HttpError('Your role changed. Reload this page.', 403);
+  }
   // Organization management routes share their own verified tenant scope, before personal-worker proxying.
   const gatewayManagement = registerGatewayManagement(app, {
+    confirmChange,
     scopeDirectory: req => access.scopeDirectory(req.threatlintSession.user),
     userForRequest: req => req.threatlintSession.user,
     workers,
     integrations: options.integrations || {},
     documents,
-    // Source-control credentials reach only a worker whose member may start the runs that use them.
-    mayUseScm: req => access.permissionsFor(req.threatlintSession.user).permissions.review === true,
+    mayUseScm,
+    confirmScm:
+      shared &&
+      (async req => {
+        const { id, company } = req.threatlintSession.user;
+        if (company) await membership.ask(id, company.organizationId);
+        return mayUseScm(req);
+      }),
     // A changed connection reaches every open socket of the scope at once, not at its next refresh.
     scmChanged: req => {
       let scope;
@@ -432,7 +551,7 @@ function createWebApp(options = {}) {
         const user = socketReq.threatlintSession?.user;
         try {
           if (user && access.scopeDirectory(user) === scope)
-            void gatewayManagement.handScm(socketReq);
+            void gatewayManagement.handScm(socketReq, { socket: true });
         } catch {
           /* A member whose scope cannot be read keeps the sweep's verdict. */
         }
@@ -451,10 +570,12 @@ function createWebApp(options = {}) {
     securityHeaders: { ...securityHeaders, ...transportSecurity },
     // Review and scanner sets started from the page arrive over the WebSocket, which skips the
     // management middleware: the worker is handed the organization's source-control connections first.
-    beforeUpgrade: req => gatewayManagement.handScm(req),
+    beforeUpgrade: req => gatewayManagement.handScm(req, { socket: true }),
   });
   app.use(forward);
-  app.use((error, _req, res, _next) => {
+  app.use((error, req, res, _next) => {
+    if (shared && SIGN_IN_PAGES.has(error.code) && isPageLoad(req))
+      return res.redirect(SIGN_IN_PAGES.get(error.code));
     const status =
       Number.isInteger(error.status) && error.status >= 400 && error.status < 600
         ? error.status
@@ -471,6 +592,14 @@ function createWebApp(options = {}) {
       error.code === 'invitation_capacity' ||
       // The organization records (Supabase) did not answer or are not configured.
       error.code === 'invitation_store_unavailable' ||
+      // Organizations in Supabase (lib/gateway/membership.cjs, live-sessions.cjs and organization-routes.cjs).
+      [
+        'access_unknown',
+        'paused',
+        'profile_changed',
+        'sign_in_again',
+        'sign_in_unavailable',
+      ].includes(error.code) ||
       // The gateway's records could not be saved (lib/data/documents.cjs, saved() above).
       (error.code === 'database_unavailable' && status === 503);
     res.status(status).json({
@@ -508,6 +637,19 @@ function createWebApp(options = {}) {
     const flushBy = Date.now() + flushWindow;
     const report = typeof options.log === 'function' ? options.log : line => console.error(line);
     const databaseCloseMs = 10_000;
+    /** Waits for closing, what it closes, at most databaseCloseMs. */
+    async function inTime(closing, what) {
+      let timer;
+      const closed = await Promise.race([
+        closing.then(() => true),
+        new Promise(resolve => {
+          // Not unref'd: shutdown awaits this bound, so a hung close is reported before exiting.
+          timer = setTimeout(() => resolve(false), databaseCloseMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      if (!closed)
+        report(`${what} did not close within ${databaseCloseMs / 1000} s; stopping anyway.`);
+    }
     const steps = [
       () => organizations.close(),
       async () => {
@@ -522,6 +664,8 @@ function createWebApp(options = {}) {
           await new Promise(resolve => server.close(resolve));
         }
       },
+      () => sets?.close(),
+      () => link && inTime(link.close(), 'The connections to the organizations’ project'),
       // Every gateway document write reaches the database before its connections end, or close()
       // reports which documents were not saved and rejects with error.reported set.
       async () => {
@@ -534,19 +678,7 @@ function createWebApp(options = {}) {
         }
       },
       async () => {
-        if (!database) return;
-        let timer;
-        const closed = await Promise.race([
-          database.close().then(() => true),
-          new Promise(resolve => {
-            // Not unref'd: shutdown awaits this bound, so a hung close is reported before exiting.
-            timer = setTimeout(() => resolve(false), databaseCloseMs);
-          }),
-        ]).finally(() => clearTimeout(timer));
-        if (!closed)
-          report(
-            `The database connections did not close within ${databaseCloseMs / 1000} s; stopping anyway.`,
-          );
+        if (database) await inTime(database.close(), 'The database connections');
       },
     ];
     closePromise = (async () => {
@@ -644,6 +776,9 @@ async function main() {
   const url = process.env.THREATLINT_DATABASE_URL;
   // Only this process holds the credential: no program the gateway starts (the Docker CLI) inherits it.
   delete process.env.THREATLINT_DATABASE_URL;
+  // The same for the login that can act for every member of every organization.
+  const organizationsConfig = webOrganizationsConfig();
+  delete process.env[DATABASE_URL_ENV];
   const waitMs = url ? databaseWaitMs(process.env.THREATLINT_DATABASE_WAIT_SECONDS) : 0;
   const directory = stateDirectory();
   // The state lock comes first: nothing is imported from a directory another gateway is serving.
@@ -680,7 +815,10 @@ async function main() {
       });
     // A stop that came while the last attempt was still succeeding.
     starting.signal.throwIfAborted();
-    web = createWebApp({ directory, stateLock: releaseState, ...prepared });
+    web = createWebApp({
+      ...{ directory, stateLock: releaseState, ...prepared },
+      webOrganizations: organizationsConfig && { config: organizationsConfig },
+    });
   } catch (error) {
     await prepared.database?.close().catch(() => {});
     releaseState();

@@ -700,6 +700,8 @@ it('never gives a worker the gateway database URL or PostgreSQL credentials, in 
   const database = {
     THREATLINT_DATABASE_URL: 'postgres://threatlint:private-db-pass@127.0.0.1:5432/threatlint',
     DATABASE_URL: 'postgres://threatlint:private-db-pass@127.0.0.1:5432/threatlint',
+    THREATLINT_ORGANIZATIONS_DATABASE_URL:
+      'postgres://threatlint_gateway:private-db-pass@127.0.0.1:5432/postgres',
     PGPASSWORD: 'private-db-pass',
     PGUSER: 'threatlint',
     PGHOST: '127.0.0.1',
