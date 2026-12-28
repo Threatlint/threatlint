@@ -120,6 +120,12 @@ describe('Feature: a call of the project', () => {
       'threatlint_set_web_model',
       'threatlint_confirm_member',
       'threatlint_use_integration',
+      // So is every change of connections, the model and settings.
+      'threatlint_save_integration',
+      'threatlint_remove_integration',
+      'threatlint_set_default_integration',
+      'threatlint_set_organization_model',
+      'threatlint_set_setting',
       'threatlint_constructor',
       'members',
       'threatlint_members(p_actor => 1)',

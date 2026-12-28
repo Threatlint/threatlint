@@ -700,7 +700,10 @@ function createOrganizations({
     return entry;
   }
 
-  /** Opens org at the project; the entry it answers. The project's lastOrgId says that it is open. */
+  /**
+   * Opens org at the project; the entry it answers. When the answer is lost, the project's lastOrgId says
+   * whether it is open. The web app never sets that (0012), so there the step fails and can be repeated.
+   */
   async function openAtProject(turn, org) {
     const row = await answered(
       turn,

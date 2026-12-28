@@ -1,6 +1,6 @@
-# Organizations in Supabase: the database contract (migrations 0004 to 0011)
+# Organizations in Supabase: the database contract (migrations 0004 to 0012)
 
-This is the interface the desktop app (directly, with the person's own session) and the web gateway (through its own Postgres role) build on. Migration `0004_threatlint_organizations.sql` implements it, and the real-Postgres suite `web/tests/shared-library-orgs-rls.test.cjs` checks it. Change the three together. Section 11 is the same for `0005_threatlint_organization_data.sql` (connections and settings), which `web/tests/shared-library-org-data-rls.test.cjs` checks, section 12 for `0006_threatlint_organization_decisions.sql` (triage decisions), section 13 for `0007_threatlint_found_counts.sql` (found counts), section 14 for `0008_threatlint_github_access.sql` (access through a GitHub organization), which `web/tests/shared-library-org-github-rls.test.cjs` checks, and section 15 for `0009_threatlint_organization_model.sql` (the organization's model), which `web/tests/shared-library-org-model-rls.test.cjs` checks, and section 16 for `0010_threatlint_web_organizations.sql` (the web app's entrances), which the suite of section 14 checks, and section 17 for `0011_threatlint_web_model.sql` (the organization's model on the web, and confirmed roles), which `web/tests/shared-library-org-web-model-rls.test.cjs` checks. 0008 also replaces the functions of 0004 whose rules it changes; sections 1 to 13 describe a project that has it.
+This is the interface the desktop app (directly, with the person's own session) and the web gateway (through its own Postgres role) build on. Migration `0004_threatlint_organizations.sql` implements it, and the real-Postgres suite `web/tests/shared-library-orgs-rls.test.cjs` checks it. Change the three together. Section 11 is the same for `0005_threatlint_organization_data.sql` (connections and settings), which `web/tests/shared-library-org-data-rls.test.cjs` checks, section 12 for `0006_threatlint_organization_decisions.sql` (triage decisions), section 13 for `0007_threatlint_found_counts.sql` (found counts), section 14 for `0008_threatlint_github_access.sql` (access through a GitHub organization), which `web/tests/shared-library-org-github-rls.test.cjs` checks, and section 15 for `0009_threatlint_organization_model.sql` (the organization's model), which `web/tests/shared-library-org-model-rls.test.cjs` checks, and section 16 for `0010_threatlint_web_organizations.sql` (the web app's entrances), which the suite of section 14 checks, and section 17 for `0011_threatlint_web_model.sql` (the organization's model on the web, and confirmed roles), which `web/tests/shared-library-org-web-model-rls.test.cjs` checks, and section 18 for `0012_threatlint_confirmed_configuration.sql` (who may change the configuration), which the suite of section 17 checks. 0008 also replaces the functions of 0004 whose rules it changes; sections 1 to 13 describe a project that has it.
 
 It comes after `0001_threatlint_shared_library.sql` (the shared library it replaces) and `0002_threatlint_gateway_directory.sql` (the web gateway's invitation directory, which it leaves as it is).
 
@@ -133,7 +133,7 @@ Every RPC raises `not_signed_in` when `caller_github_id()` is NULL. Arguments ar
 | `threatlint_create_organization(p_name text, p_request uuid) → jsonb` | anyone signed in | Creates the organization with the caller as an accepted administrator and answers its entry. The same `p_request` answers the same organization. Limits apply (the creator limits, where `orgs_per_creator` counts the caller's live organizations and their deleted ones that ever held a report, `daily_new_orgs`, and `daily_new_people` for a person not yet recorded), and with `organizations_enabled` off it refuses `limit` too |
 | `threatlint_accept_organization(p_org text) → jsonb` | the invited person | Sets `accepted_at` and answers the entry. Refuses `forbidden` when the administrator who made the membership (`added_by`) no longer is one, and `limit` for a person not yet recorded once the day's budget of new people is spent (a pinned person may accept before any sync) |
 | `threatlint_decline_organization(p_org text) → void` | the invited person | Ends the unaccepted membership (`declined`), so an older invitation never binds afterwards. An accepted membership refuses `conflict` (leave it instead) |
-| `threatlint_open_organization(p_org text) → jsonb` | an accepted member | Sets `opened_at` the first time, and `people.last_org_id`; each open is an event. Refuses `not_accepted`, and `limit` for a person not yet recorded once the day's budget of new people is spent |
+| `threatlint_open_organization(p_org text) → jsonb` | an accepted member | Sets `opened_at` the first time, and `people.last_org_id` (not through the gateway, §18); each open is an event. Refuses `not_accepted`, and `limit` for a person not yet recorded once the day's budget of new people is spent |
 | `threatlint_leave_organization(p_org text) → void` | a member | Ends the membership (`left`); refuses `last_admin` to the last lasting administrator. Marks the leaver's pending invitations there `dropped` and ends the unaccepted memberships they granted there (`dropped`) |
 | `threatlint_delete_organization(p_org text) → void` | a lasting administrator | Sets `deleted_at` and `deleted_by` and tombstones the organization's reports. It ends the link to a GitHub organization and the automatic memberships (§14); the others stay as they are |
 
@@ -256,7 +256,7 @@ The uploader's and the day's are read from `upload_totals` and `upload_hours` (�
 
 ## 11. Connections and settings (migration 0005)
 
-What an organization has configured: its connections to code hosts, trackers, scanners, model providers and records, with their saved secrets, and its settings. Every accepted member reads all of it but the secrets; only administrators change it. Everything of §1 and §2 holds here too. Where this section says "the usual refusals", they are `not_signed_in`, `not_member` and `not_accepted`.
+What an organization has configured: its connections to code hosts, trackers, scanners, model providers and records, with their saved secrets, and its settings. Every accepted member reads all of it but the secrets; only administrators change it, and since 0012 only confirmed ones in the desktop app (§18). Everything of §1 and §2 holds here too. Where this section says "the usual refusals", they are `not_signed_in`, `not_member` and `not_accepted`.
 
 ### Tables (`threatlint_private`)
 
@@ -287,11 +287,11 @@ All have row level security, no grants and the no-delete triggers; the ones mark
 
 ### Functions
 
-Desktop wrappers are named below; the web gateway has the same as `threatlint_gw_*` with `p_actor` first.
+Desktop wrappers are named below; the web gateway has the same as `threatlint_gw_*` with `p_actor` first. Those that change something refuse there since 0012 (§18).
 
 - **`threatlint_integrations(p_org)`** → `{ change, memberSince, integrations: [entry] }`, by name. `change` is the `settings` number; `memberSince` is when the caller accepted. An **entry** is `{ id, provider, kind, name, enabled, isDefault, revision, fields: { <name>: <text> }, secrets: { <name>: { setBy, setAt } }, createdBy, createdAt, changedBy, changedAt, destinationChangedBy, destinationChangedAt }`. A person is `{ githubId, login }`. The last two are of the newest `moved` revision, null without one: a changed account (a username, an app id, a sign-in type) ends a secret but is no new destination. A client tells members of a connection by `createdBy` and `createdAt` until it was moved.
 - **`threatlint_save_integration(p_org, p_integration, p_revision, p_connection, p_secrets = null)`** → entry. `p_connection` is exactly `{ provider, name, enabled, isDefault, fields }`, with no field the provider does not have; `p_secrets` is `{ <name>: <sealed> }` for the ones that change. `p_revision` is the revision it started from, 0 for a new connection. A stale one is `conflict: @login changed this connection after you opened it`. A connection that is off is never the default.
-- **`threatlint_remove_integration(p_org, p_integration)`** → `{ id }`. It ends the secrets. It is allowed while the organization is suspended and past every limit, so a secret can always be withdrawn.
+- **`threatlint_remove_integration(p_org, p_integration)`** → `{ id }`. It ends the secrets. It is allowed while the organization is suspended and past every limit, so a confirmed administrator can always withdraw a secret.
 - **`threatlint_set_default_integration(p_org, p_integration)`** → entry. Nothing changes when it already is the default.
 - **`threatlint_integration_history(p_org, p_integration)`** → `{ id, provider, name, entries }`, the newest 200 first, also after a removal. An entry is `{ at, by, kind }` and: for `saved`, `revision` and `changes: [{ field, from, to }]` (`name` and `enabled` among them); for `secret_set`, `secret` and `replaced`; for `secret_ended`, `secret` and `reason`; nothing more for `default_set`, `default_cleared` and `removed`.
 - **`threatlint_use_integration(p_org, p_integration, p_purpose)`** → `{ id, provider, kind, name, revision, fields, secrets: { <name>: <sealed> } }`, for administrators and analysts; a viewer is `forbidden`, and so is, for a connection with a secret, a person whose role is not confirmed (§17). A connection that is off answers only the purpose `test`, for which the credential service opens it to an administrator alone. It writes `credential_used` at most once an hour for each person and connection, and the receipts.
@@ -299,7 +299,7 @@ Desktop wrappers are named below; the web gateway has the same as `threatlint_gw
 - **`threatlint_organization_settings(p_org)`** → `{ change, settings: { <name>: { id, value, setBy, setAt } } }`: the settings ever set, `value` null for a cleared one.
 - **`threatlint_set_setting(p_org, p_name, p_value, p_from = null)`** → the setting's entry. `p_value` null clears it. `p_from` is the `id` it started from, null when it was never set; a stale one is a `conflict`. Names (`threatlint_private.organization_setting_names()`): `scan_model`, `general_model`, `allowed_models`, `aws_start_url`, `aws_sso_region`, `aws_region`, `aws_account_id`, `aws_role`, `sso_url`, `report_footer`, `email_domain`, `secret_validation`. The database checks the size and the type; what a value means is the Workbench's to check. Threatlint releases from 0009 on call neither of these two functions: the saved rows stay and are not used.
 
-Besides the usual refusals: a change by anyone but an administrator is `forbidden`; `suspended` for every change but a removal, and for a use; `limit` past one of the three limits; `invalid` for anything not as above; `not_found` for a connection of another organization, a removed one or none (the three alike).
+Besides the usual refusals: a change by anyone but a confirmed administrator in the desktop app is `forbidden` (§18); `suspended` for every change but a removal, and for a use; `limit` past one of the three limits; `invalid` for anything not as above; `not_found` for a connection of another organization, a removed one or none (the three alike).
 
 ### Behaviour of the migration
 
@@ -465,12 +465,12 @@ It refuses to run without 0007 and records `'0008'`. It can be applied again, an
 
 ### Functions
 
-Also as `threatlint_gw_*` with `p_actor` first.
+Also as `threatlint_gw_*` with `p_actor` first; there a choice is refused since 0012 (§18).
 
 - **`threatlint_organization_model(p_org)`** → `{ change, model }`, for every accepted member. `change` is the `settings` number. `model` is `{ id, integration, setBy, setAt }`, or null when none is chosen. What it runs is in the `fields` of that connection (`threatlint_integrations`).
 - **`threatlint_set_organization_model(p_org, p_integration, p_from = null)`** → the same, after the change. `p_integration` null chooses none. `p_from` is the `id` of the choice it started from, null when there was none; when another one counts now it is `conflict: @login changed the organization model after you opened it`. The same choice again changes nothing. A change moves the `settings` number.
 
-Besides the usual refusals: a choice by anyone but an administrator is `forbidden`; `suspended`; `limit` past `config_changes_per_org_per_day` (a choice that is made counts, one that ends does not) or `changes_per_group`; `not_found` for a connection of another organization, a removed one or none; `invalid` when the connection is not a model service, is turned off, or has no model or no API key, and the text says which.
+Besides the usual refusals: a choice by anyone but a confirmed administrator in the desktop app is `forbidden` (§18); `suspended`; `limit` past `config_changes_per_org_per_day` (a choice that is made counts, one that ends does not) or `changes_per_group`; `not_found` for a connection of another organization, a removed one or none; `invalid` when the connection is not a model service, is turned off, or has no model or no API key, and the text says which.
 
 ### Behaviour of the migration
 
@@ -513,11 +513,11 @@ To connect, a ticket is not enough: it proves that the gateway asks, not that th
 
 ### What a gateway's login can do
 
-It speaks for every person, so whoever has it can read and change what any member can, through `threatlint_gw_*`. It also reads and changes the invitations by email and the organization records of 0002, through `threatlint_gateway_*`: these check no person, and their limits are values the caller gives. Email addresses and names stay encrypted for it.
+It speaks for every person, so whoever has it can read and change what any member can, through `threatlint_gw_*`, except the configuration: connections, their default, the organization's model and settings (§18). It also reads and changes the invitations by email and the organization records of 0002, through `threatlint_gateway_*`: these check no person, and their limits are values the caller gives. Email addresses and names stay encrypted for it.
 
 It can fill tables whose rows cannot be deleted. With made-up GitHub numbers it can also use up the requests to GitHub that the App has to spare: until they are given back, nobody new joins through GitHub and no organization can be connected, in the desktop app too. Members who are in already keep their half.
 
-It cannot read a table, record an answer of GitHub, use a ticket up, or connect a GitHub organization whose owner did not sign in to the web app within the last five minutes. It can give anybody a role, but such a role opens no saved key, and no function of it allows the organization's model on the web or confirms a member (§17). It gets sealed secrets (`threatlint_gw_use_integration`) and no key to open them. The one it can have opened is that of a model an administrator allowed on the web, with a ticket (§17). How to cut it off is in the [README](README.md#connect-the-web-gateway).
+It cannot read a table, record an answer of GitHub, use a ticket up, or connect a GitHub organization whose owner did not sign in to the web app within the last five minutes. It can give anybody a role, but such a role opens no saved key and changes no configuration, and no function of it allows the organization's model on the web or confirms a member (§17). It gets sealed secrets (`threatlint_gw_use_integration`) and no key to open them. The one it can have opened is that of a model an administrator allowed on the web, with a ticket (§17). How to cut it off is in the [README](README.md#connect-the-web-gateway).
 
 ### Behaviour of the migration
 
@@ -531,7 +531,7 @@ The suites are `web/tests/shared-library-org-github-rls.test.cjs` for the databa
 
 ### Confirmed roles
 
-A viewer needs no confirmation. The role of an administrator or analyst is confirmed when a confirmed administrator gave it who was there themselves, and knew to which GitHub account. When in doubt it is not. Without that, the person can do everything their role allows but three things: open a saved secret, allow the model on the web, and confirm somebody. A person's own keys and connections without a secret are not concerned.
+A viewer needs no confirmation. The role of an administrator or analyst is confirmed when a confirmed administrator gave it who was there themselves, and knew to which GitHub account. When in doubt it is not. Without that, the person can do everything their role allows but four things: open a saved secret, change the configuration (since 0012, §18), allow the model on the web, and confirm somebody. A person's own keys and connections without a secret are not concerned.
 
 **`confirmed_roles(id, membership_id, invitation_id, link_id, role, confirmed_by, confirmed_at)`**, append-only: up to which role a membership, an open invitation, or the role that a link gives, is confirmed. Exactly one of the three is set, and the newest row of each counts. A grant is confirmed when its own role is no higher; without a row it is not. A new grant is confirmed for its whole role or not at all. `confirmed_by` is null when nobody's word was needed.
 
@@ -594,7 +594,7 @@ The function `functions/threatlint-credentials-web/` takes POST `{ action: 'open
 
 **This holds only when neither the project's Site URL nor one of its Redirect URLs is an address of the web app, or of anything else on its server** ([README](README.md#the-site-url)). Supabase sends a sign-in there that somebody else began. The server would then have a real sign-in of whoever opens the web app: it opens every key that person can, and with that of an administrator confirms people and allows the model. No function can tell it from the desktop app.
 
-With the gateway's login they open no key that is not allowed, and give or move no permission. They can get tickets, and so the key of an **allowed** model, for as long as it is allowed, in the name of any confirmed administrator or analyst. That is what an administrator accepts by allowing it. After such an incident end the permission, and replace the key at the model service.
+With the gateway's login they open no key that is not allowed, give or move no permission, and change neither an organization's connections and model nor which organization a member's desktop app opens (§18). They can get tickets, and so the key of an **allowed** model, for as long as it is allowed, in the name of any confirmed administrator or analyst. That is what an administrator accepts by allowing it. After such an incident end the permission, and replace the key at the model service.
 
 Somebody who has the whole server also sees the web app's own sign-in, that of Auth0, of whoever uses it at that time. With that of an administrator they can connect a GitHub organization this same person owns (§16), but its members are not confirmed. The gateway must not hold the project's secret key: with that key it is the service, and every saved key counts as leaked.
 
@@ -610,3 +610,41 @@ The first time, it decides who starts as confirmed. No row says through which ap
 A confirmed administrator confirms them in the desktop app. A project without this migration answers `PGRST202` for its functions.
 
 The suites are `web/tests/shared-library-org-web-model-rls.test.cjs` for the database and `web/tests/credential-service.test.cjs` for the function.
+
+## 18. Who may change the configuration (migration 0012)
+
+Members' desktop apps send source code to the organization's model, and findings to its trackers. So whoever changes a connection decides where these go. Until 0012 every administrator could, also one who is not confirmed, and the web gateway in the name of any.
+
+`0012_threatlint_confirmed_configuration.sql` refuses every change of the configuration unless both hold, with `forbidden`:
+
+- **The person is in the desktop app:** the request runs as `authenticated` (§17). In a session of the gateway: `the connections, model and settings of an organization are changed only in the Threatlint desktop app`.
+- **They are an administrator whose role is confirmed** (§17). Otherwise: `your access has to be confirmed first: …`, the text of `threatlint_use_integration`, which the desktop app shows in its own words.
+
+| Action | Not confirmed, or through the gateway | Why |
+|---|---|---|
+| Save a connection, also one that is turned off; replace a secret | refused | It says where code and findings go, and with whose account |
+| Make a connection the default; choose the organization's model | refused | The same |
+| Remove a connection; choose no model | refused | Without the default an app takes another connection of the same provider, and without the choice each person's own model. A confirmed administrator can remove one always, also in a suspended organization |
+| Set or clear a setting | refused | Older apps take the model and the sign-in address from there |
+| End the model on the web (`threatlint_set_web_model` with null, `threatlint_gw_end_web_model`) | allowed to every administrator | It takes a permission away, and no saved connection changes |
+| Delete the organization, which ends its secrets | allowed as before (§14) | Nothing can be sent there afterwards |
+
+**Where the rule is.** `threatlint_private.require_confirmed_configurator(p_actor, p_org)`, which `log_configuration_event` asks before it writes the event of a change. Every operation that changes the configuration writes one in its own transaction, so a refusal undoes the change. **A new operation has to do the same.** A kind of event counts as a change until that function lists it as none. The rule is not in `require_configurator`, because 0009 has that function and takes the rule away when it is applied again. The check comes after the others, so a request that is also `invalid`, `conflict`, `limit` or `suspended` gets that refusal. A request that changes nothing, such as the same choice again, is answered as before.
+
+**The gateway's functions stay.** `threatlint_gw_save_integration`, `threatlint_gw_remove_integration`, `threatlint_gw_set_default_integration`, `threatlint_gw_set_setting` and `threatlint_gw_set_organization_model` refuse every change. Their EXECUTE is not revoked: the closing blocks of 0006 to 0011 want every `threatlint_gw_*` to be the gateway's, and would fail when they are applied again. The web app calls none of them (`WEB_FUNCTIONS` in `web/lib/web-organizations/project-link.cjs`).
+
+**The organization opened last.** `people.last_org_id` is set by `threatlint_open_organization` alone. `threatlint_gw_open_organization` checks, sets `opened_at`, records the event and answers as before, and leaves `last_org_id` as it is: there `p_actor` is only a name. The web app does not read it, because its own session says which organization is open. The rule is a trigger on the column, `people_keep_last_organization`: unless the request runs as `authenticated`, a new value is not taken. Clearing it always works.
+
+### What is left to somebody who has the gateway
+
+They can still make an organization of their own, with any name, add members to it and accept for them. Its connections are theirs. Work goes there only when a person opens that organization in the desktop app, which lists it and shows which one is open, both by name. The gateway cannot open it for them: an app without a record of its own on that computer opens `lastOrgId`, or shows the chooser when it is null. The [README](README.md#connect-the-web-gateway) has a query that finds such an organization.
+
+They can also take roles away, remove members and delete the organization. That stops work, and sends it nowhere. All of §17 holds here too, above all what it says about the Site URL.
+
+### Behaviour of the migration
+
+It refuses to run without 0011 and records `'0012'`. It creates two functions, `require_confirmed_configurator` and `keep_last_organization`, and the trigger of the second, and replaces `log_configuration_event` of 0005. The first time, it sets every `last_org_id` to null, because no row says which app set it: an app without a record then shows the chooser once. It changes no connection, choice or setting: **what was saved before stays in use**, whoever saved it. The [README](README.md#who-may-change-connections-and-the-model-migration-0012) has a query that lists it. It can be applied again, and so can 0002 and 0006 to 0011 after it, in any order. An app from before it works as before. It shows the refusal as one of an unconfirmed role, or, before the release that knows these, as a role that does not allow it.
+
+**It waits for what has begun.** It locks `memberships` against everybody, for which it waits up to 5 seconds, then `people` against writers, for which it does not wait. Every operation on an organization reads `memberships` before it writes. So a transaction that changed a connection, or opened an organization, without the rules has ended before the migration does, and the README's query shows what it did. A call that waits meanwhile goes on with the new rules. A sign-in may write `people` before it reads `memberships`, and would wait for the migration while the migration waits for it: that is why it does not wait there. When it does not get a lock in time it fails, and nothing was changed.
+
+The suite is `web/tests/shared-library-org-web-model-rls.test.cjs`.

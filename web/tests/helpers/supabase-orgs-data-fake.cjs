@@ -6,8 +6,9 @@
  * No test reaches a real project.
  *
  * It copies deploy/supabase/migrations/0005_threatlint_organization_data.sql and
- * 0009_threatlint_organization_model.sql: each function below names the SQL function it follows and
- * keeps the order of its checks, its codes, texts, events and answer keys. Change them together;
+ * 0009_threatlint_organization_model.sql, and the rule of 0012_threatlint_confirmed_configuration.sql:
+ * each function below names the SQL function it follows and keeps the order of its checks, its codes,
+ * texts, events and answer keys. Change them together;
  * helpers/organizations-conformance.cjs runs both sides. The providers with their fields and what their
  * secrets are bound to come from the code's own table, which the suite of 0009 compares with the
  * database's; that of 0005 compares SETTING_NAMES.
@@ -129,6 +130,13 @@ function organizationData(project, tools) {
         `this organization reached ${most} changes of its configuration, the most it may make`,
       );
   }
+
+  /**
+   * require_confirmed_configurator, of somebody who administers and is signed in: the fake has no gateway
+   * functions that change the configuration. An operation calls it before it changes anything; in the SQL
+   * it comes with the event of the change, and undoes it.
+   */
+  const requireConfirmedConfigurator = ({ actor }, orgId) => requireConfirmedRole(actor, orgId);
 
   const log = (context, orgId, kind, integration, reason = null, count = null) =>
     logEvent(context, orgId, kind, { integration_id: integration, reason, count });
@@ -360,8 +368,9 @@ function organizationData(project, tools) {
         revisions: [],
         secrets: [],
       };
-      integrations.set(id, row);
     }
+    requireConfirmedConfigurator(context, orgId);
+    integrations.set(id, row);
     row.revision += 1;
     row.revisions.push({
       name: value.name,
@@ -398,6 +407,7 @@ function organizationData(project, tools) {
   function remove(context, { p_org: orgId, p_integration: id }) {
     requireAdministrator(context.actor, orgId);
     const row = requireIntegration(orgId, id);
+    requireConfirmedConfigurator(context, orgId);
     for (const { name } of liveSecrets(row).sort((a, b) => compare(a.name, b.name)))
       endSecret(context, row, name, 'removed');
     Object.assign(row, { deleted_at: context.now, deleted_by: context.actor, is_default: false });
@@ -413,6 +423,7 @@ function organizationData(project, tools) {
     const row = requireIntegration(orgId, id);
     if (!currentOf(row).enabled) refuse('invalid', 'turn this connection on first');
     if (!row.is_default) {
+      requireConfirmedConfigurator(context, orgId);
       putDefault(context, row, true);
       project.recordChange(orgId, 'settings');
     }
@@ -642,6 +653,7 @@ function organizationData(project, tools) {
         `${login ? `@${login}` : 'another administrator'} changed this setting after you opened it`,
       );
     }
+    requireConfirmedConfigurator(context, orgId);
     settings.push({
       id: settings.length + 1,
       org_id: orgId,
@@ -689,6 +701,7 @@ function organizationData(project, tools) {
       );
     }
     if (chosen !== id) {
+      requireConfirmedConfigurator(context, orgId);
       addModel(context, orgId, id, chosen);
       project.recordChange(orgId, 'settings');
     }

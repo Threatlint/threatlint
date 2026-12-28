@@ -1000,14 +1000,14 @@ async function startOrganizationsProject(
     logEvent(context, orgId, 'membership_declined', ownColumns(actor, row));
   }
 
-  /** op_open_organization */
+  /** op_open_organization, and the trigger of 0012 on last_org_id */
   function openOrganization(context, { p_org: orgId }) {
     const { actor, now } = context;
     memberRole(actor, orgId, { lock: true });
     registerPerson(context);
     const row = current(orgId, actor);
     row.opened_at ??= now;
-    people.get(actor).last_org_id = orgId;
+    if (context.session === 'authenticated') people.get(actor).last_org_id = orgId;
     logEvent(context, orgId, 'organization_opened', { membership_id: row.id });
     return orgEntry(actor, orgId);
   }
