@@ -181,7 +181,7 @@ The role applies in Threatlint Desktop as in the browser, while the organization
 
 ### Members of a GitHub organization
 
-An organization can be connected to one GitHub organization. Its members then get in without an invitation. You connect it in the desktop app, with `npm start`, or in a web app that [uses the same organizations](web-app.md#organizations-in-supabase-trial), once the library owner has set it up ([Members of a GitHub organization](../deploy/supabase/README.md#members-of-a-github-organization-migration-0008)). Until then nothing of it shows.
+An organization can be connected to one GitHub organization. Its members then get in without an invitation. You connect it in the desktop app, with `npm start`, or in a web app that [uses the same organizations](web-app.md#organizations-in-supabase), once the library owner has set it up ([Members of a GitHub organization](../deploy/supabase/README.md#members-of-a-github-organization-migration-0008)). Until then nothing of it shows.
 
 **If you are a member of the GitHub organization**, sign in to Threatlint with GitHub. The organization is in your list, and there is nothing to accept. If you joined the GitHub organization while Threatlint was open, choose **Check for invitations** in the organization's menu. Threatlint can wait up to 5 minutes before it looks on GitHub again, so if yours is not there yet, try again a little later. If someone has already invited you, you answer that invitation instead.
 
@@ -212,7 +212,7 @@ If the block says that GitHub does not let Threatlint read the members, the GitH
 
 A GitHub organization can be connected to one organization at a time. If yours is connected to another one, an owner can end that by uninstalling the app on GitHub and installing it again.
 
-The web app has the list of members for its own organizations, with email invitations and without a connection to GitHub: see [Organization access controls](web-app.md#organization-access-controls). A web app that takes its organizations from the same project ([a trial](web-app.md#organizations-in-supabase-trial)) shows these organizations and members instead, and people who are in one through GitHub get in there too.
+The web app has the list of members for its own organizations, with email invitations and without a connection to GitHub: see [Organization access controls](web-app.md#organization-access-controls). A web app that [takes its organizations from the same project](web-app.md#organizations-in-supabase) shows these organizations and members instead, and people who are in one through GitHub get in there too.
 
 ### Shared triage decisions
 

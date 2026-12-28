@@ -20,6 +20,11 @@ alerts of both refs are read, because the model reviews upload theirs under refs
 gate waits for CodeQL only, so an alert of another tool can be from an earlier commit: it blocks, and
 no fix is started for it.
 
+GitHub runs no CodeQL for a pull request of Dependabot. When its diff changes nothing but the versions
+of dependencies, it has no source for CodeQL to judge: the gate then waits for no analysis and judges
+the packages and the other alerts like those of any pull request. A diff that changes more is not
+evaluated.
+
 An empty list of Dependabot alerts proves nothing: GitHub can know an advisory and have no alert. So
 the gate also reads the advisories that GitHub lists for the packages of the commit, on a pull
 request of its merge commit. GitHub leaves files out of that list without a word, so every lockfile
@@ -109,6 +114,13 @@ PINS = {
 RELEASE = re.compile(r"v?\d+\.\d+\.\d+")
 VERSION = re.compile(r"v?(\d+(?:\.\d+)*)(-[\w.-]+|\.?(?:a|b|rc|dev)\d+)?(?:\+[\w.-]+)?")
 BOUND = re.compile(r"(<=|>=|<|>|=)\s*(\d+(?:\.\d+)*)")
+# The other files in which Dependabot writes a version, and how a line names one: a commit, the digest
+# of an image, or a number. A commit that becomes a tag is more than a new version.
+VERSIONED = re.compile(r"(?:.*/)?(?:package\.json|Dockerfile[\w.-]*)")
+NAMED_VERSION = re.compile(
+    r"\b(?:(?P<commit>[0-9a-f]{40})|(?P<digest>sha256:[0-9a-f]{64})"
+    r"|(?P<number>v?\d+(?:\.\d+)*(?:[-.]?(?:alpha|beta|a|b|rc|dev)[.-]?\d+)?))\b"
+)
 
 AI_SCAN = "AI Scan"
 AI_SCAN_HINT = (
@@ -131,6 +143,11 @@ EARLIER_HINT = (
 WHERE = (
     "Select an alert number for its rule and place, then fix the cause and push. The links open only "
     "for people with write access. This page is public, so it says no more."
+)
+
+VERSIONS_ONLY = (
+    "Dependabot changes only the versions of dependencies here, so there is no source for CodeQL to "
+    "analyze. The packages were judged."
 )
 
 SUMMARY_LINKS = 500
@@ -287,18 +304,16 @@ def target(env):
             "maintainer who has read the change can push it to a branch of this repository and "
             "open a pull request from there."
         )
-    if env.get("PR_AUTHOR") == DEPENDABOT:
-        raise NotEvaluated(
-            "Dependabot opened this pull request, and GitHub runs no CodeQL analysis for it. A "
-            "maintainer who has read the change can push it to a new branch of this repository and "
-            "open a pull request from there."
-        )
     number = int(env["PR_NUMBER"])
     refs = [
         (f"refs/pull/{number}/head", env["HEAD_SHA"]),
         (f"refs/pull/{number}/merge", env["GITHUB_SHA"]),
     ]
     return refs, f"refs/heads/{env['BASE_BRANCH']}"
+
+
+def by_dependabot(env):
+    return env.get("EVENT_NAME") == "pull_request" and env.get("PR_AUTHOR") == DEPENDABOT
 
 
 def analyses(api, repository, ref):
@@ -620,25 +635,39 @@ def judged_dependencies(api, files, env):
     return [item for _, item in kept] + unalerted, len(opened) - len(kept)
 
 
+def open_code_alerts(api, env, refs, analyzed=None, results=0, overtaken=None):
+    """The alerts that are open on any of the refs, each once."""
+    repository, server = env["GITHUB_REPOSITORY"], env["GITHUB_SERVER_URL"]
+    found = {}
+    for ref, tested in refs:
+        count = results if ref == analyzed else 0
+        for item in code_alerts(api, repository, server, ref, tested, count, ref == analyzed):
+            # There, CodeQL's alerts are about an older commit.
+            if ref == overtaken and item["tool"] == "CodeQL":
+                continue
+            if item["url"] not in found or "earlier" not in item:
+                found[item["url"]] = item
+    return list(found.values())
+
+
 def judged_code_alerts(api, env, **timing):
     """The open code scanning alerts of the commit under test, and of no other commit."""
-    repository, server = env["GITHUB_REPOSITORY"], env["GITHUB_SERVER_URL"]
+    repository = env["GITHUB_REPOSITORY"]
     refs, base = target(env)
+    if by_dependabot(env):
+        if not only_versions(env["GITHUB_SHA"]):
+            raise NotEvaluated(
+                "Dependabot opened this pull request, GitHub runs no CodeQL analysis for it, and it "
+                "changes more than the versions of dependencies. A maintainer who has read the change "
+                "can push it to a new branch of this repository and open a pull request from there."
+            )
+        return open_code_alerts(api, env, refs)
     expected = expected_categories(api, repository, base, {commit for _, commit in refs})
 
     def judged(refs, analyzed, commit, results, overtaken=None):
-        found = {}
-        # An alert that is open on any of the refs is open.
-        for ref, tested in refs:
-            count = results if ref == analyzed else 0
-            for item in code_alerts(api, repository, server, ref, tested, count, ref == analyzed):
-                # There, CodeQL's alerts are about an older commit.
-                if ref == overtaken and item["tool"] == "CodeQL":
-                    continue
-                if item["url"] not in found or "earlier" not in item:
-                    found[item["url"]] = item
+        found = open_code_alerts(api, env, refs, analyzed, results, overtaken)
         still_the_newest(api, repository, analyzed, commit, expected)
-        return list(found.values())
+        return found
 
     analyzed, commit, results = wait_for_codeql(api, repository, refs, expected, **timing)
     try:
@@ -664,6 +693,8 @@ def evaluate(api, files, env, **timing):
     dependencies, fixed = judged_dependencies(api, files, env)
     blocking = worst_first(found + dependencies)
     notes = [f"Open Dependabot alerts that this change fixes: {fixed}."] if fixed else []
+    if by_dependabot(env):
+        notes.append(VERSIONS_ONLY)
     earlier = sum("earlier" in item for item in blocking)
     if earlier:
         notes.append(EARLIER_HINT.format(earlier))
@@ -708,7 +739,8 @@ def fixing(api, env, blocking):
             "No fix is proposed: add the Actions secret ANTHROPIC_API_KEY, and Claude Code "
             "proposes one as a draft pull request, which is public."
         ), False
-    if env.get("FIXING") != "on":
+    # Dependabot's change has no source, so a finding on it is not one that a source change fixes.
+    if env.get("FIXING") != "on" or by_dependabot(env):
         return "This run proposes no fix.", False
     findings = for_the_fix(blocking)
     if not findings:
@@ -851,6 +883,48 @@ def git(root, *args):
     return result.stdout.decode("utf-8", errors="replace")
 
 
+def changes(root, *between):
+    """What git's diff changes: (old mode, new mode, status, path) of each file, and its lines."""
+    diff = ("diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+    raw = git(root, *diff, "--raw", "-z", *between).split("\0")[:-1]
+    entries = []
+    for info, path in zip(raw[::2], raw[1::2]):
+        old, new, _, _, status = info.lstrip(":").split(" ")
+        entries.append((old, new, status, path))
+    return entries, git(root, *diff, "--text", "--unified=0", *between)
+
+
+def without_versions(lines):
+    return [NAMED_VERSION.sub(lambda match: f"<{match.lastgroup}>", line) for line in lines]
+
+
+def only_versions(commit, root="."):
+    """Whether a merge commit changes nothing in its base branch but versions of dependencies."""
+    try:
+        entries, diff = changes(root, f"{commit}^1", commit)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        raise NotEvaluated("The changes of this commit cannot be read.") from None
+    parts = re.split(r"(?m)^diff --git ", diff)[1:]
+    if not entries or len(parts) != len(entries):
+        return False
+    workflow, action = PINS["actions"]
+    for (old, new, status, path), part in zip(entries, parts):
+        if status != "M" or old != new or new not in FILE_MODES:
+            return False
+        # A program writes a lockfile, and a new version can bring other packages.
+        if LOCKFILE.fullmatch(path):
+            continue
+        if not any(name.fullmatch(path) for name in (VERSIONED, workflow, PINS["pip"][0])):
+            return False
+        removed, added = changed_lines(part)
+        if without_versions(removed) != without_versions(added):
+            return False
+        # Other numbers of a workflow, such as a time limit, are no versions.
+        if workflow.fullmatch(path) and not all(map(action.search, removed + added)):
+            return False
+    return True
+
+
 def check_patch(patch, root):
     """Put the patch in the index of a clean checkout, and say why it is refused."""
     size = patch.stat().st_size
@@ -862,13 +936,7 @@ def check_patch(patch, root):
         git(root, "apply", "--cached", "--whitespace=nowarn", str(patch.resolve()))
     except ValueError:
         return ["It does not apply to the commit it was made for."]
-    diff = ("diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
-    raw = git(root, *diff, "--raw", "-z", "HEAD").split("\0")[:-1]
-    entries = []
-    for info, path in zip(raw[::2], raw[1::2]):
-        old, new, _, _, status = info.lstrip(":").split(" ")
-        entries.append((old, new, status, path))
-    return patch_problems(entries, git(root, *diff, "--text", "--unified=0", "HEAD"))
+    return patch_problems(*changes(root, "--cached", "HEAD"))
 
 
 def append(name, value):

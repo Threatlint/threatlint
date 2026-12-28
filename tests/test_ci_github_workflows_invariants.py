@@ -682,6 +682,9 @@ def test_given_the_security_gate_when_read_then_it_judges_main_and_dev_and_each_
     assert value(value(text, "on", 0), "pull_request", 0) == "branches: [main, dev]\n"
     assert value(value(text, "on", 0), "push", 0) == "branches: [main, dev]\n"
     assert value(found["gate"], "if", 4) == "github.repository_id == '1437248528'"
+    # Without the parents of the merge commit, no pull request of Dependabot could be judged.
+    (checkout,) = _checkouts(found["gate"])
+    assert value(checkout, "fetch-depth", 10) == "2"
     # A gate that a release calls must not cancel, or be cancelled by, the push's own gate.
     assert "${{ github.workflow }}" in mapping(value(text, "concurrency", 0))["group"]
     assert {name: _permissions(job) for name, job in found.items()} == {
