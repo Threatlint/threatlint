@@ -138,6 +138,33 @@ Every change, and every new feature, keeps the suites lean:
   because another covers it, move any assertion only it makes into the test
   you keep.
 
+### Both apps do the same
+
+The desktop app and the web app must do the same. `web/tests/parity.test.cjs`
+runs both over one project in memory and compares what each function answers to
+an administrator, an analyst, a viewer and the administrator of a suspended
+organization. It also compares the services behind the routes, the MCP tools
+and the functions of the database. When it fails:
+
+- **A route is without a line, or a line without a route.** Add, change or
+  remove the function's line in `web/tests/helpers/app-functions.cjs`: whose
+  data it is, its address in each app, and a request that changes nothing. A
+  function of an organization's data names the marked record that it has to know.
+- **A route is there with a `?`.** It is in a router that is mounted with
+  `app.use()`, and Express does not say where. Register the route with its whole
+  address, or add the mount to `web/tests/helpers/routes.cjs`.
+- **One app has what the other has not.** Build it in the shared code, so that
+  both apps have it. Only when a step of the plan does that later, add it to
+  `EXCEPTIONS` with the step and the reason, and raise `AT_MOST`. The reviewer
+  of the pull request has to agree to that. A refusal in other words is a
+  difference too: let both apps say the same.
+- **A database function is without a grant.** Say in the migration, in a `grant`
+  or `revoke` statement of its own, whether a signed-in person may call it.
+- **A difference is gone.** Take it out of `EXCEPTIONS` and lower `AT_MOST`.
+
+The header of the test says what it does not see, such as two answers of the
+same kind with other limits. Such a difference needs a test of its own.
+
 ## Python source design
 
 Split by responsibility—not by an arbitrary line-count target.
