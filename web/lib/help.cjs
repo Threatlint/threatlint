@@ -2,7 +2,8 @@
 
 /**
  * Developer help content shared by the browser and desktop workbench.
- * TOOLTIPS: keyed by the data-tip attribute in index.html.
+ * tooltipsFor(): the tooltips, keyed by the data-tip attribute in index.html. Where the server is not on the
+ *   person's own computer (no loopbackModels, capabilities.cjs), two of them have another text.
  * HELP_TOPICS: short, task-oriented guides shown in the Learn view.
  * VIDEOS: bundled narrated walkthroughs in web/public/media, with previews in
  *   docs/media. See docs/narration.md for Descript exports and the video builder.
@@ -41,7 +42,7 @@ const TOOLTIPS = {
   'metrics-kpi':
     'Open risk score = Σ severity weight for findings not marked false positive or remediated (CRITICAL 10, HIGH 6, MEDIUM 3, LOW 1).',
   'dashboard-builder':
-    'Add widgets, pick a metric, a dimension, and a chart. Dashboards are saved locally.',
+    'Add widgets, pick a metric, a dimension, and a chart. Dashboards are saved to your profile.',
   'chat-context':
     'What the conversation is about. Threatlint can still read the whole repository to answer.',
   'fpreview-input':
@@ -49,6 +50,14 @@ const TOOLTIPS = {
   'evidence-coverage':
     'Share of findings that cite a file:line location. Higher means easier to fix.',
 };
+const ON_A_SERVER = {
+  'open-repo':
+    'Open a folder inside your personal profile runtime, or check out code from Connect source. This browser cannot browse folders on your laptop.',
+  provider:
+    'Choose a model provider reachable from your profile runtime on the server. Model API keys entered here stay in memory for the session.',
+};
+const tooltipsFor = ({ loopbackModels }) =>
+  loopbackModels === true ? TOOLTIPS : { ...TOOLTIPS, ...ON_A_SERVER };
 
 const HELP_TOPICS = [
   {
@@ -250,4 +259,4 @@ const VIDEOS = [
   },
 ];
 
-module.exports = { TOOLTIPS, HELP_TOPICS, VIDEOS };
+module.exports = { HELP_TOPICS, VIDEOS, tooltipsFor };

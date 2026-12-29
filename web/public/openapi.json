@@ -41053,7 +41053,7 @@
         "x-permission": "read",
         "responses": {
           "200": {
-            "description": "`role`, `permissions` (`read`, `review`, `manageFindings`, `manageSettings`, `manageMembers`), `roles` and `members`. The desktop adds `explanation` (why you may only view, or null) and `local`: true.",
+            "description": "`role`, `permissions` (`read`, `review`, `manageFindings`, `manageSettings`, `manageMembers`), `roles`, `members` and `capabilities` (`terminal`, `loopbackModels`, `manualBrowser`, `parameterStore`). The desktop adds `explanation` (why you may only view, or null) and `local`: true.",
             "content": {
               "application/json": {
                 "schema": {
@@ -41137,6 +41137,28 @@
                           }
                         }
                       }
+                    },
+                    "capabilities": {
+                      "type": "object",
+                      "properties": {
+                        "terminal": {
+                          "type": "boolean",
+                          "description": "Install the command line tools and sign in to them."
+                        },
+                        "loopbackModels": {
+                          "type": "boolean",
+                          "description": "Run a model on this computer."
+                        },
+                        "manualBrowser": {
+                          "type": "boolean",
+                          "description": "Sign in to the target of a runtime scan in a browser window that opens here."
+                        },
+                        "parameterStore": {
+                          "type": "boolean",
+                          "description": "Read a key from AWS Parameter Store, with the AWS sign-in for it."
+                        }
+                      },
+                      "description": "What a person can do in this app, whatever their role. It chooses what a page offers and refuses nothing. All true on the desktop, all false on the hosted web app."
                     },
                     "explanation": {
                       "type": [
@@ -41270,7 +41292,7 @@
         "summary": "Tells who is signed in with the session cookie, and what they may do.",
         "responses": {
           "200": {
-            "description": "`user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role` and `permissions`; also `explanation` for a viewer, or when the organization is suspended, and `organizations`: `supabase` with organizations in Supabase.",
+            "description": "`user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role`, `permissions` and `capabilities` (as in GET /api/access); also `explanation` for a viewer, or when the organization is suspended, and `organizations`: `supabase` with organizations in Supabase.",
             "content": {
               "application/json": {
                 "schema": {
@@ -41336,6 +41358,28 @@
                           "type": "boolean"
                         }
                       }
+                    },
+                    "capabilities": {
+                      "type": "object",
+                      "properties": {
+                        "terminal": {
+                          "type": "boolean",
+                          "description": "Install the command line tools and sign in to them."
+                        },
+                        "loopbackModels": {
+                          "type": "boolean",
+                          "description": "Run a model on this computer."
+                        },
+                        "manualBrowser": {
+                          "type": "boolean",
+                          "description": "Sign in to the target of a runtime scan in a browser window that opens here."
+                        },
+                        "parameterStore": {
+                          "type": "boolean",
+                          "description": "Read a key from AWS Parameter Store, with the AWS sign-in for it."
+                        }
+                      },
+                      "description": "What a person can do in this app, whatever their role. It chooses what a page offers and refuses nothing. All false on the hosted web app."
                     },
                     "explanation": {
                       "type": "string",
@@ -42608,7 +42652,7 @@
         },
         "responses": {
           "200": {
-            "description": "The same answer as GET /api/access, after the change.",
+            "description": "The same answer as GET /api/access without `capabilities`, after the change.",
             "content": {
               "application/json": {
                 "schema": {
@@ -42742,7 +42786,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The same answer as GET /api/access, after the change. When you remove yourself: `removed` and `signedOut`, both true, and `saved`: false with a `warning` when the database has not confirmed it yet.",
+            "description": "The same answer as GET /api/access without `capabilities`, after the change. When you remove yourself: `removed` and `signedOut`, both true, and `saved`: false with a `warning` when the database has not confirmed it yet.",
             "content": {
               "application/json": {
                 "schema": {

@@ -8,7 +8,9 @@ const path = require('node:path');
 const http = require('node:http');
 const { WebSocket, WebSocketServer } = require('ws');
 const { createWebApp } = require('../web-server.cjs');
+const { PROFILE_WORKER } = require('../lib/capabilities.cjs');
 const { PERMISSIONS, ROLES } = require('../lib/rbac.cjs');
+const { paths } = require('../public/openapi.json');
 const { createAuth0Fixture } = require('./helpers/auth0.cjs');
 const { createManagementFixture } = require('./helpers/auth0-management.cjs');
 const { boundPort } = require('./helpers/ports.cjs');
@@ -307,7 +309,7 @@ describe('Feature: removed members and broken role stores fail closed at the gat
 });
 
 describe('Feature: session and access replies keep their shape', () => {
-  it('Scenario: Given a company administrator whose member list was merged, when GET /auth/session is called, then the body keys are exactly user, web, role and permissions', async t => {
+  it('Scenario: Given a company administrator whose member list was merged, when GET /auth/session is called, then the body keys are exactly user, web, role, permissions and capabilities', async t => {
     const app = await gateway(t);
     const admin = await app.login('github|boss');
     await app.login('github|member');
@@ -321,10 +323,13 @@ describe('Feature: session and access replies keep their shape', () => {
     assert.equal(merged.members.length, 3);
     const session = await app.call('/auth/session', { cookie: admin.cookie });
     assert.equal(session.status, 200);
-    assert.deepEqual(Object.keys(session.body), ['user', 'web', 'role', 'permissions']);
+    assert.deepEqual(Object.keys(session.body), [
+      ...['user', 'web', 'role', 'permissions', 'capabilities'],
+    ]);
     assert.equal(session.body.web, true);
     assert.equal(session.body.role, 'administrator');
     assert.deepEqual(session.body.permissions, PERMISSIONS.administrator);
+    assert.deepEqual(session.body.capabilities, PROFILE_WORKER.capabilities);
     assert.equal(session.body.user.id, admin.user.id);
   });
 
@@ -340,9 +345,40 @@ describe('Feature: session and access replies keep their shape', () => {
       permissions: PERMISSIONS.administrator,
       roles: ROLES,
       members: [],
+      capabilities: PROFILE_WORKER.capabilities,
     });
-    assert.deepEqual(Object.keys(response.body), ['role', 'permissions', 'roles', 'members']);
     assert.equal(app.management.calls.length, before, 'no Management API call was made');
+  });
+
+  it('Scenario: Given an administrator, when the role of a member is changed and the member is removed, then each answer has the fields of GET /api/access but for those that the reference says it lacks', async t => {
+    const app = await gateway(t, { managed: true });
+    app.management.user('github|boss');
+    app.management.user('github|member');
+    app.management.organization('org_Acme', 'acme', ['github|boss', 'github|member']);
+    const { cookie } = await app.login('github|boss');
+    const access = await app.call('/api/access', { cookie });
+    const json = { subject: 'github|member', role: 'viewer' };
+    const changes = [
+      ['/api/access/members', '/api/access/members', { method: 'POST', json }],
+      [
+        '/api/access/members/{subject}',
+        '/api/access/members/github%7Cmember',
+        { method: 'DELETE' },
+      ],
+    ];
+    for (const [described, route, request] of changes) {
+      const changed = await app.call(route, { cookie, ...request });
+      assert.equal(changed.status, 200, route);
+      const { description } = paths[described][request.method.toLowerCase()].responses[200];
+      const [, lacks] = /^The same answer as GET \/api\/access(?: without `(\w+)`)?,/.exec(
+        description,
+      );
+      assert.deepEqual(
+        Object.keys(access.body).filter(field => !(field in changed.body)),
+        lacks ? [lacks] : [],
+        described,
+      );
+    }
   });
 });
 

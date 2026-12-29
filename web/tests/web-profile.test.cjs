@@ -391,8 +391,8 @@ test('native desktop preserves the OS-user profile and works without any authent
     { desktop: true, local },
   );
   await client.profile.ready;
-  // Only the local server's team-library status is read, and its failure keeps local mode.
-  assert.deepEqual(requests, ['/api/shared-library']);
+  // Only the local server is asked, and its failure keeps local mode.
+  assert.deepEqual(requests, ['/api/shared-library', '/api/access']);
   assert.equal(client.profile.web, false);
   assert.equal(client.profile.shared, false);
   assert.equal(
@@ -443,7 +443,7 @@ test('native desktop never asks the desktop app for an account: the header shows
   assert.equal(nodes['web-profile'].hidden, true);
   assert.equal(nodes['web-profile-name'].textContent, '');
   assert.deepEqual(nodes['web-signout'].listeners, {});
-  assert.deepEqual(requests, ['/api/shared-library']);
+  assert.deepEqual(requests, ['/api/shared-library', '/api/access']);
 });
 
 test('company session expiry keeps its company sign-in route', async () => {
@@ -508,16 +508,16 @@ test('desktop fetch delegates without adding an authentication or profile header
     { desktop: true },
   );
   await client.profile.ready;
-  // The one request of ready: whether the desktop is signed in to a team library.
+  // The requests of ready: a team library that is signed in to, and what the person can do here.
   assert.deepEqual(
     calls.map(call => call.url),
-    ['/api/shared-library'],
+    ['/api/shared-library', '/api/access'],
   );
   const options = { method: 'GET' };
   await client.profile.fetch('/api/sessions', options);
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].options, options);
-  assert.equal(calls[1].options.headers, undefined);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].options, options);
+  assert.equal(calls[2].options.headers, undefined);
 });
 
 test('download URLs preserve export options and bind the current profile without exposing context to external sites', async () => {
@@ -663,8 +663,13 @@ describe('Feature: a local Workbench learns at start whether it is signed in to 
       assert.equal(client.profile.web, false);
       assert.deepEqual({ ...client.profile.user }, ALICE);
       assert.equal(client.profile.sharedLibrary.project, 'abcdefghijklmnopqrst.supabase.co');
-      assert.equal(calls.at(-1).url, '/api/shared-library');
-      assert.equal(calls.at(-1).options.cache, 'no-store');
+      assert.deepEqual(
+        calls.slice(-2).map(({ url, options: sent }) => [url, sent.cache]),
+        [
+          ['/api/shared-library', 'no-store'],
+          ['/api/access', 'no-store'],
+        ],
+      );
       // Local storage keys stay the desktop's own: a member is not a web profile.
       client.local.setItem('threatlint.preferences.v2', 'desktop model');
       assert.equal(client.profile.storage.getItem('threatlint.preferences.v2'), 'desktop model');
@@ -825,6 +830,51 @@ describe('Feature: a local Workbench learns at start whether it is signed in to 
     assert.equal(client.profile.shared, false);
     assert.equal(client.profile.sharedLibrary, null);
   });
+});
+
+describe('Feature: a page knows what the person can do in its app from the server', () => {
+  const HERE = { terminal: true, loopbackModels: true };
+  const ACME = { id: 'org_acme', name: 'Acme', role: 'viewer' };
+  const noSession = response(404, 'Not found', 'text/html');
+  const library = active => response(200, { schema: '0004', organization: { active } });
+  const web = fields => response(200, { web: true, user: { id: 'alice' }, ...fields });
+  for (const [what, answers, expected] of [
+    ['the desktop', { '/api/access': response(200, { capabilities: HERE }) }, HERE],
+    [
+      'the desktop with Acme open',
+      {
+        '/api/shared-library': library(ACME),
+        '/api/access': response(200, { capabilities: HERE }),
+      },
+      HERE,
+    ],
+    [
+      'npm start in a browser',
+      { '/auth/session': noSession, '/api/access': response(200, { capabilities: HERE }) },
+      HERE,
+    ],
+    ['the desktop when the answer fails', { '/api/access': response(500, { error: 'x' }) }, {}],
+    ['the desktop when there is no answer', {}, {}],
+    ['a server from before', { '/api/access': response(200, { role: 'administrator' }) }, {}],
+    [
+      'the web',
+      { '/auth/session': web({ capabilities: { terminal: false } }) },
+      { terminal: false },
+    ],
+    ['a web server from before', { '/auth/session': web({}) }, {}],
+  ])
+    it(`Scenario: Given ${what}, when the profile is ready, then the page can do ${JSON.stringify(expected)}`, async () => {
+      const client = start(
+        async url => {
+          if (!answers[url]) throw new Error('offline');
+          return answers[url];
+        },
+        { desktop: !answers['/auth/session'] },
+      );
+      assert.deepEqual({ ...client.profile.capabilities }, {}, 'nothing before the answer');
+      await client.profile.ready;
+      assert.deepEqual({ ...client.profile.capabilities }, expected);
+    });
 });
 
 describe('Feature: a page of the web app follows its session to the shared organization that is open', () => {

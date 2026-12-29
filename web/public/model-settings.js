@@ -194,6 +194,8 @@
     !!organizationStatus.model &&
     !!connections?.organizationModel;
   const viewer = () => profile?.permissions?.review === false;
+  /** Whether the person can do this in the app they are in (lib/capabilities.cjs): not stated is no. */
+  const canDo = capability => profile?.capabilities?.[capability] === true;
   const connectionOf = provider =>
     Object.keys(CONNECTIONS).find(id => CONNECTIONS[id].providers.includes(provider));
   function setCredential(id, key) {
@@ -309,13 +311,13 @@
     if (provider === 'copilot')
       return 'Sign in with the GitHub CLI (gh auth login) or enter a GitHub token for Copilot.';
     if (provider === 'claude-code')
-      return profile?.web
-        ? 'Run `claude setup-token` on your own computer and paste the token it prints into Settings.'
-        : 'Install Claude Code and run `claude` once in a terminal to sign in, or paste the token `claude setup-token` prints into Settings.';
+      return canDo('terminal')
+        ? 'Install Claude Code and run `claude` once in a terminal to sign in, or paste the token `claude setup-token` prints into Settings.'
+        : 'Run `claude setup-token` on your own computer and paste the token it prints into Settings.';
     if (provider === 'codex')
-      return profile?.web
-        ? 'Sign in to Codex in Settings, then start the review again.'
-        : 'Install Codex CLI and sign in (Settings > Sign in to Codex, or `codex login` in a terminal), then reload Settings.';
+      return canDo('terminal')
+        ? 'Install Codex CLI and sign in (Settings > Sign in to Codex, or `codex login` in a terminal), then reload Settings.'
+        : 'Sign in to Codex in Settings, then start the review again.';
     return 'A provider API key is required for this review.';
   }
   /** Why a review cannot start with the model in use, or ''. */
@@ -579,9 +581,9 @@
     let lines = termsOf(provider, { url: lmstudioUrl });
     if (!configured)
       lines = [
-        profile?.web
-          ? 'Use your own sign-in, API key, or model server.'
-          : 'Use your own sign-in, API key, or a model on this computer.',
+        canDo('loopbackModels')
+          ? 'Use your own sign-in, API key, or a model on this computer.'
+          : 'Use your own sign-in, API key, or model server.',
       ];
     else if (needs === 'key') lines = [`Your ${connection.name} key is kept for one session only.`];
     else if (needs) lines = [`${connection.name} is not signed in.`];
@@ -842,9 +844,9 @@
     const source = sourceOf(provider);
     const session = 'Kept for this session only. Never saved.';
     if (id === 'claude-code' && !source)
-      return profile?.web
-        ? `Run \`claude setup-token\` on your own computer and paste the token it prints. ${session}`
-        : `Run \`claude\` once in a terminal to sign in, or paste the token \`claude setup-token\` prints. ${session}`;
+      return canDo('terminal')
+        ? `Run \`claude\` once in a terminal to sign in, or paste the token \`claude setup-token\` prints. ${session}`
+        : `Run \`claude setup-token\` on your own computer and paste the token it prints. ${session}`;
     if (id === 'copilot' && !source)
       return `Run \`gh auth login\` with an account that has Copilot, or paste a GitHub token. ${session}`;
     if (state.credentials[provider])
@@ -1186,7 +1188,7 @@
   function wireModelSettings() {
     for (const id of ['configure-provider', 'onboarding-model'])
       $(id).addEventListener('click', () => showSettingsSection('model'));
-    if (profile?.web) $('model-way-local').textContent = 'My model server';
+    if (!canDo('loopbackModels')) $('model-way-local').textContent = 'My model server';
     $('settings-form').addEventListener('submit', submit);
     $('organization-model-use').addEventListener('click', useOrganization);
     $('own-model-organization').addEventListener('click', useOrganization);

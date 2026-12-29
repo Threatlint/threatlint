@@ -576,6 +576,50 @@ describe('Feature: the use on the web, on the organization card of the desktop a
     });
 });
 
+describe('Feature: the own card speaks of what the person can do in the app they are in', () => {
+  for (const [what, web, own, local, note, claudeCode, codex] of [
+    [
+      "the person's own computer",
+      false,
+      'Use your own sign-in, API key, or a model on this computer.',
+      '',
+      /^Run `claude` once in a terminal/,
+      /^Install Claude Code and run `claude` once in a terminal/,
+      /^Install Codex CLI and sign in/,
+    ],
+    [
+      'the web',
+      true,
+      'Use your own sign-in, API key, or model server.',
+      'My model server',
+      /^Run `claude setup-token` on your own computer/,
+      /^Run `claude setup-token` on your own computer/,
+      /^Sign in to Codex in Settings, then/,
+    ],
+  ])
+    it(`Scenario: Given ${what}, when the own model is set up, or a review needs its sign-in, then the texts name only what works there`, async () => {
+      const config = { providers: {} };
+      const f = await general({ web, config });
+      assert.equal(text(f, 'own-model-runs'), own);
+      assert.equal(f.node('model-way-local').textContent, local, 'index.html has the other text');
+      await chooseProvider(f, 'claude-code');
+      assert.match(f.node('environment-key-note').textContent, note);
+      for (const [provider, help] of [
+        ['claude-code', claudeCode],
+        ['codex', codex],
+      ]) {
+        const preferences = { provider, models: { [provider]: 'fixture-model' } };
+        const started = await general({
+          ...{ web, config, organization: null, preferences },
+          ...{ sessions: SESSIONS, lastSession: 's1' },
+        });
+        started.sockets[0].open();
+        await press(started, 'start-run');
+        assert.match(started.toast(), help);
+      }
+    });
+});
+
 describe('Feature: which of the two models runs', () => {
   const own = { ...OPENAI };
   for (const [what, preferences, organization] of [

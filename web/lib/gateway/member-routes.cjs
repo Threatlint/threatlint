@@ -3,6 +3,7 @@
 const express = require('express');
 const { clearCookie } = require('../web-auth.cjs');
 const { permittedSubject, recordedSubject } = require('../auth0-config.cjs');
+const { PROFILE_WORKER } = require('../capabilities.cjs');
 const { unavailable } = require('../auth0-management.cjs');
 
 /**
@@ -96,7 +97,8 @@ function registerMemberRoutes(
   }
   app.get('/api/access', async (req, res, next) => {
     try {
-      res.json(await memberAccess(req.threatlintSession.user));
+      const current = await memberAccess(req.threatlintSession.user);
+      res.json({ ...current, capabilities: PROFILE_WORKER.capabilities });
     } catch (error) {
       next(error);
     }

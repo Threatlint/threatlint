@@ -5707,7 +5707,7 @@ On the desktop `members` is always empty and `manageMembers` always false: use G
 
 | Status | Answer |
 | --- | --- |
-| 200 | `role`, `permissions` (`read`, `review`, `manageFindings`, `manageSettings`, `manageMembers`), `roles` and `members`. The desktop adds `explanation` (why you may only view, or null) and `local`: true. |
+| 200 | `role`, `permissions` (`read`, `review`, `manageFindings`, `manageSettings`, `manageMembers`), `roles`, `members` and `capabilities` (`terminal`, `loopbackModels`, `manualBrowser`, `parameterStore`). The desktop adds `explanation` (why you may only view, or null) and `local`: true. |
 | 401 | Hosted web app only: nobody is signed in, or you are no longer a member of the company. |
 | 409 | Hosted web app only: with organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. |
 | 503 | Hosted web app only: `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. |
@@ -6038,7 +6038,7 @@ Tells who is signed in with the session cookie, and what they may do.
 
 | Status | Answer |
 | --- | --- |
-| 200 | `user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role` and `permissions`; also `explanation` for a viewer, or when the organization is suspended, and `organizations`: `supabase` with organizations in Supabase. |
+| 200 | `user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role`, `permissions` and `capabilities` (as in GET /api/access); also `explanation` for a viewer, or when the organization is suspended, and `organizations`: `supabase` with organizations in Supabase. |
 | 401 | Nobody is signed in. With organizations in Supabase, `access_ended`: your access to the organization of this session ended in the last ten minutes, and `error` names it. |
 | 409 | With organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. `user` has your `id`. |
 | 503 | `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. `user` has your `id` then. |
@@ -6312,7 +6312,7 @@ Someone who becomes a viewer has their Workbench stopped, with the reviews it wa
 
 | Status | Answer |
 | --- | --- |
-| 200 | The same answer as GET /api/access, after the change. |
+| 200 | The same answer as GET /api/access without `capabilities`, after the change. |
 | 400 | The member or role is not valid, both `subject` and `userId` were sent, or the body has another field. |
 | 401 | Nobody is signed in, or you are no longer a member of the company. |
 | 403 | You are not a company administrator. |
@@ -6332,7 +6332,7 @@ Removes the membership at the sign-in provider and stops the running reviews of 
 
 | Status | Answer |
 | --- | --- |
-| 200 | The same answer as GET /api/access, after the change. When you remove yourself: `removed` and `signedOut`, both true, and `saved`: false with a `warning` when the database has not confirmed it yet. |
+| 200 | The same answer as GET /api/access without `capabilities`, after the change. When you remove yourself: `removed` and `signedOut`, both true, and `saved`: false with a `warning` when the database has not confirmed it yet. |
 | 400 | The subject is malformed. |
 | 401 | Nobody is signed in, or you are no longer a member of the company. |
 | 403 | You are not a company administrator. |

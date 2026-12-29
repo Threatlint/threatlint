@@ -5,7 +5,8 @@
 // form names it (secret-source.cjs). When an administrator's company setup names the sign-in portal,
 // that read uses a company session held in the server's memory: the banner offers the sign-in, and
 // the server opens the approval page in a private browser window (aws-login.cjs). Without a company
-// setup, the section takes the administrator's setup code. The page never sees a token or a value.
+// setup, the section takes the administrator's setup code. The page never sees a token or a value. A
+// server that has no such sign-in, as on the web, answers that it is not available, and nothing shows.
 (async () => {
   const $ = id => document.getElementById(id);
   const section = $('aws-company');
@@ -15,8 +16,6 @@
   } catch {
     return;
   }
-  // The web portal has no AWS session: Parameter Store is a desktop source only.
-  if (window.ThreatlintProfile?.web) return;
   // A viewer runs nothing that reads a key.
   if (window.ThreatlintProfile?.permissions?.review === false) return;
   const ACTIVE = new Set(['starting', 'awaiting_sign_in']);

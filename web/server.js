@@ -423,6 +423,7 @@ function createWorkbench(options = {}) {
     scopeKnown: () =>
       shared ? shared.scopeKnown() : !(sharedConfig?.error && server.listening && !host.handOff),
     signedIn: options.requireSignIn === true ? () => shared?.signedIn() ?? false : null,
+    capabilities: host.capabilities,
   });
   app.use(access.middleware);
   // Scan reports, design inputs and MCP support 25 MB uploads; other routes keep the 7 MB JSON limit.
@@ -494,7 +495,10 @@ function createWorkbench(options = {}) {
     if (rows) return rows;
     return management ? (await management.storeFor({})).state.connections : [];
   };
-  registerInsightRoutes(app, { conversations });
+  registerInsightRoutes(app, {
+    conversations,
+    loopbackModels: host.capabilities.loopbackModels,
+  });
   registerOrganizationMetricsRoutes(app, {
     organizationFor: () => shared?.organizationData() ?? null,
   });

@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createWebApp } = require('../web-server.cjs');
+const { PROFILE_WORKER } = require('../lib/capabilities.cjs');
 const trackers = require('../lib/issue-trackers.cjs');
 const { PERMISSIONS } = require('../lib/permissions.cjs');
 const { ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
@@ -540,6 +541,8 @@ describe('Feature: what a member may do is the project’s to say', () => {
       assert.equal((await bob.socket()).status, allowed.review ? 101 : 403);
       const own = await bob.get('/api/access');
       assert.deepEqual([own.status, own.body.role, own.body.members], [200, role, []]);
+      for (const answered of [body, own.body])
+        assert.deepEqual(answered.capabilities, PROFILE_WORKER.capabilities);
     }
   });
 

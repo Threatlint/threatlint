@@ -25,7 +25,8 @@
  * review that goes on after a switch; what is behind a function that the table only lists; what works only on
  * the person's own computer after the request was read, such as the browser window for a sign-in to a target,
  * which the web app's page refuses; the actions of the WebSocket; and a page that hides something, or does
- * not show yet what the routes can do.
+ * not show yet what the routes can do. What each app tells its pages that the person can do is in
+ * capabilities.test.cjs, which has both lists.
  */
 const { describe, it, mock } = require('node:test');
 const assert = require('node:assert/strict');
