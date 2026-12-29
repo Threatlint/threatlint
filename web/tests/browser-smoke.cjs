@@ -1256,10 +1256,14 @@ async function fpReviewRun(page) {
     'Reading task',
     'Reviewing its AVITs',
     'Reviewing its AVITs',
-    'Reviewing its AVITs',
     'Updating the task',
     'Done',
   ]);
+  assert.match(
+    await page.locator(`#sctask-${FPR.T1} .fp-history-entry`).nth(3).textContent(),
+    /2 of 2 AVITs done/,
+    'the progress of a task is one entry, kept up to date',
+  );
   const times = await page
     .locator(`#avit-${FPR.A1} .fp-history-time`)
     .evaluateAll(nodes => nodes.map(node => node.dateTime));
