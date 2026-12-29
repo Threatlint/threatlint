@@ -244,7 +244,7 @@ describe('Saved ServiceNow settings', () => {
     { when: 'the environment names another instance', environment: { INSTANCE: 'other-fixture' } },
     {
       when: 'the request names another than the environment, whose secret it is',
-      environment: { INSTANCE: 'corp-fixture', CLIENT_SECRET: 'fixture-environment-secret' },
+      environment: { INSTANCE: 'corp-fixture', CLIENT_SECRET: 'test-environment-secret' },
       instance: 'other-fixture',
       belongsTo: 'corp-fixture',
     },
@@ -258,7 +258,7 @@ describe('Saved ServiceNow settings', () => {
       writeServiceNow({
         instance: 'https://saved-fixture.service-now.com',
         clientId: 'client-id',
-        clientSecret: 'fixture-file-secret',
+        clientSecret: 'test-file-secret',
       });
       const own = belongsTo || 'saved-fixture';
       const named = instance && `https://${instance}.service-now.com`;
@@ -268,7 +268,7 @@ describe('Saved ServiceNow settings', () => {
           code: 'instance_mismatch',
           message: new RegExp(`are for ${own}\\.service-now\\.com, not other-fixture`),
         });
-      const typed = { clientId: 'typed-id', clientSecret: 'typed-value' };
+      const typed = { clientId: 'typed-id', clientSecret: 'test-typed' };
       assert.deepEqual(validateCredentials({ instance: named, ...typed }), {
         instance: 'https://other-fixture.service-now.com',
         ...typed,

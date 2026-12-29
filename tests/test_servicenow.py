@@ -69,7 +69,7 @@ def client_for(monkeypatch, tmp_path):
             if environment:
                 monkeypatch.setenv(name, "from-environment")
         if saved is not None:
-            record = {"instance": saved, "clientId": "saved-id", "clientSecret": "saved-value"}
+            record = {"instance": saved, "clientId": "saved-id", "clientSecret": "test-saved"}
             (tmp_path / "servicenow.json").write_text(json.dumps(record), encoding="utf-8")
         monkeypatch.setattr(servicenow, "read_parameter_store", lambda _profile: ("store", "store"))
         return servicenow.resolve_credentials(instance)
@@ -96,7 +96,7 @@ def test_a_saved_client_is_refused_to_every_instance_but_its_own(client_for, sav
     with pytest.raises(ServiceNowError) as error:
         client_for(INSTANCE, saved)
     assert f"are for {saved or 'no instance'}, not {INSTANCE}" in str(error.value)
-    assert "saved-value" not in str(error.value)
+    assert "test-saved" not in str(error.value)
 
 
 def test_a_command_for_another_instance_ends_before_it_asks_for_a_token(client_for, monkeypatch):

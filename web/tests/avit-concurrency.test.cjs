@@ -422,7 +422,7 @@ test('saved ServiceNow credentials go only to the instance they were saved for',
   config.writeServiceNow({
     instance: 'https://saved.service-now.com',
     clientId: 'saved-fixture-client',
-    clientSecret: 'saved-fixture-secret',
+    clientSecret: 'test-saved-secret',
   });
   const f = fixture(t);
   const typed = { instance: 'https://typed.service-now.com' };
@@ -437,7 +437,7 @@ test('saved ServiceNow credentials go only to the instance they were saved for',
     );
   assert.deepEqual(f.calls, []);
   await f.run([avit(1)], {
-    servicenow: { ...typed, clientId: 'typed-client', clientSecret: 'typed-secret' },
+    servicenow: { ...typed, clientId: 'typed-client', clientSecret: 'test-typed-secret' },
   });
   assert.ok(f.calls.every(call => call.options.env.THREATLINT_SNOW_CLIENT_ID === 'typed-client'));
 });
