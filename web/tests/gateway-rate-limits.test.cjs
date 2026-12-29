@@ -2,22 +2,20 @@
 
 /**
  * Specification of the gateway rate limiter (web/lib/gateway/rate-limits.cjs) over fake requests and
- * responses: the per-IP sign-in budget, per-actor operation budgets, the key cap and the admission of at
- * most four concurrent sign-ins.
+ * responses: the per-IP sign-in budget and the per-actor operation budgets, which no number of other people
+ * uses up.
  */
 const { describe, it, mock } = require('node:test');
 const assert = require('node:assert/strict');
-const { EventEmitter } = require('node:events');
 const { createRateLimiter } = require('../lib/gateway/rate-limits.cjs');
 
 function request(address = '203.0.113.1', realIp) {
   return { socket: { remoteAddress: address }, headers: { 'x-real-ip': realIp } };
 }
 
-/** A response that records status, headers and body, and can emit finish and close. */
+/** A response that records status, headers and body. */
 function response() {
-  const res = new EventEmitter();
-  res.headers = {};
+  const res = { headers: {} };
   res.set = (name, value) => {
     res.headers[name] = value;
     return res;
@@ -34,7 +32,8 @@ function response() {
 }
 
 /** Runs admitSignIn and says whether it called next. */
-function admit(limiter, req = request(), res = response()) {
+function admit(limiter, req = request()) {
+  const res = response();
   let admitted = false;
   limiter.admitSignIn(req, res, () => {
     admitted = true;
@@ -86,12 +85,15 @@ describe('Feature: the gateway rate limiter', () => {
     assert.equal(limiter.limit(request()), true, 'the sign-in budget is separate');
   });
 
-  it('Scenario: Given 10000 live keys when a new key arrives then it is refused and an existing key is still allowed', () => {
+  it('Scenario: Given 10001 people who use an operation when each comes back then all are allowed and each has a budget of their own', () => {
     const limiter = createRateLimiter();
-    for (let index = 0; index < 10000; index++)
-      assert.equal(limiter.limit(request(), 'member-search', `profile-${index}`), true);
-    assert.equal(limiter.limit(request(), 'member-search', 'profile-new'), false);
-    assert.equal(limiter.limit(request(), 'member-search', 'profile-0'), true);
+    for (let round = 0; round < 2; round++)
+      for (let index = 0; index <= 10000; index++)
+        assert.equal(limiter.limit(request(), 'member-search', `profile-${index}`), true);
+    for (let count = 2; count < 100; count++)
+      limiter.limit(request(), 'member-search', 'profile-0');
+    assert.equal(limiter.limit(request(), 'member-search', 'profile-0'), false);
+    assert.equal(limiter.limit(request(), 'member-search', 'profile-1'), true);
   });
 
   it('Scenario: Given sign-ins from 10000 IPv6 networks of one visitor when others arrive then a new visitor and a profile operation are allowed and only the oldest budget is forgotten', () => {
@@ -106,30 +108,15 @@ describe('Feature: the gateway rate limiter', () => {
     assert.equal(limiter.limit(visitor(0)), true);
   });
 
-  it('Scenario: Given four admitted sign-ins when a fifth arrives then it gets 429 with Retry-After 900 until one response finishes or closes', () => {
+  it('Scenario: Given 100 sign-ins from one address that have no answer yet when one more arrives then it gets 429 with Retry-After 900 and another address is admitted', () => {
     const limiter = createRateLimiter();
-    const pending = [0, 1, 2, 3].map(() => admit(limiter));
-    assert.ok(pending.every(attempt => attempt.admitted));
+    for (let index = 0; index < 100; index++) assert.equal(admit(limiter).admitted, true);
     const refused = admit(limiter);
     assert.equal(refused.admitted, false);
     assert.equal(refused.res.statusCode, 429);
     assert.equal(refused.res.headers['Retry-After'], '900');
     assert.deepEqual(refused.res.body, { error: 'Too many sign-in attempts. Try again later.' });
-    pending[0].res.emit('finish');
-    assert.equal(admit(limiter).admitted, true);
-    assert.equal(admit(limiter).admitted, false);
-    pending[1].res.emit('close');
-    assert.equal(admit(limiter).admitted, true);
-  });
-
-  it('Scenario: Given an admitted sign-in whose response both finishes and closes when the slot is released then it is released once', () => {
-    const limiter = createRateLimiter();
-    const first = admit(limiter);
-    [1, 2, 3].forEach(() => admit(limiter));
-    first.res.emit('finish');
-    first.res.emit('close');
-    assert.equal(admit(limiter).admitted, true);
-    assert.equal(admit(limiter).admitted, false, 'finish and close freed only one slot');
+    assert.equal(admit(limiter, request('203.0.113.2')).admitted, true);
   });
 
   it('Scenario: Given an injected clock when 15 minutes pass after a budget is exhausted then its bucket expires and the budget resets', () => {
@@ -143,16 +130,6 @@ describe('Feature: the gateway rate limiter', () => {
     assert.equal(limiter.limit(request()), true);
   });
 
-  it('Scenario: Given an injected clock when 10000 keys have expired then a new key is allowed again', () => {
-    let time = 0;
-    const limiter = createRateLimiter({ now: () => time });
-    for (let index = 0; index < 10000; index++)
-      limiter.limit(request(), 'member-search', `profile-${index}`);
-    assert.equal(limiter.limit(request(), 'member-search', 'profile-new'), false);
-    time += 15 * 60_000;
-    assert.equal(limiter.limit(request(), 'member-search', 'profile-new'), true);
-  });
-
   it('Scenario: Given no injected clock when Date is mocked after the limiter was created then the limiter reads the mocked Date at call time, as the gateway always did', t => {
     const limiter = createRateLimiter();
     mock.timers.enable({ apis: ['Date'], now: Date.now() });
@@ -163,16 +140,11 @@ describe('Feature: the gateway rate limiter', () => {
     assert.equal(limiter.limit(request()), true);
   });
 
-  it('Scenario: Given two limiters when one is exhausted then the other keeps its own budget and pending count', () => {
+  it('Scenario: Given two limiters when one is exhausted then the other keeps its own budget', () => {
     const first = createRateLimiter(),
       second = createRateLimiter();
     for (let index = 0; index < 100; index++) first.limit(request());
     assert.equal(first.limit(request()), false);
     assert.equal(second.limit(request()), true);
-    const busy = createRateLimiter(),
-      idle = createRateLimiter();
-    [0, 1, 2, 3].forEach(() => admit(busy));
-    assert.equal(admit(busy).admitted, false);
-    assert.equal(admit(idle).admitted, true);
   });
 });

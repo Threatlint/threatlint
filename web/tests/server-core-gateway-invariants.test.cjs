@@ -221,7 +221,7 @@ describe('Feature: the gateway proxy hides browser credentials from profile work
 });
 
 describe('Feature: the gateway error handler hides runtime detail', () => {
-  const capacity = 'All Workbench slots are in use. Try again shortly.';
+  const uncleaned = 'Your last Workbench could not be cleaned up yet. Try again shortly.';
   const organization = 'Organization management is unavailable.';
   const cases = [
     {
@@ -249,38 +249,45 @@ describe('Feature: the gateway error handler hides runtime detail', () => {
       body: { error: HIDDEN_ERROR },
     },
     {
-      name: 'profile capacity',
-      error: Object.assign(new Error(capacity), {
+      name: 'a Workbench that is not cleaned up',
+      error: Object.assign(new Error(uncleaned), {
         status: 503,
-        code: 'profile_capacity',
+        code: 'profile_not_cleaned_up',
         retryAfter: 30,
       }),
       status: 503,
-      body: { error: capacity, code: 'profile_capacity' },
+      body: { error: uncleaned, code: 'profile_not_cleaned_up' },
       retryAfter: '30',
     },
     {
-      name: 'profile capacity at the smallest retry hint',
-      error: Object.assign(new Error(capacity), {
+      name: 'a Workbench that is not cleaned up at the smallest retry hint',
+      error: Object.assign(new Error(uncleaned), {
         status: 503,
-        code: 'profile_capacity',
+        code: 'profile_not_cleaned_up',
         retryAfter: 1,
       }),
       status: 503,
-      body: { error: capacity, code: 'profile_capacity' },
+      body: { error: uncleaned, code: 'profile_not_cleaned_up' },
       retryAfter: '1',
     },
     {
-      name: 'profile capacity at the largest retry hint',
-      error: Object.assign(new Error(capacity), {
+      name: 'a Workbench that is not cleaned up at the largest retry hint',
+      error: Object.assign(new Error(uncleaned), {
         status: 503,
-        code: 'profile_capacity',
+        code: 'profile_not_cleaned_up',
         retryAfter: 3600,
       }),
       status: 503,
-      body: { error: capacity, code: 'profile_capacity' },
+      body: { error: uncleaned, code: 'profile_not_cleaned_up' },
       retryAfter: '3600',
     },
+    ...['profile_runtime_silent', 'profile_stopped', 'profile_workers_closed'].map(code => ({
+      name: `a start that ended with ${code}`,
+      error: Object.assign(new Error('Try again.'), { status: 503, code, retryAfter: 60 }),
+      status: 503,
+      body: { error: 'Try again.', code },
+      retryAfter: '60',
+    })),
     {
       name: 'organization management unavailable',
       error: Object.assign(new Error(organization), {

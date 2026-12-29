@@ -24,11 +24,13 @@ const ENDED = { status: 409, code: 'not_signed_in' };
 const NO_ANSWER = { status: 503, code: 'library_unavailable' };
 
 /** The web app's part: a project, its link, and browser sessions of people. */
-async function webApp(t, { limits } = {}) {
+async function webApp(t) {
   const context = await startWebProject(t);
   const { link, lookup, now, log, closers } = context;
   const told = [];
   const sweeps = [];
+  /** The browser sessions, by token hash. */
+  const sessions = new Map();
   const sets = createModuleSets({
     ...{ link, lookup, names: createGitHubNames({ lookup, now }), project: 'project.example' },
     onAccessChanged: async (org, tokenHash) => void told.push([org, tokenHash]),
@@ -36,12 +38,13 @@ async function webApp(t, { limits } = {}) {
       ...{ setTimeout, clearTimeout, clearInterval() {} },
       setInterval: sweep => void sweeps.push(sweep),
     },
-    ...{ now, log, limits },
+    ...{ now, log, isLive: tokenHash => sessions.get(tokenHash).live },
   });
   closers.push(() => sets.close());
   /** A browser session of person with this organization open. */
   function browser(person, organization = null) {
     const session = { tokenHash: crypto.randomBytes(32).toString('hex'), live: true };
+    sessions.set(session.tokenHash, session);
     const set = () =>
       sets.setFor({
         ...{ tokenHash: session.tokenHash, githubId: person.githubId, organization },
@@ -328,27 +331,29 @@ describe('Feature: the end of a set', () => {
     assert.equal((await third.shared()).status().organization.active.id, beta.id);
   });
 
-  it('Scenario: Given as many sets as there may be, when another person comes, then the one unused for longest makes room, and when all work it is 503', async t => {
-    const { browser, stub, sets } = await webApp(t, { limits: { sets: 2 } });
-    const [alice, bob, carol] = [ALICE_GITHUB, BOB_GITHUB, CAROL_GITHUB].map(person =>
-      browser(person),
-    );
-    await alice.shared();
-    await bob.shared();
-    const [hers, his] = [bob.set(), alice.set()];
-    await carol.shared();
-    assert.equal(alice.set(), his);
-    assert.notEqual(bob.set(), hers);
+  it('Scenario: Given 1001 people who all work, when each comes back, then each still has the set that they had', async t => {
+    const { browser, sets, stub } = await webApp(t);
+    stub.failures[SYNC] = () => DOWN;
+    const people = Array.from({ length: 1001 }, () => browser(ALICE_GITHUB));
+    const had = people.map(person => person.set());
+    assert.equal(new Set(had).size, 1001);
+    assert.ok(people.every((person, index) => person.set() === had[index]));
+    await sets.close();
+  });
 
-    const held = stub.hold(SYNC);
-    await sets.end(alice.tokenHash);
-    await sets.end(bob.tokenHash);
-    await sets.end(carol.tokenHash);
-    const working = [alice.set(), bob.set()];
-    assert.throws(() => carol.set(), { status: 503, code: 'busy' });
-    held.release();
-    await until(() => !working.some(set => set.isWorking()), 'the first syncs');
-    assert.ok(carol.set());
+  it('Scenario: Given a closed set whose browser session then expires, when the sweep comes by, then what it knew is forgotten', async t => {
+    const { browser, project, advance, sweep } = await webApp(t);
+    project.member(project.organization({ name: 'Acme' }), BOB_GITHUB, 'viewer', {
+      accepted: false,
+    });
+    const bob = browser(BOB_GITHUB);
+    await (await bob.shared()).organizations.notNow();
+    advance(11 * MINUTE);
+    sweep();
+    bob.live = false;
+    sweep();
+    bob.live = true;
+    assert.equal((await bob.shared()).status().organization.screen, 'invitation');
   });
 
   it('Scenario: Given a gateway that stops, when a set is asked for, then 503, and those there were are closed', async t => {

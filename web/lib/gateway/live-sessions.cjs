@@ -1,6 +1,5 @@
 'use strict';
 
-const { unavailable } = require('../auth0-management.cjs');
 const { HttpError } = require('../http.cjs');
 const { createTurns } = require('../turns.cjs');
 const { pausedAccess } = require('./membership.cjs');
@@ -51,8 +50,8 @@ const profileChanged = () =>
  *       most stopWaitMs. It never waits for a step or for the end of a module set, as a step waits for it
  *
  * isClosing is a function that reads the gateway's closing flag at call time. now is the clock (Date.now,
- * read at call time, unless a test injects one), sweepMs the tunnel sweep period (1000 ms),
- * workCheckMs the worker check's (a minute) and membershipCap the most membership checks held at once (10000); the gateway passes none of them.
+ * read at call time, unless a test injects one), sweepMs the tunnel sweep period (1000 ms)
+ * and workCheckMs the worker check's (a minute); the gateway passes none of them.
  */
 function createLiveSessions({
   auth,
@@ -64,7 +63,6 @@ function createLiveSessions({
   now = () => Date.now(),
   sweepMs = 1000,
   workCheckMs = 60_000,
-  membershipCap = 10000,
   membership = null,
   freshness = null,
   stopWaitMs = 5000,
@@ -90,8 +88,6 @@ function createLiveSessions({
       if (!check?.pending) {
         for (const [entry, value] of membershipChecks)
           if (!value.pending && value.expires <= now()) membershipChecks.delete(entry);
-        if (membershipChecks.size >= membershipCap && !membershipChecks.has(key))
-          throw unavailable();
         check = { expires: 0 };
         check.pending = organizations
           .member(identity, organizationId)

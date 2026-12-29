@@ -414,14 +414,15 @@ describe('Feature: the pages learn of the shared organizations and of what becam
     { code: 'paused', status: 409, refuse: PAUSED, isLate: true },
     { code: 'access_unknown', status: 503, refuse: DOWN },
     { code: 'access_unknown', status: 503, refuse: DOWN, isLate: true },
-    { code: 'profile_capacity', status: 503, isLate: true },
+    { code: 'profile_not_cleaned_up', status: 503, isLate: true },
   ])
     it(`Scenario: Given ${code} ${isLate ? 'while the worker starts' : 'at the gate'}, when a page is loaded, then ${isLate ? 'it is there' : 'the browser goes to the sign-in page'}, and any request of the page gets the refusal`, async t => {
       const { acme, enter, stub, advance, web } = await acmeAndBeta(t);
       const alice = await enter(ALICE_GITHUB, acme);
       const begin = () => {
         if (refuse) stub.failures[ACCESS] = refuse;
-        else throw Object.assign(new Error('All in use.'), { status, code, retryAfter: 30 });
+        else
+          throw Object.assign(new Error('Not cleaned up yet.'), { status, code, retryAfter: 30 });
         advance(10_000);
       };
       const { acquire } = web.workers;
@@ -827,13 +828,7 @@ describe('Feature: an owner connects a GitHub organization', () => {
     return { ...context, alice: await enter(ALICE_GITHUB, acme), connect };
   }
 
-  it('Scenario: Given a fresh sign-in of the same account, when an owner connects, then the organization is connected, every answer has the places, only the GitHub access service gets the token, and a member of it finds the organization', async t => {
-    const { THREATLINT_MAX_PROFILES: before } = process.env;
-    process.env.THREATLINT_MAX_PROFILES = '5';
-    t.after(() => {
-      if (before === undefined) delete process.env.THREATLINT_MAX_PROFILES;
-      else process.env.THREATLINT_MAX_PROFILES = before;
-    });
+  it('Scenario: Given a fresh sign-in of the same account, when an owner connects, then the organization is connected, only the GitHub access service gets the token, and a member of it finds the organization', async t => {
     const { access, acme, alice, connect, logs, signIn, stub, tokenOf } = await owner(t);
     const token = tokenOf(ALICE_GITHUB, { claims: ago(200) });
     const connected = await connect(alice, token);
@@ -857,14 +852,13 @@ describe('Feature: an owner connects a GitHub organization', () => {
 
     const organization = acme.id;
     const answers = [
-      connected,
       await alice.get(`${GITHUB}?organization=${organization}`),
       await alice.post(`${GITHUB}/role`, { organization, role: 'analyst' }),
       await alice.post(`${GITHUB}/disconnect`, { organization }),
     ];
     assert.deepEqual(
-      answers.map(({ status, body }) => [status, body.places]),
-      Array(4).fill([200, 5]),
+      answers.map(({ status }) => status),
+      [200, 200, 200],
     );
   });
 

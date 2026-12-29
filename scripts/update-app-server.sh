@@ -15,9 +15,10 @@
 #   4. App: stops threatlint-web, removes the namespace's profile containers (their volumes, i.e. saved
 #      profile data, are kept), checks out the release, `npm ci --omit=dev`, builds the profile image as
 #      threatlint-profile:<release> (labelled with the release), points THREATLINT_PROFILE_IMAGE in
-#      web.env at it (backing web.env up first), starts the service, checks /healthz and that the image's
-#      Workbench page contains the release's *-Shell exposure entry.
-#   5. On failure after step 4 starts: restores the previous commit, dependencies and web.env,
+#      web.env at it (backing web.env up first), installs the release's systemd unit when it differs from
+#      the installed one (backing that up first; drop-ins stay), starts the service, checks /healthz and
+#      that the image's Workbench page contains the release's *-Shell exposure entry.
+#   5. On failure after step 4 starts: restores the previous commit, dependencies, web.env and unit,
 #      removes profile containers again and restarts.
 #   6. After success: removes old threatlint-profile images, keeping the new release image and one version
 #      back (the previous web.env image) so a revert stays possible, and the Docker build cache that no build
@@ -30,6 +31,7 @@ RELEASE="${1:?usage: update-app-server.sh <release-commit-sha>}"
 APP=/opt/threatlint/current
 SERVICE=threatlint-web
 ENV_FILE=/etc/threatlint-web/web.env
+UNIT_FILE=/etc/systemd/system/threatlint-web.service
 NODE_MIN=22.23.4
 NPM_VERSION=12.2.3
 HEALTH_URL=http://127.0.0.1:3000/healthz
@@ -51,6 +53,7 @@ git config --global --get-all safe.directory | grep -qx "$APP" || git config --g
 git -C "$APP" fetch --quiet origin main
 git -C "$APP" merge-base --is-ancestor "$RELEASE" origin/main || die "$RELEASE is not on origin/main"
 systemctl cat "$SERVICE" >/dev/null || die "service $SERVICE not found"
+[ -f "$UNIT_FILE" ] || die "$UNIT_FILE not found"
 PREVIOUS="$(git -C "$APP" rev-parse HEAD)"
 PROFILE_MODE="$(env_value THREATLINT_PROFILE_MODE)"
 NAMESPACE="$(env_value THREATLINT_PROFILE_NAMESPACE)"
@@ -93,7 +96,9 @@ fi
 echo "npm: $NPM_VERSION"
 
 # ─── 4. App release ──────────────────────────────────────────────────────────
-ENV_BACKUP="$ENV_FILE.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+ENV_BACKUP="$ENV_FILE.bak-$STAMP"
+UNIT_BACKUP="$UNIT_FILE.bak-$STAMP"
 
 set_profile_image() {
   local image="$1"
@@ -103,6 +108,20 @@ set_profile_image() {
     printf 'THREATLINT_PROFILE_IMAGE=%s\n' "$image" >> "$ENV_FILE"
   fi
   [ "$(env_value THREATLINT_PROFILE_IMAGE)" = "$image" ] || return 1
+}
+# The operator's drop-ins (systemctl edit) are files of their own beside the unit and stay in effect.
+install_unit() {
+  local unit="$APP/deploy/$SERVICE.service"
+  if cmp -s "$unit" "$UNIT_FILE"; then return 0; fi
+  echo "installing the changed systemd unit; the one before it is kept as $UNIT_BACKUP"
+  cp -p "$UNIT_FILE" "$UNIT_BACKUP"
+  install -o root -g root -m 0644 "$unit" "$UNIT_FILE"
+  systemctl daemon-reload
+}
+restore_unit() {
+  if [ ! -f "$UNIT_BACKUP" ]; then return 0; fi
+  cp -p "$UNIT_BACKUP" "$UNIT_FILE"
+  systemctl daemon-reload
 }
 # Profile containers run the Workbench from the image they started with, so remove the
 # namespace's containers; their named volumes (saved profile data) are kept.
@@ -126,6 +145,7 @@ deploy() {
     return 1
   fi
   set_profile_image "$NEW_IMAGE"
+  install_unit
 }
 # Keep the new release image and one version back (the previous web.env image, the rollback target);
 # remove every other threatlint-profile image. Images still used by a container are skipped.
@@ -164,6 +184,7 @@ rollback() {
   log "Rolling back to $PREVIOUS (image ${PREVIOUS_IMAGE:-unset})"
   systemctl stop "$SERVICE"
   cp -p "$ENV_BACKUP" "$ENV_FILE"
+  restore_unit
   git -C "$APP" checkout --quiet --detach "$PREVIOUS"
   PATH=$SYS_PATH npm --prefix "$APP/web" ci --omit=dev --ignore-scripts --no-audit --no-fund
   remove_profile_containers

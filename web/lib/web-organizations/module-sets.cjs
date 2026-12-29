@@ -5,8 +5,8 @@
  * desktop app has one for its computer. A set works for one GitHub account number and one browser session
  * from its first use to its end, and nothing in a request can change that.
  *
- *   createModuleSets({ link, names, lookup, project, tokenOf, onAccessChanged, pausedText, now, timers, log,
- *                      limits }) -> {
+ *   createModuleSets({ link, names, lookup, project, isLive, tokenOf, onAccessChanged, pausedText, now, timers,
+ *                      log }) -> {
  *     setFor({ tokenHash, githubId, organization, isLive }) -> set
  *     end(tokenHash)     the browser session has ended: its set is closed, and what it knew is forgotten
  *     replace(tokenHash, next)   another browser session goes on for this one: what the person chose goes with it
@@ -14,6 +14,7 @@
  *     close() }
  *   link is createProjectLink()'s, names createGitHubNames()', lookup createGitHubLookup()'s.
  *   tokenHash, githubId, organization and isLive() come from the verified browser session.
+ *   isLive(tokenHash) says whether that browser session still counts.
  *   tokenOf(tokenHash) is the token of that session's sign-in while it counts for a change, else null
  *   (../gateway/kept-tokens.cjs)
  *   onAccessChanged(organization, tokenHash) is told of each change that may have ended somebody's access
@@ -25,9 +26,9 @@
  * computer (publishing, consent, how the sign-in is kept) is not in it. set.openChange() says after a
  * step that another organization is open now (person-session.cjs).
  *
- * Bounds: a set without work that nobody used for idleMs is closed. What the person chose ("Not now", what
- * they are leaving) is kept for the browser session's next set. There are at most `sets`: the one that was
- * not used for longest goes first, and when all of them work it is 503.
+ * There are as many sets as browser sessions in use. A set without work that nobody used for idleMs is
+ * closed. What the person chose ("Not now", what they are leaving) is kept for the browser session's next
+ * set, for as long as that session counts.
  */
 const { HttpError } = require('../http.cjs');
 const { UNAVAILABLE } = require('../shared-library/session.cjs');
@@ -41,7 +42,6 @@ const { createGitHubFinds } = require('./github-finds.cjs');
 const { createPersonSession } = require('./person-session.cjs');
 
 const LIMITS = Object.freeze({
-  sets: 1000,
   idleMs: 10 * 60_000,
   sweepMs: 60_000,
   /** How long close() waits for the work of a set. */
@@ -55,17 +55,16 @@ function createModuleSets({
   names,
   lookup,
   project,
+  isLive: isSessionLive,
   tokenOf = () => null,
   onAccessChanged = async () => {},
   pausedText,
   now = Date.now,
   timers = { setTimeout, clearTimeout, setInterval, clearInterval },
   log = message => console.error(message),
-  limits = {},
 }) {
-  const settings = { ...LIMITS, ...limits };
   const finds = createGitHubFinds({ lookup, now });
-  /** By token hash, the last used ones last. */
+  /** By token hash. */
   const sets = new Map();
   /** The records of browser sessions whose set was closed because nobody used it. */
   const kept = new Map();
@@ -186,7 +185,7 @@ function createModuleSets({
         for (const part of parts) part.close();
         let timer;
         const late = new Promise(resolve => {
-          timer = timers.setTimeout(resolve, settings.settleMs);
+          timer = timers.setTimeout(resolve, LIMITS.settleMs);
         });
         await Promise.race([Promise.all(parts.map(part => part.settle())), late]);
         timers.clearTimeout(timer);
@@ -203,30 +202,21 @@ function createModuleSets({
     const set = sets.get(tokenHash);
     if (!set) return null;
     sets.delete(tokenHash);
-    if (keep) {
-      kept.set(tokenHash, set.keptRecord());
-      if (kept.size > settings.sets) kept.delete(kept.keys().next().value);
-    }
+    if (keep) kept.set(tokenHash, set.keptRecord());
     return set.close();
   }
 
   function sweep() {
     for (const [tokenHash, set] of sets) {
       const age = now() - set.usedAt;
-      if (!set.isWorking() && (age < 0 || age > settings.idleMs))
+      if (!set.isWorking() && (age < 0 || age > LIMITS.idleMs))
         void drop(tokenHash, { keep: true });
     }
+    // An expired session ends without a word (../web-auth.cjs), and so does its record.
+    for (const tokenHash of kept.keys()) if (!isSessionLive(tokenHash)) kept.delete(tokenHash);
   }
-  const sweeper = timers.setInterval(sweep, settings.sweepMs);
+  const sweeper = timers.setInterval(sweep, LIMITS.sweepMs);
   sweeper?.unref?.();
-
-  /** Makes room for one more set. */
-  function makeRoom() {
-    if (sets.size < settings.sets) return;
-    for (const [tokenHash, set] of sets)
-      if (!set.isWorking()) return void drop(tokenHash, { keep: true });
-    throw refusal('Too many people are here just now. Try again shortly.', 503, 'busy');
-  }
 
   /** At once, without waiting: two first requests of a browser session get the same set. */
   function setFor({ tokenHash, githubId, organization = null, isLive }) {
@@ -237,12 +227,10 @@ function createModuleSets({
     if (set && (set.githubId !== githubId || set.organization !== organization))
       throw new Error('A browser session never changes its person or its organization');
     if (!set) {
-      makeRoom();
       set = build({ tokenHash, githubId, organization, isLive });
+      sets.set(tokenHash, set);
     }
     set.usedAt = now();
-    sets.delete(tokenHash);
-    sets.set(tokenHash, set);
     return set;
   }
 

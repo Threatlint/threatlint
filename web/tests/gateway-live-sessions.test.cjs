@@ -251,49 +251,17 @@ describe('Feature: verified sessions check organization membership', () => {
     assert.equal(await pending, null);
   });
 
-  it('Scenario: Given 10000 live membership checks when a new identity is verified then it throws the organization-unavailable error, and a cached identity still verifies', async t => {
-    // Pending checks are never pruned, so the cap is reached without waiting on the 5 s expiry.
+  it('Scenario: Given 10001 people whose membership is asked about at once when each is a member then all are verified', async t => {
     const gate = deferred();
     const world = fakes({ member: () => gate.promise });
     const sessions = live(t, world.deps);
-    const pending = [];
-    for (let index = 0; index < 10000; index++)
-      pending.push(sessions.verifiedSession(world.signIn(`member${index}`)));
-    await assert.rejects(sessions.verifiedSession(world.signIn('late')), error => {
-      assert.equal(error.status, 503);
-      assert.equal(error.code, 'organization_management_unavailable');
-      return true;
-    });
-    const cached = sessions.verifiedSession(world.signIn('member0'));
-    gate.resolve(true);
-    assert.equal((await cached).user.id, 'member0');
-    await Promise.all(pending);
-    assert.equal(world.state.memberCalls.length, 10000);
-  });
-
-  it('Scenario: Given an injected membership cap of 3 when a fourth identity is verified then it throws the organization-unavailable error, and a cached identity still verifies', async t => {
-    const gate = deferred();
-    const world = fakes({ member: () => gate.promise });
-    const sessions = live(t, { ...world.deps, membershipCap: 3 });
-    const pending = [0, 1, 2].map(index =>
+    const pending = Array.from({ length: 10001 }, (_, index) =>
       sessions.verifiedSession(world.signIn(`member${index}`)),
     );
-    // The refusal comes before any await, so it has settled by the next macrotask; a check that is not
-    // refused waits on the gate, and the race reports it instead of hanging.
-    const late = await Promise.race([
-      sessions.verifiedSession(world.signIn('late')).then(
-        () => 'verified',
-        error => error,
-      ),
-      new Promise(resolve => setImmediate(() => resolve('still pending'))),
-    ]);
-    assert.equal(late.status, 503, String(late));
-    assert.equal(late.code, 'organization_management_unavailable');
-    const cached = sessions.verifiedSession(world.signIn('member0'));
     gate.resolve(true);
-    assert.equal((await cached).user.id, 'member0');
-    await Promise.all(pending);
-    assert.equal(world.state.memberCalls.length, 3);
+    const verified = await Promise.all(pending);
+    assert.ok(verified.every((session, index) => session.user.id === `member${index}`));
+    assert.equal(world.state.memberCalls.length, 10001);
   });
 });
 

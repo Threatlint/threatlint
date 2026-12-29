@@ -42,10 +42,10 @@ it('leases workers for full HTTP and WebSocket lifetimes and keeps lifecycle pro
   };
   const workers = {
     async acquire() {
-      if (stats.capacity)
-        throw Object.assign(new Error('All profile workers are busy. Try again shortly.'), {
+      if (stats.uncleaned)
+        throw Object.assign(new Error('Not cleaned up yet. Try again shortly.'), {
           status: 503,
-          code: 'profile_capacity',
+          code: 'profile_not_cleaned_up',
           retryAfter: 30,
         });
       stats.active++;
@@ -129,11 +129,11 @@ it('leases workers for full HTTP and WebSocket lifetimes and keeps lifecycle pro
     ws.terminate();
     await closed;
     await eventually(() => stats.active === 0);
-    stats.capacity = true;
+    stats.uncleaned = true;
     const busy = await call('/api/agents');
     assert.equal(busy.status, 503);
     assert.equal(busy.headers.get('retry-after'), '30');
-    assert.equal((await busy.json()).code, 'profile_capacity');
+    assert.equal((await busy.json()).code, 'profile_not_cleaned_up');
   } finally {
     ws?.terminate();
     await web.close();
