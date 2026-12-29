@@ -397,6 +397,15 @@ The headless runner counts a close skipped because the AVIT was already closed a
 completed (`closed: true`). A close skipped because the AVIT changed is not
 completed: the AVIT stays open without this report, and the batch reports it.
 
+The Workbench skips the same AVITs. A review set, a retry of a kept review, **Close
+FP & tune Semgrep…** and a confirmed post of an uploaded report leave an AVIT that is
+already closed as it is, without a report or a work note, and show **Skipped** with
+the reason. "Closed" is read from the stored state as well as its label, so a renamed
+or translated label counts too, for `threatlint avit semgrep` as well. An AVIT whose
+repository was removed is skipped in the same way. **Close FP & tune Semgrep…** and a
+confirmed post read the AVIT once, before they write; the CLI, which review sets and
+retries use, reads it again under the lock.
+
 ### Credential redaction
 
 The reviewer is told never to print a credential; redaction enforces it. Before a
@@ -705,7 +714,9 @@ a write was lost, a gateway or ServiceNow returned HTTP 500, 502 or 504 to it, `
 reached its time limit or was stopped by a signal, or it crashed after attaching the
 report. A kept review is removed when its retry's update is on the AVIT: a false
 positive is attached and closed (or ServiceNow kept its state), or a true positive is
-attached and noted, even if `resolve` then failed. After any other outcome it stays kept
+attached and noted, even if `resolve` then failed. It is also removed when the retry finds
+the AVIT already closed: nothing is written, and the item shows **Skipped** with the
+reason. After any other outcome it stays kept
 with its latest error until you discard it or it expires. If it cannot be removed after
 its update reached ServiceNow, it is listed with Discard only, and the Workbench refuses
 to retry it; when even that mark cannot be saved, the refusal lasts only until the
@@ -723,7 +734,10 @@ error, is never retried.
 
 ## Workbench: report reader
 
-**Close FP & tune Semgrep…** calls `/api/servicenow/close-false-positive`.
+**Close FP & tune Semgrep…** calls `/api/servicenow/close-false-positive`. It closes
+the AVIT only when the saved report allows it (see
+[Close a false positive](integrations.md#close-a-false-positive)), and answers
+`skipped` with the reason when the AVIT is already closed.
 The separate `/api/semgrep/false-positive/{matches,ignore}` endpoints re-match
 findings server-side. This is a separate Workbench path, not the queue orchestrator.
 

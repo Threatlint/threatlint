@@ -2,8 +2,8 @@
 
 /**
  * Acting on FP-review verdicts: close a ServiceNow AVIT as a false positive with the report attached,
- * then tune Semgrep so the same finding stays quiet. Both act only on findings the findings reviewer marked
- * FALSE POSITIVE, and only after the user confirms in the UI. Credentials and tokens are used per
+ * then tune Semgrep so the same finding stays quiet. Both act only on findings that closingDecision
+ * (finding-disposition.cjs) allows, and only after the user confirms in the UI. Credentials and tokens are used per
  * request and never stored.
  *
  * Every write to ServiceNow, Semgrep or SonarQube here respects review sets (manual-writes.cjs): it is refused with
@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const { requireDocument } = require('../report-document.cjs');
 const { field } = require('../reports.cjs');
 const { canonicalAgentId } = require('../agents.cjs');
+const { closingDecisionForAll, closingFacts } = require('../finding-disposition.cjs');
 const { handle, HttpError } = require('../http.cjs');
 const { OWN_WORK } = require('../work-scope.cjs');
 const servicenow = require('../servicenow.cjs');
@@ -36,14 +37,20 @@ const FINDINGS_REVIEWER = 'appsec-findings-reviewer';
 const NO_ORIGIN =
   'The library does not keep which scanner this finding came from, so it cannot be tuned from a working copy. Its owner can tune it from the original report.';
 const AVIT_TOKEN = /\bAVIT\d{7,15}\b/g;
+const REFERENCES =
+  /(?<![\w-])(?:[Aa][Vv][Ii][Tt]\d{7,15}|DOJO-\d{1,12}|SONAR-(?:HOTSPOT-)?[A-Za-z0-9_-]{6,64})(?![\w-])/g;
+const SONAR_ISSUE = /(?<![\w-])SONAR-(?:HOTSPOT-)?[A-Za-z0-9_-]{6,64}(?![\w-])/;
+const ORIGINAL_FINDING = 'Original finding|Original ID|Original finding ID';
+const REFUSAL_STATUS = {
+  'not-found': 404,
+  'not-unique': 409,
+  'not-proven': 409,
+  conflicting: 409,
+};
 
 /** The AVIT a finding refers to, from its Original finding field, title, or body; exactly one is required. */
 function avitFor(finding) {
-  for (const text of [
-    field(finding.body, 'Original finding|Original ID|Original finding ID'),
-    finding.title,
-    finding.body,
-  ]) {
+  for (const text of [field(finding.body, ORIGINAL_FINDING), finding.title, finding.body]) {
     const found = [
       ...new Set(
         String(text || '')
@@ -58,6 +65,45 @@ function avitFor(finding) {
       );
   }
   throw new HttpError(`${finding.id} does not reference an AVIT number`);
+}
+
+/** The Original finding as it is written: a SonarQube key may contain an underscore. */
+const originalOf = finding => field(finding.body, ORIGINAL_FINDING, { verbatim: true });
+
+/** The scanner that a finding or its report names, in lower case; '' when neither does. */
+const scannerOf = (report, finding) =>
+  (
+    field(finding.body, 'Scanner origin') ||
+    (report.source?.tool === 'sonar' ? 'sonarqube' : report.source?.scanner) ||
+    ''
+  ).toLowerCase();
+
+/** The SonarQube issue that tuning a finding changes, or null when none is recorded. */
+const sonarIssueOf = (report, finding) =>
+  SONAR_ISSUE.exec(originalOf(finding))?.[0] ||
+  (report.source?.tool === 'sonar' ? report.source.reference : null);
+
+/** The AVIT and scanner references in a text, in upper case: a reference is the same in any case. */
+const referencesIn = text =>
+  (text.match(REFERENCES) || []).map(reference => reference.toUpperCase());
+
+/**
+ * Whether another finding of a report is about a record of `finding`. Only its original IDs, before the first semicolon,
+ * name them: the rule, the scanner (sonar-scanner 5.0) and the path that follow are no records. The reference of the
+ * report, the issue that tuning a SonarQube finding would change, and `avit`, the one about to be closed, are records too.
+ */
+function sharesRecord(report, finding, avit) {
+  const issue = /sonarqube/.test(scannerOf(report, finding)) && sonarIssueOf(report, finding);
+  const reference = String(report.source?.reference || '');
+  const records = new Set(referencesIn(originalOf(finding).split(';')[0]));
+  for (const record of [issue, avit]) if (record) records.add(String(record).toUpperCase());
+  return other => {
+    const original = originalOf(other);
+    return (
+      referencesIn(original.toUpperCase()).some(record => records.has(record)) ||
+      Boolean(reference && scanners.mentions(original, reference))
+    );
+  };
 }
 
 /** `manualWrites` (manual-writes.cjs) is the Workbench's; without it the routes get a lane and claims of their own. */
@@ -75,37 +121,44 @@ function registerTriageRoutes(
   const fetchImpl = integrations.fetchImpl;
   const tokenFor = integrations.semgrepToken || semgrep.semgrepToken;
 
-  function falsePositive(reportId, findingId) {
+  /**
+   * The finding that the person chose, when it and the other findings about its record may close something. With
+   * `closesAvit`, that is also the AVIT that avitFor reads, which only the title or the text may name.
+   */
+  function falsePositive(reportId, findingId, { closesAvit = false } = {}) {
     const located = typeof reportId === 'string' ? reports.find(reportId) : null;
     if (!located) throw new HttpError('Report not found', 404);
     const { report } = located;
-    if (canonicalAgentId(report.agentId) !== FINDINGS_REVIEWER)
-      throw new HttpError('Only Finding Review reports can close AVITs or tune Semgrep');
-    const finding = reports.read(report).findings.find(item => item.id === findingId);
-    if (!finding) throw new HttpError('Finding not found in this report', 404);
-    if (finding.disposition !== 'FALSE POSITIVE')
-      throw new HttpError(
-        `${finding.id} is ${finding.disposition || 'not triaged'}, not FALSE POSITIVE`,
-      );
+    const { findings } = reports.read(report);
+    const matches = findings.filter(item => item.id === findingId);
+    const [finding] = matches;
+    let avit = null;
+    try {
+      if (closesAvit && finding) avit = avitFor(finding);
+    } catch {
+      /* it names no AVIT, or several: the route says so once the finding may close one */
+    }
+    const isAbout = finding ? sharesRecord(report, finding, avit) : () => false;
+    const others = findings.filter(item => item.id !== findingId && isAbout(item));
+    const decision = closingDecisionForAll({
+      agentId: canonicalAgentId(report.agentId),
+      matches: [...matches, ...others].map(closingFacts),
+    });
+    if (!decision.allowed)
+      throw new HttpError(decision.message, REFUSAL_STATUS[decision.reason] || 400);
     return { report, finding, session: located.session };
   }
 
   /** The scanner a false positive came from, in lower case; '' when nothing says it. */
   function originOf({ report, finding }) {
-    const origin =
-      field(finding.body, 'Scanner origin') ||
-      (report.source?.tool === 'sonar' ? 'sonarqube' : report.source?.scanner) ||
-      '';
+    const origin = scannerOf(report, finding);
     // The library keeps no scanner of a report, so a copy has only what the text of the finding says.
     if (!origin && report.copyOf) throw new HttpError(NO_ORIGIN, 409);
-    return origin.toLowerCase();
+    return origin;
   }
   /** The SonarQube issue that a false positive names, and the server it is changed on. */
   function sonarIssue({ report, finding }) {
-    const issue =
-      /\bSONAR-(?:HOTSPOT-)?[A-Za-z0-9_-]{6,64}\b/.exec(
-        field(finding.body, 'Original finding'),
-      )?.[0] || (report.source?.tool === 'sonar' ? report.source.reference : null);
+    const issue = sonarIssueOf(report, finding);
     if (!issue)
       throw new HttpError(
         'No exact SonarQube issue reference was recorded; supply a SonarQube export with issue keys',
@@ -414,7 +467,9 @@ function registerTriageRoutes(
   app.post(
     '/api/servicenow/close-false-positive',
     handle(async req => {
-      const { report, finding } = falsePositive(req.body?.reportId, req.body?.findingId);
+      const { report, finding } = falsePositive(req.body?.reportId, req.body?.findingId, {
+        closesAvit: true,
+      });
       const avit = avitFor(finding);
       // Before the lane is waited for: the review is for the organization that is open now.
       const organization = work.current();

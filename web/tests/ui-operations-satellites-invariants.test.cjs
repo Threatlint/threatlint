@@ -2065,6 +2065,31 @@ describe('Feature: ServiceNow posting from a scan import is confirmed', () => {
     },
   );
 
+  for (const [name, others, headline] of [
+    ['the only AVIT', [], 'Nothing was posted to AVIT1234567: it is already closed.'],
+    [
+      'one of two AVITs',
+      [{ action: 'closed', number: 'AVIT1234568' }],
+      'Posted to AVIT1234567. Some records were skipped; see below.',
+    ],
+  ])
+    it(`Scenario: Given ${name} is already closed, when the post returns, then the headline says so and not that it was posted cleanly`, async () => {
+      const skipped = {
+        action: 'skipped',
+        number: 'AVIT1234567',
+        detail: 'AVIT1234567 is already closed in ServiceNow (state Closed).',
+      };
+      const page = scanImportPage([
+        ['/api/servicenow/attach-review', response({ ok: true, actions: [skipped, ...others] })],
+      ]);
+      attachReview(page, review);
+      await page.post('AVIT1234567');
+      const [line, list] = page.node('scanimport-snow-result').children;
+      assert.equal(line.textContent, headline);
+      assert.match(line.className, /fp-status-warn/);
+      assert.equal(list.children[0].textContent, `skipped · AVIT1234567 · ${skipped.detail}`);
+    });
+
   it(
     'Scenario: Given Windows and POSIX workspace paths, when the workspace picker is filled, ' +
       'then each option shows the last folder name',

@@ -34,7 +34,7 @@ const MAX_WARNING = 500;
  * @property {true} [verdict] Only on a confirmed AVIT verdict post, which a retry cannot redo
  * @property {true} [mapping] Only on a verdict post of a finding-id=AVIT mapping (through the API or an
  *   MCP client), which is posted again the same way: Post to ServiceNow… posts to one record
- * @property {'pending'|'uploading'|'succeeded'|'failed'} state
+ * @property {'pending'|'uploading'|'succeeded'|'failed'|'skipped'} state skipped: every record was
  * @property {UploadRecord[]} records
  * @property {string} message One line for the UI: "Uploaded to …." or "Not uploaded to …: <reason>"
  * @property {number} attempts
@@ -46,9 +46,10 @@ const MAX_WARNING = 500;
  * One record of an upload. url, attachments and removed follow a success; step, upstreamStatus and
  * code follow a failure that carries them. A record whose report was attached before a later step
  * failed (its one-page summary, or an AVIT's verdict) succeeded with that step's outcome as warning.
+ * A verdict post leaves an AVIT that is already closed as it is: that record is skipped, message says why.
  * @typedef {object} UploadRecord
  * @property {string} number
- * @property {'pending'|'uploading'|'succeeded'|'failed'} state
+ * @property {'pending'|'uploading'|'succeeded'|'failed'|'skipped'} state
  * @property {string} [url]
  * @property {string[]} [attachments]
  * @property {number} [removed]
@@ -190,6 +191,17 @@ function trackUpload(
         }),
       });
     },
+    /** Nothing was sent to the record, and nothing is left to do for it; action.detail says why. */
+    skipped(number, action) {
+      commit({
+        records: replace(number, {
+          state: 'skipped',
+          ...(httpsUrl(action.url) ? { url: action.url } : {}),
+          message: text(action.detail),
+          finishedAt: Date.now(),
+        }),
+      });
+    },
     /**
      * A step failed for the record: the error's message, step, upstream status and code are kept. The
      * record failed, unless the report was attached before the step (then it succeeded with a warning).
@@ -211,18 +223,20 @@ function trackUpload(
       });
     },
     /**
-     * Ends the attempt: succeeded when every record has the report, else failed; extra persists with
-     * it. The line names the records uploaded, "Uploaded to X, but <warning>" for each whose later step
-     * failed, and the reason of those not uploaded.
+     * Ends the attempt: failed when a record failed, skipped when every record was, else succeeded; extra
+     * persists with it. The line names the records uploaded, "Uploaded to X, but <warning>" for each whose
+     * later step failed, and the reason of those skipped or not uploaded.
      */
     finish(extra = {}) {
       const succeeded = upload.records.filter(item => item.state === 'succeeded');
-      const failed = upload.records.filter(item => item.state !== 'succeeded');
+      const skipped = upload.records.filter(item => item.state === 'skipped');
+      const failed = upload.records.filter(item => !['succeeded', 'skipped'].includes(item.state));
       const complete = succeeded.filter(item => !item.warning);
       const lines = [];
       if (complete.length) lines.push(`Uploaded to ${listOf(complete.map(item => item.number))}.`);
       for (const item of succeeded.filter(record => record.warning))
         lines.push(`Uploaded to ${item.number}, but ${item.warning}`);
+      for (const item of skipped) lines.push(`Not uploaded to ${item.number}: ${item.message}`);
       if (failed.length) {
         const reasonOf = item =>
           reasons.get(item.number) ||
@@ -238,7 +252,11 @@ function trackUpload(
       }
       commit(
         {
-          state: failed.length ? 'failed' : 'succeeded',
+          state: failed.length
+            ? 'failed'
+            : skipped.length && !succeeded.length
+              ? 'skipped'
+              : 'succeeded',
           message: lines.join(' '),
           finishedAt: Date.now(),
         },

@@ -10,6 +10,7 @@ const { createManagementStore } = require('../lib/integration-management.cjs');
 const trackers = require('../lib/issue-trackers.cjs');
 const { registerManagementRoutes } = require('../lib/routes/management.cjs');
 const { parseReport } = require('../lib/reports.cjs');
+const { templateFinding } = require('./helpers/finding-review-template.cjs');
 
 const github = {
   provider: 'github-issues',
@@ -388,6 +389,12 @@ test('create is serialized and idempotent; proof gates closure and upstream stat
     provider.requests.some(item => item.method === 'PATCH'),
     false,
   );
+  const agentId = 'appsec-findings-reviewer';
+  const template = templateFinding({ id: 'F-001', original: 'example/application#7' });
+  fixture.reports.set('fp-report', {
+    report: { id: 'fp-report', agentId, label: 'Review' },
+    parsed: parseReport(`# Finding Review\n\n${template}`, agentId),
+  });
   const closed = await fixture.call(`/findings/${row.id}/close`, {
     reportId: 'fp-report',
     findingId: 'F-001',
@@ -432,18 +439,45 @@ test('imported tickets require a scoped exact proof and cannot reclassify a pre-
   const connectionId = (await fixture.call('/connections', github)).body.connection.id;
   const imported = await fixture.call('/findings/import', { connectionId, ids: ['7'] }),
     row = imported.body.findings[0];
-  fixture.reports.set('unverified', report('unverified', 'example/application#7'));
-  fixture.reports.get('unverified').parsed.findings[0].unverified = true;
-  assert.equal(
-    (
-      await fixture.call(`/findings/${row.id}/close`, {
-        reportId: 'unverified',
-        findingId: 'F-001',
-        confirm: true,
-      })
-    ).status,
-    409,
-  );
+  const original = 'example/application#7';
+  const template = options => templateFinding({ original, ...options });
+  for (const [id, text, status, message] of [
+    [
+      'open',
+      template({ extra: '**Validation status**: UNVERIFIED' }),
+      409,
+      /is TRUE POSITIVE, not/,
+    ],
+    [
+      'open-in-a-later-line',
+      template({ extra: '**Decision basis**: source\n**Validation status**: UNVERIFIED' }),
+      409,
+      /open question/,
+    ],
+    ['conflicting', template({ extra: '**Verdict**: TRUE POSITIVE' }), 409, /conflicting/],
+    [
+      'another',
+      template() +
+        template({
+          id: 'FR-002',
+          original: `${original}; rule.y; b.js:9`,
+          disposition: 'TRUE POSITIVE',
+        }),
+      409,
+      /^FR-002 is TRUE POSITIVE, .* about the same record$/,
+    ],
+  ]) {
+    const agentId = 'appsec-findings-reviewer';
+    const parsed = parseReport(`# Finding Review\n\n${text}`, agentId);
+    fixture.reports.set(id, { report: { id, agentId, label: 'Review' }, parsed });
+    const answer = await fixture.call(`/findings/${row.id}/close`, {
+      reportId: id,
+      findingId: 'FR-001',
+      confirm: true,
+    });
+    assert.equal(answer.status, status, id);
+    assert.match(answer.body.error, message, id);
+  }
   provider.setClosed();
   assert.equal(
     (

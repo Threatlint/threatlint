@@ -4288,6 +4288,24 @@
        "type": null
       },
       {
+       "choices": [
+        "FALSE POSITIVE",
+        "TRUE POSITIVE"
+       ],
+       "default": null,
+       "dest": "expect_disposition",
+       "flags": [
+        "--expect-disposition"
+       ],
+       "help": "Change nothing unless the report reads as this verdict (the verdict the caller confirmed)",
+       "hidden": false,
+       "kind": "StoreAction",
+       "metavar": null,
+       "nargs": null,
+       "required": false,
+       "type": null
+      },
+      {
        "choices": null,
        "default": null,
        "dest": "document",
@@ -9159,6 +9177,24 @@
        "metavar": null,
        "nargs": null,
        "required": true,
+       "type": null
+      },
+      {
+       "choices": [
+        "FALSE POSITIVE",
+        "TRUE POSITIVE"
+       ],
+       "default": null,
+       "dest": "expect_disposition",
+       "flags": [
+        "--expect-disposition"
+       ],
+       "help": "Change nothing unless the report reads as this verdict (the verdict the caller confirmed)",
+       "hidden": false,
+       "kind": "StoreAction",
+       "metavar": null,
+       "nargs": null,
+       "required": false,
        "type": null
       },
       {

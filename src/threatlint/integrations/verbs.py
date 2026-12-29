@@ -19,6 +19,7 @@ import os
 import sys
 
 from threatlint import report_document, servicenow as sn
+from threatlint.finding_review import DISPOSITIONS
 from threatlint.integrations.common import IntegrationError, save_config, saved_config, verdict_for
 from threatlint.kernel import secret_box
 
@@ -74,6 +75,11 @@ def add_parsers(sub, integration, *, help_text: str) -> None:
         "--report",
         required=True,
         help="FP review report (Markdown) naming the finding in Original finding",
+    )
+    resolve.add_argument(
+        "--expect-disposition",
+        choices=DISPOSITIONS,
+        help="Change nothing unless the report reads as this verdict (the verdict the caller confirmed)",
     )
     integration.add_resolve_arguments(resolve)
     resolve.add_argument(
@@ -267,6 +273,12 @@ def cmd_resolve(integration, args) -> int:
     with open(os.path.expanduser(args.report), encoding="utf-8") as handle:
         markdown = handle.read()
     verdict = verdict_for(markdown, reference)
+    expected = getattr(args, "expect_disposition", None)
+    if expected and verdict["disposition"] != expected:
+        raise IntegrationError(
+            f"The report reads as {verdict['disposition']}, not as the expected {expected}. "
+            "Nothing was changed; review the finding again"
+        )
     print(
         f"  {reference} : {verdict['id']} · {verdict['disposition']} ({verdict['confidence'] or 'confidence not stated'}) · {verdict['title']}"
     )

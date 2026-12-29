@@ -1308,6 +1308,8 @@
         `${avit}: ServiceNow updated, but the kept review could not be removed. Discard it; do not retry it.`,
         'warning',
       );
+    // Another writer closed the AVIT first: nothing was written, and nothing is left to retry.
+    else if (event.stage === 'skipped') toast(`${avit}: ${detail}`, 'warning');
     else if (event.updated === true)
       // Updated, with what followed it when that was not plain done (a fix not validated warns).
       toast(

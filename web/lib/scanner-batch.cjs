@@ -9,7 +9,8 @@
  * Nothing is written back during the run. Posting is a separate, explicit call per finding
  * (POST /api/scanners/:tool/resolve with {confirm: true}, or the MCP post) that runs `threatlint dojo|sonar resolve
  * --yes`. A post is a write outside review sets (manual-writes.cjs): refused while a set is reviewing that finding,
- * and run in the Workbench's update lane.
+ * and run in the Workbench's update lane. A false positive is posted only when closingDecision
+ * (finding-disposition.cjs) allows it, and the CLI, which reads the report again, is told the disposition to expect.
  * The checkout is deleted as soon as the report is written.
  *
  * Source control: only `<tool> checkout` gets the Workbench's hand-off (integrations.scmCredentials(),
@@ -35,6 +36,8 @@ const path = require('node:path');
 const { AGENTS, canonicalAgentId } = require('./agents.cjs');
 const { runModel, plannedSettings, runSettings, buildUserMessage } = require('./pipeline.cjs');
 const { requireOrganization } = require('./organization-model.cjs');
+const { closingDecisionForAll, closingFacts } = require('./finding-disposition.cjs');
+const { field } = require('./reports.cjs');
 const { HttpError } = require('./http.cjs');
 const scanners = require('./scanners.cjs');
 const { runCli } = require('./python-cli.cjs');
@@ -540,18 +543,35 @@ function createScannerBatch({
     const { report } = located;
     if (canonicalAgentId(report.agentId) !== AGENT_ID)
       throw new HttpError('Only Finding Review reports can be posted');
-    const finding = reports
+    // Verbatim: an issue key of SonarQube may contain an underscore.
+    const originalOf = item => field(item.body, 'Original finding', { verbatim: true });
+    const matches = reports
       .read(report)
-      .findings.find(item =>
-        scanners.mentions(item.body.match(/Original finding\W*:\s*(.+)/i)?.[1] || '', reference),
-      );
+      .findings.filter(item => scanners.mentions(originalOf(item), reference));
+    const [finding] = matches;
     if (!finding)
       throw new HttpError(`The report has no finding whose Original finding is ${reference}`);
+    if (matches.some(item => item.disposition === 'FALSE POSITIVE')) {
+      const decision = closingDecisionForAll({
+        agentId: AGENT_ID,
+        matches: matches.map(closingFacts),
+      });
+      if (!decision.allowed) throw new HttpError(decision.message, 409);
+    }
     if (!['TRUE POSITIVE', 'FALSE POSITIVE'].includes(finding.disposition))
       throw new HttpError(`${finding.id} has no TRUE POSITIVE / FALSE POSITIVE disposition`);
     const document = reportDocument(report);
     if (spec.attachments && !document) throw new HttpError(DOCUMENT_UNAVAILABLE, 409);
-    const args = [spec.id, 'resolve', reference, '--report', report.mdPath, '--yes'];
+    const args = [
+      spec.id,
+      'resolve',
+      reference,
+      '--report',
+      report.mdPath,
+      '--expect-disposition',
+      finding.disposition,
+      '--yes',
+    ];
     if (document) args.push('--pdf', document.path);
     if (spec.id === 'dojo' && body.semgrep === false && report.source?.semgrep)
       throw new HttpError(

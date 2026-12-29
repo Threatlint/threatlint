@@ -1,0 +1,17 @@
+[
+  {"state": "3", "closed": true},
+  {"state": " 3 ", "closed": true},
+  {"state": "Closed", "closed": true},
+  {"state": "closed", "closed": true},
+  {"state": " CLOSED ", "closed": true},
+  {"state": "Closed / False Positive", "closed": true},
+  {"state": "7", "closedValue": "7", "closed": true},
+  {"state": "Closed", "closedValue": "7", "closed": true},
+  {"state": "1", "closed": false},
+  {"state": "Open", "closed": false},
+  {"state": "", "closed": false},
+  {"state": null, "closed": false},
+  {"state": "30", "closed": false},
+  {"state": "Not closed", "closed": false},
+  {"state": "3", "closedValue": "7", "closed": false}
+]

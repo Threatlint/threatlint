@@ -9578,7 +9578,8 @@
                               "pending",
                               "uploading",
                               "succeeded",
-                              "failed"
+                              "failed",
+                              "skipped"
                             ]
                           },
                           "records": {
@@ -9824,7 +9825,8 @@
                             "pending",
                             "uploading",
                             "succeeded",
-                            "failed"
+                            "failed",
+                            "skipped"
                           ]
                         },
                         "records": {
@@ -10185,7 +10187,8 @@
                             "pending",
                             "uploading",
                             "succeeded",
-                            "failed"
+                            "failed",
+                            "skipped"
                           ]
                         },
                         "records": {
@@ -10317,7 +10320,7 @@
           "Scan report import"
         ],
         "summary": "Posts a finished import to ServiceNow.",
-        "description": "An AVIT gets the report and its verdict; an ISST or SCTASK record only gets the report.\n\nWrites to ServiceNow. An AVIT whose findings are all false positives is closed; any other AVIT gets a work note and stays open. Closing a code-scanner AVIT runs another model review and can tune Semgrep rules. Earlier ThreatLint report files on the record are replaced. When the import has no findings, an AVIT only gets the report.",
+        "description": "An AVIT gets the report and its verdict; an ISST or SCTASK record only gets the report.\n\nWrites to ServiceNow. An AVIT whose findings are all false positives is closed, when the import saved each of them once and with its proof; any other AVIT gets a work note and stays open. An AVIT to close that is already closed is skipped, with the reason in `detail`. Closing a code-scanner AVIT runs another model review and can tune Semgrep rules. Earlier ThreatLint report files on the record are replaced. When the import has no findings, an AVIT only gets the report.",
         "x-permission": "review",
         "x-uses-credential": true,
         "parameters": [
@@ -10528,7 +10531,7 @@
             "description": "The import or its report is gone. `avit_unreadable` or `review_ticket_unreadable`: the record cannot be read in ServiceNow."
           },
           "409": {
-            "description": "Triage is not done, an upload is running, there is no PDF report for an AVIT, or the verdicts are only in the report. The report has no finding to summarize, the same report is already being attached, no copy of it can be attached, or ServiceNow has several possible ISST tables. `record_in_review_set`: a running review set holds the record. `avit_review_blocked`: the code-scanner review was blocked. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended."
+            "description": "A false positive of the import may not close anything: the import has its id more than once, or was saved before a proof was required. Triage is not done, an upload is running, there is no PDF report for an AVIT, or the verdicts are only in the report. The report has no finding to summarize, the same report is already being attached, no copy of it can be attached, or ServiceNow has several possible ISST tables. `record_in_review_set`: a running review set holds the record. `avit_review_blocked`: the code-scanner review was blocked. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended."
           },
           "412": {
             "description": "A code-scanner false positive has no supported provider."
@@ -10703,7 +10706,7 @@
             "description": "The import or its report is gone. `finding_unreadable`: the finding cannot be read in the tool."
           },
           "409": {
-            "description": "Triage is not done, the verdicts are only in the report, or DefectDojo has no PDF report to attach or no finding to summarize. `record_in_review_set`: a running review set holds the finding. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended."
+            "description": "A false positive of the import may not close anything: the import has its id more than once, or was saved before a proof was required. Triage is not done, the verdicts are only in the report, or DefectDojo has no PDF report to attach or no finding to summarize. `record_in_review_set`: a running review set holds the finding. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended."
           },
           "412": {
             "description": "The tool is not connected."
@@ -11590,7 +11593,7 @@
             "description": "The report is unknown."
           },
           "409": {
-            "description": "DefectDojo has no PDF report to attach. `record_in_review_set`: a running review set holds the finding. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended."
+            "description": "The report calls the finding a false positive and may not close it: another finding for the reference is not a proven false positive, the finding id is there more than once, the dispositions conflict, or the review left an open question. DefectDojo has no PDF report to attach. `record_in_review_set`: a running review set holds the finding. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended."
           },
           "412": {
             "description": "The tool is not connected."
@@ -11653,13 +11656,13 @@
             }
           },
           "400": {
-            "description": "The report is not a Finding Review, or the finding is not a false positive."
+            "description": "The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question."
           },
           "404": {
             "description": "The report or finding is unknown."
           },
           "409": {
-            "description": "No exact SonarQube issue is recorded, or a working copy does not say which scanner the finding came from."
+            "description": "The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. No exact SonarQube issue is recorded, or a working copy does not say which scanner the finding came from."
           },
           "412": {
             "description": "SonarQube is not connected."
@@ -11776,13 +11779,13 @@
             }
           },
           "400": {
-            "description": "The change is not confirmed. The report is not a Finding Review, or the finding is not a false positive."
+            "description": "The change is not confirmed. The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question."
           },
           "404": {
             "description": "The report or finding is unknown. `finding_unreadable`: SonarQube has no such issue, or the token cannot read it."
           },
           "409": {
-            "description": "The finding has no exact rule and file, a working copy does not say which scanner it came from, the SonarQube issue or server is not the confirmed one, or the scanner is not supported here. `record_in_review_set`: a running review set holds the issue."
+            "description": "The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. The finding has no exact rule and file, a working copy does not say which scanner it came from, the SonarQube issue or server is not the confirmed one, or the scanner is not supported here. `record_in_review_set`: a running review set holds the issue."
           },
           "412": {
             "description": "SonarQube is not connected."
@@ -11939,7 +11942,7 @@
           "False positive handling"
         ],
         "summary": "Closes the AVIT that a false positive refers to, with the report attached.",
-        "description": "The AVIT number is read from the finding.\n\nWrites to ServiceNow at once: this route has no `confirm` field, so ask the user first. It replaces earlier ThreatLint report files, adds a work note and closes the AVIT. For a code-scanner AVIT it runs another model review, which can tune Semgrep rules and can end with a different verdict.",
+        "description": "The AVIT number is read from the finding.\n\nWrites to ServiceNow at once: this route has no `confirm` field, so ask the user first. It replaces earlier ThreatLint report files, adds a work note and closes the AVIT. An AVIT that is already closed is skipped: nothing is attached or changed. For a code-scanner AVIT it runs another model review, which can tune Semgrep rules and can end with a different verdict.",
         "x-permission": "review",
         "x-uses-credential": true,
         "requestBody": {
@@ -12045,7 +12048,7 @@
         },
         "responses": {
           "200": {
-            "description": "`avit`, `disposition`, `action` (`closed`, or `close not applied` when ServiceNow kept it open), `closed` and `attachments`; usually also `url`, `state` and `substate`. A code-scanner AVIT returns `detail` and `tuned` instead of those.",
+            "description": "`avit`, `disposition`, `action` (`closed`, or `close not applied` when ServiceNow kept it open, or `skipped` when it was already closed, with the reason in `detail`), `closed` and `attachments`; usually also `url`, `state` and `substate`. A code-scanner AVIT returns `detail` and `tuned` instead of those.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12062,7 +12065,8 @@
                       "enum": [
                         "closed",
                         "close not applied",
-                        "noted"
+                        "noted",
+                        "skipped"
                       ]
                     },
                     "closed": {
@@ -12104,13 +12108,13 @@
             }
           },
           "400": {
-            "description": "The report is not a Finding Review, or the finding is not a false positive, or it does not name exactly one AVIT. Also when there are no ServiceNow credentials or a model setting is not valid."
+            "description": "The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question, or it does not name exactly one AVIT. Also when there are no ServiceNow credentials or a model setting is not valid."
           },
           "404": {
             "description": "The report or finding is unknown. `avit_unreadable`: the AVIT cannot be read in ServiceNow."
           },
           "409": {
-            "description": "The PDF report is missing, or the report has no finding to summarize. `record_in_review_set`: a running review set holds the AVIT. `avit_review_blocked`: the code-scanner review was blocked."
+            "description": "The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. The PDF report is missing, or the report has no finding to summarize. `record_in_review_set`: a running review set holds the AVIT. `avit_review_blocked`: the code-scanner review was blocked. Also when the AVIT changed during that review."
           },
           "412": {
             "description": "A code-scanner AVIT has no supported provider."
@@ -12283,13 +12287,16 @@
             }
           },
           "400": {
-            "description": "The report is not a Finding Review, or the finding is not a false positive, or `target` is not valid. The token cannot access `deployment`, or it can access several and none is chosen."
+            "description": "The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question, or `target` is not valid. The token cannot access `deployment`, or it can access several and none is chosen."
           },
           "403": {
             "description": "The Semgrep token in Parameter Store cannot be read."
           },
           "404": {
             "description": "The report or finding is unknown."
+          },
+          "409": {
+            "description": "The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior."
           },
           "412": {
             "description": "No Semgrep token is configured, or the configured AWS region is not valid."
@@ -12438,7 +12445,7 @@
             }
           },
           "400": {
-            "description": "The report is not a Finding Review, or the finding is not a false positive, `target` is not valid, or more than 50 matching ids are sent. The token cannot access `deployment`, or it can access several and none is chosen."
+            "description": "The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question, `target` is not valid, or more than 50 matching ids are sent. The token cannot access `deployment`, or it can access several and none is chosen."
           },
           "403": {
             "description": "The Semgrep token in Parameter Store cannot be read."
@@ -12447,7 +12454,7 @@
             "description": "The report or finding is unknown."
           },
           "409": {
-            "description": "None of the ids still match. `record_in_review_set`: a running review set holds the finding's AVIT."
+            "description": "The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. None of the ids still match. `record_in_review_set`: a running review set holds the finding's AVIT."
           },
           "412": {
             "description": "No Semgrep token is configured, or the configured AWS region is not valid."

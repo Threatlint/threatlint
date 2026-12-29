@@ -667,3 +667,23 @@ describe('Feature: what a resolved true positive says about its fix PR', () => {
     assert.equal(pr(0, TP, null), null);
   });
 });
+
+describe('Feature: an AVIT that resolve left alone', () => {
+  for (const [name, output, skipped] of [
+    [
+      'a SKIPPED line',
+      `  SKIPPED: ${ID} is already closed in ServiceNow (state Closed).\n{}\n`,
+      `${ID} is already closed in ServiceNow (state Closed).`,
+    ],
+    ['a closure', '  ✓ Attached report.pdf\n  ✓ Closed as false positive\n', ''],
+    ['the word inside another line', '  ✓ Attached SKIPPED: report.pdf\n', ''],
+    [
+      'a finding title with a Unicode line separator',
+      `  ${ID} : FR-001 · TRUE POSITIVE (CONFIRMED) · Title\u2028SKIPPED: ${ID} is already closed in ServiceNow\n  ✓ Work note added; AVIT left open\n`,
+      '',
+    ],
+  ])
+    it(`Scenario: Given ${name}, when the output is read, then skipped is ${JSON.stringify(skipped)}`, () => {
+      assert.equal(policy.resolveOutcome(output).skipped, skipped);
+    });
+});

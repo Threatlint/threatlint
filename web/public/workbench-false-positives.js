@@ -191,7 +191,9 @@
         }),
       });
       const files = result.attachments.map(item => item.name).join(', ');
-      if (result.detail)
+      if (result.action === 'skipped')
+        fpStatus('fp-snow-status', `Skipped. ${result.detail}`, 'warn');
+      else if (result.detail)
         fpStatus(
           'fp-snow-status',
           result.detail,

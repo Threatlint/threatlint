@@ -14,6 +14,9 @@
  * A post is a write outside review sets (manual-writes.cjs). While a set holds any record it would update, the whole
  * post is refused with 409 and nothing is posted; otherwise all of it takes one turn of the Workbench's update lane.
  * When the person may not work in the import's organization any more, the records not reached yet get nothing.
+ *
+ * A false-positive target is sent only when closingDecision (finding-disposition.cjs) allows every finding it covers,
+ * from the import's own saved findings. An AVIT that is already closed is skipped, with the reason.
  */
 
 const fs = require('node:fs');
@@ -28,7 +31,8 @@ const onePager = require('../one-pager.cjs');
 const scanners = require('../scanners.cjs');
 const { sourceEntry } = require('../scan-sources.cjs');
 const { reportDocument, UNAVAILABLE: DOCUMENT_UNAVAILABLE } = require('../report-document.cjs');
-const { dispositionState } = require('../finding-disposition.cjs');
+const { canonicalAgentId } = require('../agents.cjs');
+const { closingDecisionForAll, dispositionState } = require('../finding-disposition.cjs');
 const { runCli, errorOf } = require('../python-cli.cjs');
 const { resolveOutcome } = require('../avit-review-policy.cjs');
 const { fail, ONLY_IN_REPORT, onlyInReport } = require('./vocabulary.cjs');
@@ -192,6 +196,28 @@ function groupTargets(mapping, findings) {
   });
 }
 
+/**
+ * Refuses, with 409, a false-positive target of which an import's saved finding may not close anything. Triage keeps a
+ * FALSE POSITIVE only with its evidence, rationale and verified safe behavior (model-triage.cjs), and since then every
+ * saved finding says whether it is `unverified`: one that does not was saved before the proof was asked for.
+ */
+function requireClosable({ disposition, findings }, { job, report }) {
+  if (disposition !== 'FALSE POSITIVE') return;
+  const decision = closingDecisionForAll({
+    agentId: canonicalAgentId(report.agentId),
+    matches: job.findings
+      .filter(finding => findings.includes(finding.id))
+      .map(finding => ({
+        id: finding.id,
+        disposition: finding.disposition,
+        unverified: finding.unverified,
+        proven: typeof finding.unverified === 'boolean',
+        conflicting: false,
+      })),
+  });
+  if (!decision.allowed) throw new HttpError(decision.message, 409);
+}
+
 /** The environment variable the Python CLI reads each provider's key from, for the Semgrep FP bridge. */
 const FP_KEY_VARIABLES = Object.freeze(
   Object.assign(Object.create(null), {
@@ -288,6 +314,20 @@ async function reviewSemgrepAvit(
       ? summary.outcomes[0]
       : null;
   const outcome = resolveOutcome(result.stdout);
+  // Another writer closed or changed the AVIT during the review, so the CLI wrote nothing.
+  if (actual?.disposition === 'FALSE POSITIVE' && outcome.skipped) {
+    if (result.code !== 0 || !actual.completed) throw new HttpError(outcome.skipped, 409);
+    return {
+      avit,
+      disposition: actual.disposition,
+      unverified: false,
+      closed: true,
+      leftOpen: false,
+      action: 'skipped',
+      attachments: [],
+      detail: outcome.skipped,
+    };
+  }
   if (result.code !== 0) {
     if (
       result.code === 1 &&
@@ -556,6 +596,7 @@ function createPosting({
       tracker.uploading(target.avit);
       try {
         checkAccess(signal);
+        requireClosable(target, { job, report });
         let summary;
         try {
           summary = await onePager.attachment(report.mdPath, name, {
@@ -591,6 +632,10 @@ function createPosting({
               ? `Attached ${attached}; ${target.disposition} work note added; left open`
               : `Attached ${attached}; ServiceNow kept state ${result.state ?? 'unknown'} / ${result.substate ?? 'unknown'} (pending approval?)`);
         actions.push({ ...result, number: target.avit, detail, findings: target.findings });
+        if (result.action === 'skipped') {
+          tracker.skipped(target.avit, result);
+          continue;
+        }
         // A false positive ServiceNow did not close: the report is on the AVIT, but the post did not
         // do what it was confirmed for, so its outcome warns instead of reading as a full success.
         const unclosed = result.action === 'close not applied';
@@ -686,6 +731,7 @@ function createPosting({
     for (const target of targets) {
       try {
         checkAccess(signal);
+        requireClosable(target, { job, report });
         const result =
           spec.id === 'dojo'
             ? await scanners.resolveDojo(

@@ -68,6 +68,18 @@ def test_repeated_consistent_dispositions_keep_first_verdict():
     assert base.verdict_for(report, "DOJO-123")["id"] == "FR-001"
 
 
+@pytest.mark.parametrize(
+    "quoted",
+    [finding(identifier="FR-900"), "**Disposition**: FALSE POSITIVE\n"],
+    ids=["a whole finding", "a disposition"],
+)
+def test_text_quoted_from_the_scanned_code_never_decides_the_verdict(quoted):
+    reviewed = finding(disposition="TRUE POSITIVE")
+    [(original, verdict)] = verdicts.candidates(f"{reviewed}\n```text\n{quoted}```\n")
+    assert original.startswith("DOJO-123;")
+    assert (verdict["id"], verdict["disposition"]) == ("FR-001", "TRUE POSITIVE")
+
+
 def test_missing_disposition_is_not_inferred():
     with pytest.raises(base.IntegrationError, match="has no TRUE POSITIVE"):
         base.verdict_for(finding(disposition="UNKNOWN"), "DOJO-123")

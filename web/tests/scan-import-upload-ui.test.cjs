@@ -416,6 +416,37 @@ describe('Feature: a report attached with a later step failed reads Uploaded, wi
   });
 });
 
+describe('Feature: an AVIT that is already closed reads Skipped, not failed', () => {
+  const AVIT = 'AVIT0000001';
+  const record = { number: AVIT, state: 'skipped', url: RECORD_URL, message: 'Already closed.' };
+  const skipped = uploadOf('skipped', [record], { trigger: 'manual', verdict: true });
+
+  it('Scenario: Given a post whose only AVIT was closed, when it is shown, then the pill reads SKIPPED with the reason and a link to the AVIT, and nothing is offered to retry', async () => {
+    const view = await shown(doneJob(skipped, { avit: AVIT }));
+    assert.deepEqual(
+      [view.pill, view.tone, view.message, view.links, view.retry, view.hint],
+      [
+        'SKIPPED',
+        'operations-pill is-stopped',
+        `Not uploaded to ${AVIT}: Already closed.`,
+        [RECORD_URL],
+        false,
+        null,
+      ],
+    );
+  });
+
+  it('Scenario: Given that import, when the history is listed, then its row says the AVIT was already closed', async () => {
+    const page = scanImportPage({ '/api/scan-import': response([doneJob(skipped)]) });
+    await settle(8);
+    const [row] = page.node('scanimport-history').children;
+    assert.equal(
+      [...row.querySelectorAll('p')].at(-1).textContent,
+      `Not uploaded to ${AVIT}: already closed in ServiceNow.`,
+    );
+  });
+});
+
 describe('Feature: the upload outcome is announced through a live region already in the page', () => {
   it('Scenario: Given index.html, when the upload panel is read, then its live region sits outside the hidden panel and the panel itself has no live region', () => {
     const html = publicSource('index.html');
