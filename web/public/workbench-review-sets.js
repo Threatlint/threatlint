@@ -43,10 +43,11 @@
     profile?.noConnection?.() || `The Workbench is not connected. ${then} once it reconnects.`;
   // Stacked in one column (styles.css), the pane sits below the whole list.
   const STACKED = '(max-width: 1000px)';
-  const ACTIVE = new Set(['expanding', 'searching', 'running', 'stopping']);
+  const ACTIVE = new Set(['waiting', 'expanding', 'searching', 'running', 'stopping']);
   const LIVE_REPORT = new Set(['queued', 'parsing', 'triaging']);
   // [pill label, .operations-pill state]
   const SET_STATUS = {
+    waiting: ['Waiting', ''],
     expanding: ['Expanding', 'is-running'],
     searching: ['Searching', 'is-running'],
     running: ['Reviewing', 'is-running'],
@@ -61,7 +62,7 @@
   };
   // Each kind of Workbench set: its monogram and name, the results its progress shows (each a
   // .seg-<result> segment, the result in kebab case), and the socket actions that fetch its log,
-  // stop it and dismiss it. Every kind counts towards the Workbench's set limit.
+  // stop it and dismiss it. Every kind counts towards the sets the Workbench runs at once.
   const SCANNER = {
     results: ['falsePositive', 'truePositive', 'ambiguous', 'error', 'skipped'],
     attach: 'scanner_batch_attach',
@@ -287,6 +288,7 @@
           : null,
       });
     }
+    set.view?.setWaiting(set.summary?.status === 'waiting');
     return set.view;
   }
   /** A set leaves this page: its row, its view and its stored log. */
@@ -514,6 +516,7 @@
       // A stop asked for before a reconnect may never have arrived: the summary says what holds.
       set.stopRequested = false;
       set.view?.setStopping(summary.status === 'stopping');
+      set.view?.setWaiting(summary.status === 'waiting');
       set.view?.setTitle(titleOf(set));
       // It finished while this page was away, or one of its findings was posted meanwhile: fetch
       // its final log.
@@ -537,6 +540,7 @@
     set.summary = summary;
     set.view?.setTitle(titleOf(set));
     if (summary.status === 'stopping') set.view?.setStopping(true);
+    if (before !== summary.status) set.view?.setWaiting(summary.status === 'waiting');
     if (before && before !== summary.status) changed(set, before);
     if (before !== summary.status) saveIndex();
     render();
@@ -562,6 +566,10 @@
     if (summary.status === 'stopping') {
       // This page's own stop is announced with its acknowledgement.
       if (!set.stopRequested) announce(`${name} is stopping.`);
+      return;
+    }
+    if (before === 'waiting' && ACTIVE.has(summary.status)) {
+      announce(`${name} has begun.`);
       return;
     }
     if (!ACTIVE.has(before) || ACTIVE.has(summary.status)) return;
@@ -690,7 +698,13 @@
       selectStarted(set);
     } else if ($('fpreview-error').textContent === NOT_CONFIRMED)
       $('fpreview-error').textContent = '';
-    announce(`${nameOf(set)} started.${note ? ` ${note}` : ''}`);
+    announce(`${startedText(set)}${note ? ` ${note}` : ''}`);
+  }
+  /** A set the Workbench took in begins at once, or waits while the most sets run. */
+  function startedText(set) {
+    return statusOf(set) === 'waiting'
+      ? `${spokenName(set)} is waiting for another review set to finish.`
+      : `${spokenName(set)} started.`;
   }
   function startFailed({ requestId, message }) {
     if (requestId && requestId !== lastRequest) return;
@@ -708,7 +722,7 @@
     if (typeof runId !== 'string' || !runId || !kind) return;
     const set = setFor(runId, kind);
     selectStarted(set);
-    announce(`${spokenName(set)} started.`);
+    announce(startedText(set));
     replyToScannerForm({ requestId, tool, runId, message: '' });
   }
   /** A DefectDojo or SonarQube start the Workbench refused: the form that sent it says why. */
@@ -956,6 +970,7 @@
     return parts.join(' · ');
   }
   function countsText(set, status, { total, done, results, groups }) {
+    if (status === 'waiting') return 'Waiting for another review set to finish';
     // A set that ended before it listed its records (its setup check failed, say) reviewed none
     // of them.
     if (total == null && !ACTIVE.has(status)) return 'Nothing reviewed';
@@ -1024,7 +1039,7 @@
       meta: [
         set.kind === 'servicenow' ? '' : kind.label,
         previewOf(set, summary, local),
-        clock(created) && `started ${clock(created)}`,
+        clock(created) && `${status === 'waiting' ? 'added' : 'started'} ${clock(created)}`,
       ]
         .filter(Boolean)
         .join(' · '),
@@ -1037,7 +1052,9 @@
         results: counts.results || {},
         keys: kind.results,
         indeterminate:
-          active && (status === 'expanding' || status === 'searching' || counts.total == null),
+          active &&
+          status !== 'waiting' &&
+          (status === 'expanding' || status === 'searching' || counts.total == null),
       },
       counts: countsText(set, status, counts),
       canStop: active && canReview(),
@@ -1249,21 +1266,26 @@
     }
     const entries = models();
     const newest = (a, b) => b.createdAt - a.createdAt;
-    const running = entries.filter(model => model.active).sort(newest);
+    // Running sets, then those that wait, in the order their turn comes.
+    const waits = model => model.status === 'waiting';
+    const waiting = entries.filter(waits).sort((a, b) => a.createdAt - b.createdAt);
+    const running = entries.filter(model => model.active && !waits(model)).sort(newest);
     const finished = entries.filter(model => !model.active).sort(newest);
     const focused = document.activeElement;
     const holder = focused
       ? [...rows.entries()].find(([, row]) => row.item.contains(focused))
       : null;
     const before = [...$('review-sets-running').children, ...$('review-sets-finished').children];
-    place($('review-sets-running'), running);
+    place($('review-sets-running'), [...running, ...waiting]);
     place($('review-sets-finished'), finished);
     for (const key of [...rows.keys()])
       if (!entries.some(model => model.key === key)) rows.delete(key);
     if (holder) keepFocus(focused, holder, before);
     dismissedHere.clear();
-    $('review-sets-running-count').textContent = String(running.length);
-    $('review-sets-running-group').hidden = !running.length;
+    const inProgress = running.length + waiting.length;
+    const queued = waiting.length ? ` · ${waiting.length} waiting` : '';
+    $('review-sets-running-count').textContent = `${running.length}${queued}`;
+    $('review-sets-running-group').hidden = !inProgress;
     $('review-sets-finished-count').textContent = String(finished.length);
     $('review-sets-finished-group').hidden = !finished.length;
     $('review-sets-clear').hidden = !canReview();
@@ -1271,14 +1293,17 @@
     if (selected === 'new') $('review-sets-new').setAttribute('aria-current', 'true');
     else $('review-sets-new').removeAttribute('aria-current');
     const count = $('fpreview-nav-count');
-    count.textContent = String(running.length);
-    count.hidden = !running.length;
-    count.setAttribute('aria-label', `${plural(running.length, 'review set')} running`);
+    count.textContent = String(inProgress);
+    count.hidden = !inProgress;
+    count.setAttribute(
+      'aria-label',
+      `${plural(running.length, 'review set')} running${queued.replace(' ·', ',')}`,
+    );
     if (limits) {
-      // Scan imports have their own queue; every other kind counts towards the set limit.
+      // Scan imports have their own queue; every other kind counts towards the sets that run at once.
       const counted = running.filter(model => model.kind !== 'report').length;
       $('review-sets-limits').textContent =
-        `${counted} of ${limits.sets} ServiceNow, DefectDojo and SonarQube sets running · ${plural(limits.slots, 'review slot')} shared by all sets`;
+        `${counted} of ${limits.sets} ServiceNow, DefectDojo and SonarQube sets running${queued} · ${plural(limits.slots, 'review slot')} shared by all sets`;
     }
     if (selected.startsWith('report:')) showPane();
   }

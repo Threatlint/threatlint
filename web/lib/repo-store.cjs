@@ -108,4 +108,60 @@ function createRepositoryDirectory(prefix = 'threatlint-', options = {}) {
   return filesystem.mkdtempSync(path.join(options.temporary || os.tmpdir(), prefix));
 }
 
-module.exports = { repoStoreBase, createRepositoryDirectory, mountedStorageDirectory };
+/**
+ * What tells whether two workspaces are one folder: its real path. Of a folder that is missing it is the real path of the
+ * nearest parent there is and the rest as it was named, so a folder keeps its key when it goes, and two missing ones
+ * beside each other are not taken for one.
+ */
+function folderKey(folder) {
+  const missing = [];
+  for (let found = path.resolve(folder); ; found = path.dirname(found)) {
+    try {
+      return path.join(fs.realpathSync(found), ...missing);
+    } catch {
+      if (path.dirname(found) === found) return path.resolve(folder);
+      missing.unshift(path.basename(found));
+    }
+  }
+}
+
+/** Whether an error says that a file or folder is not there. */
+const isMissing = error => ['ENOENT', 'ENOTDIR'].includes(error.code);
+
+/** The real path of a folder or, when it is missing, of the nearest parent there is; null when nothing of it exists. */
+function nearestReal(folder) {
+  for (let found = path.resolve(folder); ; found = path.dirname(found)) {
+    try {
+      return fs.realpathSync.native(found);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+      if (path.dirname(found) === found) return null;
+    }
+  }
+}
+
+/**
+ * Whether folder is `outer` or lies inside it, `outer` being a folder that exists. The file system answers, not the
+ * text: a link, another letter case and a short name of Windows lead to the same folder. A folder that is missing
+ * counts at its nearest parent. It throws when that cannot be read, and a caller that removes something then keeps it.
+ */
+function liesIn(folder, outer) {
+  const there = fs.realpathSync.native(outer);
+  const { dev, ino } = fs.statSync(there, { bigint: true });
+  for (let inner = nearestReal(folder); inner !== null; inner = path.dirname(inner)) {
+    if (inner === there) return true;
+    const info = fs.statSync(inner, { bigint: true });
+    if (info.dev === dev && info.ino === ino) return true;
+    if (path.dirname(inner) === inner) return false;
+  }
+  return false;
+}
+
+module.exports = {
+  repoStoreBase,
+  createRepositoryDirectory,
+  mountedStorageDirectory,
+  folderKey,
+  liesIn,
+  isMissing,
+};

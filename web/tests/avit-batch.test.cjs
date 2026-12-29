@@ -19,6 +19,7 @@ const {
   errorOf,
   avitRecordUrl,
 } = require('../lib/avit-batch.cjs');
+const { timeoutFor } = require('../lib/python-cli.cjs');
 const { convertToPdf } = require('./helpers/pdf.cjs');
 const { SECRETS_REMEDIATION } = require('../lib/avit-review-policy.cjs');
 
@@ -190,6 +191,7 @@ describe('False positive review batch', () => {
     tuningResults = [],
     modelReports = [],
     modelHook = null,
+    closeOptions = null,
     checkoutOverride = {};
   const preparedReports = [],
     preparedTargets = [],
@@ -197,8 +199,9 @@ describe('False positive review batch', () => {
     resolvedReports = [];
   const taskAvits = {};
   before(async () => {
-    const threatlintCli = async args => {
+    const threatlintCli = async (args, options) => {
       calls.push(args);
+      if (args[1] === 'close') closeOptions = options;
       if (args[1] === 'fetch' && args[2] === SLOW) await gate.promise;
       if (args[0] === 'setup')
         return {
@@ -224,8 +227,10 @@ describe('False positive review batch', () => {
           stderr: '',
         };
       }
-      if (args[0] === 'sctask' && args[1] === 'close')
+      if (args[0] === 'sctask' && args[1] === 'close') {
+        await options.turn(async () => {});
         return { code: 0, stdout: `  ✓ Attached x\n  ✓ Closed ${args[2]}\n`, stderr: '' };
+      }
       const [, command, avit] = args;
       if (args[0] === 'semgrep' && command === 'rule-base') {
         fs.writeFileSync(args[args.indexOf('-o') + 1], 'rules:\n  - id: rule.x.y\n');
@@ -606,6 +611,9 @@ describe('False positive review batch', () => {
       order.lastIndexOf('avit resolve') < order.indexOf('sctask close'),
       'the task is closed after its AVITs',
     );
+    // The close reads each AVIT back, so its time limit grows with them, as far as a timer can go.
+    assert.equal(closeOptions.timeoutMs, timeoutFor(2));
+    assert.ok(timeoutFor(2) < timeoutFor(50_000) && timeoutFor(1e9) < 2 ** 31);
     const done = events.filter(event => event.type === 'sctask_item' && event.done).pop();
     assert.equal(done.stage, 'done');
     assert.match(done.detail, /Closed/);
@@ -1646,15 +1654,9 @@ describe('False positive review batch', () => {
     a.close();
     b.close();
   });
-  it('takes in 15,000 unique references and rejects more, naming the maximum', () => {
-    const list = count =>
-      Array.from({ length: count }, (_, i) => `AVIT${String(i + 1).padStart(15, '0')}`);
-    assert.equal(parseBatchInput(list(15000).join('\n')).avits.length, 15000);
-    assert.equal(parseBatchInput([...list(15000), ...list(15000)].join(' ')).avits.length, 15000);
-    assert.throws(
-      () => parseBatchInput(list(15001).join(',')),
-      /Too many records: 15,001 unique numbers.*at most 15,000 can be taken in at once/,
-    );
+  it('takes in 50,000 references, each once', () => {
+    const list = Array.from({ length: 50_000 }, (_, i) => `AVIT${String(i + 1).padStart(15, '0')}`);
+    assert.deepEqual(parseBatchInput([...list, ...list].join('\n')).avits, list);
   });
   it('parses mixed AVIT/SCTASK/ISST lists and plans a deduplicated batch', () => {
     const parsed = parseBatchInput(

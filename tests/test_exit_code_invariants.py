@@ -227,7 +227,7 @@ def test_given_a_kept_review_when_avit_resolve_unless_newer_report_runs_then_onl
     )
     monkeypatch.setenv("THREATLINT_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _profile: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     report, pdf = tmp_path / "report.md", tmp_path / "report.pdf"
     report.write_text(RESOLVE_REPORT, encoding="utf-8")
     pdf.write_bytes(b"%PDF-1.4 synthetic")

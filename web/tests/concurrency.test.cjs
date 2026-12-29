@@ -5,6 +5,7 @@ const {
   mapBounded,
   createLimiter,
   createReviewSlots,
+  createUpdateLane,
   batchExecution,
 } = require('../lib/concurrency.cjs');
 const { executeInspectionCalls } = require('../lib/providers.cjs');
@@ -177,7 +178,7 @@ test('a limiter reports admitted and waiting work, and names its own full queue'
   assert.deepEqual([admit.active, admit.queued], [0, 0]);
 });
 
-test('review slots say their limit, admit that many reviews and name their own full queue', async () => {
+test('review slots say their limit and admit that many reviews; any number of reviews and updates may wait', async () => {
   const slots = createReviewSlots(2),
     gates = [deferred(), deferred(), deferred()];
   assert.equal(slots.limit, 2);
@@ -194,16 +195,15 @@ test('review slots say their limit, admit that many reviews and name their own f
     if (previous === undefined) delete process.env.THREATLINT_REVIEW_SLOTS;
     else process.env.THREATLINT_REVIEW_SLOTS = previous;
   }
-  const full = createReviewSlots(1),
-    gate = deferred();
-  const held = full(() => gate.promise);
-  const waiting = Array.from({ length: 4096 }, () => full(() => {}));
-  await assert.rejects(
-    full(() => {}),
-    { message: 'Too many reviews are waiting; retry after active review sets finish' },
-  );
-  gate.resolve();
-  await Promise.all([held, ...waiting]);
+  for (const one of [createReviewSlots(1), createUpdateLane()]) {
+    const gate = deferred();
+    const held = one(() => gate.promise);
+    const waiting = Array.from({ length: 5000 }, (_, index) => one(() => index));
+    assert.deepEqual([one.active, one.queued], [1, 5000]);
+    gate.resolve();
+    await held;
+    assert.deepEqual(await Promise.all(waiting), [...waiting.keys()], 'first come, first served');
+  }
 });
 
 test('inspection batch prevalidates every call before running any tool', async () => {

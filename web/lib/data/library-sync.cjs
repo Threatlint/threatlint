@@ -131,9 +131,7 @@ function refusalReason(refusal) {
  *   request that names a report the library does not hold yet: after any pass in flight it starts
  *   one more, at most one every urgentFloorMs per member.
  * - start() syncs every running worker each intervalMs, sweepConcurrency members at a time;
- *   beforeRetire(user, worker) syncs a worker that is about to be retired for idleness. Only an idle
- *   retirement runs it: a worker retired to make room for another member (capacity) is not synced
- *   first, and its reports are published once the member's profile runs again (their next sign-in).
+ *   beforeRetire(user, worker) syncs a worker that is about to be retired for idleness.
  *   One pass of one member takes at most maxReportsPerPass reports and about passBudgetMs; the rest
  *   wait for the next pass. A member whose pass is still running when the next sweep comes is not
  *   queued again, so a slow worker holds one lane for at most passBudgetMs while the others go on

@@ -125,7 +125,7 @@ def test_dispatch_resolves_patched_original_handlers(monkeypatch, command, handl
 
 
 def test_collection_uses_the_original_interactive_fallback(monkeypatch):
-    def missing(profile):
+    def missing(_instance, _profile):
         raise sn.ServiceNowError("synthetic unavailable")
 
     seen = []
@@ -200,8 +200,9 @@ def test_sctask_close_keeps_the_original_close_seam(monkeypatch):
     seen = []
     monkeypatch.setattr(sctask, "close", lambda *args, **kwargs: seen.append((args, kwargs)))
     args = SimpleNamespace(number=TASK, sctask_command="close", yes=True, leave_open=True)
+    args.wait_for_turn = False
     assert sctask.cmd_sctask(args) == 0
-    assert seen == [((INSTANCE, "synthetic", TASK, True), {"leave_open": True})]
+    assert seen == [((INSTANCE, "synthetic", TASK, True), {"leave_open": True, "turn": None})]
 
 
 @pytest.mark.parametrize("fails", [False, True])

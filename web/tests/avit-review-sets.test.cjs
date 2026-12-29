@@ -44,6 +44,7 @@ const { createAvitBatch } = require('../lib/avit-batch.cjs');
 const { createAvitRuns } = require('../lib/avit-runs.cjs');
 const { createMcpServer } = require('../lib/mcp.cjs');
 const { avit, bounded, abortable, fixture } = require('./helpers/avit-batch-fixture.cjs');
+const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
 
 const WAITING_FOR_LANE =
   'Waiting for another service update to finish (updates run one at a time across the Workbench)';
@@ -81,35 +82,38 @@ function sets(t, hooks = {}, options = {}) {
   });
 }
 
-/** A scripted batch runner: each set waits until the test ends it, fails it, or stops it. */
+/** A scripted batch runner: each set takes its turn, then goes on until the test ends it, fails it, or stops it. */
 function scriptedBatch() {
   const live = new Map();
   return {
     slots: 6,
     live,
     run: (_message, send, controller, set) =>
-      new Promise((resolve, reject) => {
-        let settled = false;
-        const settle = action => {
-          if (settled) return;
-          settled = true;
-          action();
-        };
-        const done = cancelled =>
-          settle(() => {
-            send({ type: 'avit_batch_complete', cancelled });
-            resolve();
-          });
-        live.set(set.runId, { send, set, done, fail: error => settle(() => reject(error)) });
-        // Like the real runner, a stopped set finishes after the Stop returns.
-        controller.signal.addEventListener(
-          'abort',
-          () => Promise.resolve().then(() => done(true)),
-          {
-            once: true,
-          },
-        );
-      }),
+      set.turn(
+        () =>
+          new Promise((resolve, reject) => {
+            let settled = false;
+            const settle = action => {
+              if (settled) return;
+              settled = true;
+              action();
+            };
+            const done = cancelled =>
+              settle(() => {
+                send({ type: 'avit_batch_complete', cancelled });
+                resolve();
+              });
+            live.set(set.runId, { send, set, done, fail: error => settle(() => reject(error)) });
+            // Like the real runner, a stopped set finishes after the Stop returns.
+            controller.signal.addEventListener(
+              'abort',
+              () => Promise.resolve().then(() => done(true)),
+              {
+                once: true,
+              },
+            );
+          }),
+      ),
   };
 }
 const turn = () => new Promise(resolve => setImmediate(resolve));
@@ -561,34 +565,156 @@ describe('Feature: a record named by two sets is reviewed and updated once', () 
 });
 
 describe('Feature: the review-set registry', () => {
-  it('Scenario: Given the set limit is reached, when another set starts, then it is refused until one finishes, after input validation and before shutdown', async () => {
+  it('Scenario: Given the most sets running, when any number more start, then each waits, begins in the order it was started as others end, and never more run at once', async () => {
     const batch = scriptedBatch();
     const runs = createAvitRuns(batch, { maxSets: 2 });
-    const one = runs.start({ avits: avit(1) });
-    runs.start({ avits: avit(2) });
-    assert.throws(() => runs.start({ avits: 'BAD' }), /^Error: Not an AVIT/);
-    assert.throws(
-      () => runs.start({ avits: avit(3) }),
-      error =>
-        error.status === 409 &&
-        error.code === 'set_limit' &&
-        error.message ===
-          '2 review sets are already running, the most this Workbench runs at once. Stop one or wait for one to finish.',
-    );
-    batch.live.get(one).done(false);
+    const seen = [];
+    runs.watch(event => seen.push(event));
+    const ids = Array.from({ length: 30 }, (_, index) => runs.start({ avits: avit(index + 1) }));
+    const statuses = () => ids.map(id => runs.summary(id).status);
     await turn();
-    assert.equal(runs.activeCount, 1);
-    runs.start({ avits: avit(3) });
-    const single = createAvitRuns(batch, { maxSets: 1 });
-    single.start({ avits: avit(4) });
-    assert.throws(() => single.start({ avits: avit(5) }), {
-      message:
-        'A review set is already running, the most this Workbench runs at once. Stop one or wait for one to finish.',
-    });
-    await Promise.all([runs.close(), single.close()]);
+    assert.deepEqual(statuses(), ['running', 'running', ...Array(28).fill('waiting')]);
+    assert.deepEqual([runs.active, runs.activeCount, batch.live.size], [true, 30, 2]);
+    for (const [index, id] of ids.entries()) {
+      assert.deepEqual(
+        [...batch.live.keys()],
+        ids.slice(0, index + 2),
+        'the next in line, and only it',
+      );
+      batch.live.get(id).done(false);
+      await turn();
+    }
+    assert.deepEqual(statuses(), Array(30).fill('complete'));
     assert.equal(runs.activeCount, 0);
+    assert.deepEqual(
+      seen
+        .filter(event => event.type === 'avit_run_update' && event.run.runId === ids[2])
+        .map(event => event.run.status),
+      ['waiting', 'running', 'complete'],
+      'a page hears when a waiting set begins',
+    );
+  });
+
+  it('Scenario: Given a set that waits, when it is stopped, or the Workbench closes, then it ends as stopped and never begins; input that is not valid is still refused at once', async () => {
+    const batch = scriptedBatch();
+    const runs = createAvitRuns(batch, { maxSets: 1 });
+    const [first, stopped, next, closed] = [1, 2, 3, 4].map(index =>
+      runs.start({ avits: index === 4 ? `${TASK} ${avit(index)}` : avit(index) }),
+    );
+    assert.throws(() => runs.start({ avits: 'BAD' }), /^Error: Not an AVIT/);
+    assert.equal(runs.dismiss(stopped), false, 'a waiting set is work in progress');
+    assert.equal(runs.cancel(stopped), true);
+    await turn();
+    const last = runs.summary(stopped);
+    assert.deepEqual([last.status, last.active], ['cancelled', false]);
+    batch.live.get(first).done(false);
+    await turn();
+    assert.deepEqual([...batch.live.keys()], [first, next]);
+    await runs.close();
+    assert.deepEqual([...batch.live.keys()], [first, next]);
+    assert.deepEqual(
+      [runs.summary(next).status, runs.summary(closed).status, runs.activeCount],
+      ['cancelled', 'cancelled', 0],
+    );
     assert.throws(() => runs.start({ avits: avit(6) }), { status: 503 });
   });
+
+  it('Scenario: Given a set that waits for its turn, when the running set decides an AVIT both name, then the waiting set shows that result instead of reviewing it again', async t => {
+    const f = sets(
+      t,
+      { model: (_id, args) => abortable(hold.promise, args.signal) },
+      { maxSets: 1 },
+    );
+    const hold = f.gate();
+    const one = f.start([avit(1)]),
+      two = f.start([avit(1), avit(2)]);
+    await f.event(event => event.runId === one && event.stage === 'triage');
+    assert.equal(f.runs.summary(two).status, 'waiting');
+    hold.release();
+    const summary = await f.finished(two);
+    assert.deepEqual([summary.status, summary.done, summary.shared], ['complete', 2, 1]);
+    assert.equal(f.finals(two, avit(1))[0].sharedFrom.name, 'Set 1');
+    assert.deepEqual([f.count('fetch', avit(1)), f.count('fetch', avit(2))], [1, 1]);
+  });
+
+  it('Scenario: Given a disk with room for one checkout, when a set runs and another waits, then the waiting one asks for no room, and each AVIT without room ends with the reason while the others go on', async t => {
+    const diskLimits = fullDisk({ room: 1 });
+    const f = sets(
+      t,
+      { diskLimits, model: (_id, args) => abortable(hold.promise, args.signal) },
+      { maxSets: 1 },
+    );
+    const hold = f.gate();
+    const one = f.start([avit(1), avit(2)], { execution: { mode: 'sequential' } }),
+      two = f.start([avit(3)]);
+    await f.event(event => event.runId === one && event.stage === 'triage');
+    assert.deepEqual([f.runs.summary(two).status, diskLimits.asked], ['waiting', 1]);
+    hold.release();
+    assert.deepEqual(
+      [(await f.finished(one)).status, (await f.finished(two)).status],
+      ['complete', 'complete'],
+    );
+    const ends = [avit(1), avit(2)].map(id => f.finals(one, id)[0]).concat(f.finals(two, avit(3)));
+    assert.notEqual(ends[0].stage, 'error');
+    assert.deepEqual(
+      ends.slice(1).map(event => [event.stage, event.detail]),
+      [
+        ['error', FULL],
+        ['error', FULL],
+      ],
+    );
+  });
+
+  for (const { when, named, after, ends } of [
+    {
+      when: 'another instance is saved',
+      after: 'beta',
+      ends: /started for alpha\.service-now\.com, but ServiceNow is now set to beta/,
+    },
+    {
+      when: 'another instance is saved and the start named its own',
+      named: 'alpha',
+      after: 'beta',
+      ends: /saved ServiceNow credentials are for beta\.service-now\.com, not alpha/,
+    },
+    { when: 'new credentials of the same instance are saved', after: 'alpha' },
+  ])
+    it(`Scenario: Given a set that waits for its turn, when ${when}, then it ${ends ? 'ends with the reason and nothing goes to either instance' : 'runs with them'}`, async t => {
+      const config = require('../lib/threatlint-config.cjs');
+      const save = (name, client) =>
+        config.writeServiceNow({
+          instance: `https://${name}.service-now.com`,
+          clientId: client,
+          clientSecret: `${client}-fixture`,
+        });
+      t.after(() => config.clearServiceNow());
+      save('alpha', 'first');
+      const f = sets(
+        t,
+        { model: (_id, args) => abortable(hold.promise, args.signal) },
+        { maxSets: 1 },
+      );
+      const hold = f.gate();
+      const servicenow = named ? { instance: `https://${named}.service-now.com` } : {};
+      const one = f.start([avit(1)], { servicenow }),
+        two = f.start([avit(2)], { servicenow });
+      await f.event(event => event.runId === one && event.stage === 'triage');
+      save(after, 'second');
+      hold.release();
+      assert.equal((await f.finished(one)).status, 'complete');
+      const { status, error } = await f.finished(two);
+      const own = f.calls.filter(call => call.args.includes(avit(2)));
+      if (ends) {
+        assert.deepEqual([status, error.code, own], ['error', 'instance_mismatch', []]);
+        assert.match(error.message, ends);
+        return;
+      }
+      assert.equal(status, 'complete');
+      assert.deepEqual(
+        [...new Set(own.map(call => call.options.env.THREATLINT_SNOW_CLIENT_ID))],
+        ['second'],
+      );
+    });
 
   it('Scenario: Given the environment, when the registry and runner are created, then the set and slot limits follow it, with fewer slots in a hosted worker', () => {
     const read = environment => {
@@ -658,6 +784,7 @@ describe('Feature: the review-set registry', () => {
       'Payments team',
       'the start event carries the cleaned name',
     );
+    await turn();
     const { send } = batch.live.get(id);
     send({ type: 'avit_batch_start', avits: [avit(1), avit(2), avit(3)] });
     assert.deepEqual(
@@ -709,6 +836,7 @@ describe('Feature: the review-set registry', () => {
     assert.deepEqual(runs.summary(id), last);
 
     const failing = runs.start({ avits: avit(4), origin: 'mcp' });
+    await turn();
     batch.live
       .get(failing)
       .fail(Object.assign(new Error('Finish setup first'), { code: 'setup_incomplete' }));
@@ -733,6 +861,7 @@ describe('Feature: the review-set registry', () => {
     const seen = [];
     runs.watch(event => seen.push(event));
     const ids = [avit(1), avit(2), avit(3)].map(id => runs.start({ avits: id }));
+    await turn();
     for (const id of ids) {
       batch.live.get(id).done(false);
       await turn();
@@ -763,14 +892,17 @@ describe('Feature: the review-set registry', () => {
     );
 
     const tight = createAvitRuns(batch, { maxSets: 4, finishedEventBudget: 1 });
-    const done = tight.start({ avits: avit(5) }),
-      running = tight.start({ avits: avit(6) });
+    const [done, latest, running] = [5, 6, 7].map(index => tight.start({ avits: avit(index) }));
+    await turn();
     batch.live.get(done).done(false);
+    await turn();
+    assert.equal(tight.summary(done).status, 'complete', 'the newest stays, however large it is');
+    batch.live.get(latest).done(false);
     await turn();
     assert.deepEqual(
       tight.list().map(summary => summary.runId),
-      [running],
-      'a finished set past the event budget goes; the active one stays',
+      [running, latest],
+      'the older finished set past the event budget goes; the active one stays',
     );
     await Promise.all([runs.close(), tight.close()]);
   });
@@ -781,6 +913,7 @@ describe('Feature: the review-set registry', () => {
     const seen = [];
     runs.watch(event => seen.push(event));
     const [long, early, later] = [avit(1), avit(2), avit(3)].map(id => runs.start({ avits: id }));
+    await turn();
     for (const id of [early, later, long]) {
       batch.live.get(id).done(false);
       await turn();
@@ -800,6 +933,7 @@ describe('Feature: the review-set registry', () => {
     const tight = createAvitRuns(batch, { maxSets: 4, finishedEventBudget: 6 });
     const big = tight.start({ avits: avit(4) }),
       small = [avit(5), avit(6)].map(id => tight.start({ avits: id }));
+    await turn();
     for (let index = 0; index < 5; index++)
       batch.live.get(big).send({ type: 'avit_item', avit: avit(4), stage: `stage-${index}` });
     batch.live
@@ -830,6 +964,7 @@ describe('Feature: the review-set registry', () => {
     runs.watch(event => seen.push(event));
     const big = runs.start({ avits: avit(1) }),
       small = runs.start({ avits: avit(2) });
+    await turn();
     const stage = (id, number, name, extra = {}) =>
       batch.live.get(id).send({ type: 'avit_item', avit: number, stage: name, ...extra });
     // Two start events, then eight stages of one set reach the budget the two share.
@@ -863,6 +998,7 @@ describe('Feature: the review-set registry', () => {
     batch.live.get(big).done(false);
     await turn();
     const another = runs.start({ avits: avit(3) });
+    await turn();
     stage(another, avit(3), 'fetching');
     assert.deepEqual(
       kept(another),
@@ -883,6 +1019,7 @@ describe('Feature: the review-set registry', () => {
     const two = runs.start({ avits: avit(2) });
     assert.equal(runs.attach().runId, two, 'the most recent set');
     assert.equal(runs.cancel(), false, 'a Stop without a runId never guesses between two sets');
+    await turn();
     batch.live.get(two).done(false);
     await turn();
     assert.deepEqual([runs.attach().runId, runs.attach().active], [two, false]);
@@ -896,6 +1033,7 @@ describe('Feature: the review-set registry', () => {
     const listener = event => both.push(event);
     runs.watch(listener);
     const three = runs.start({ avits: avit(3) });
+    await turn();
     runs.attach(three, listener);
     batch.live.get(three).send({ type: 'avit_item', avit: avit(3), stage: 'fetching' });
     assert.equal(both.filter(event => event.stage === 'fetching').length, 1);

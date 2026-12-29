@@ -29,11 +29,8 @@ async function main() {
     throw new Error('Worker gateway token required');
   require('./lib/http.cjs').takeWorkerToken();
   // Repository checkouts must survive container restarts along with their session records.
-  const temporary = path.join(os.homedir(), 'tmp');
-  fs.mkdirSync(temporary, { recursive: true, mode: 0o700 });
-  process.env.TMPDIR = temporary;
-  process.env.TEMP = temporary;
-  process.env.TMP = temporary;
+  const leftovers = require('./lib/leftovers.cjs');
+  const temporary = leftovers.profileTemporary();
   const workspace = path.join(os.homedir(), 'workspace');
   fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
   process.chdir(workspace);
@@ -45,7 +42,6 @@ async function main() {
     loginShell: false,
   });
   // Read before anything here can make a folder of its own.
-  const leftovers = require('./lib/leftovers.cjs');
   const left = leftovers.leftoverFolders(temporary);
   const workbench = require('./server.js');
   // Only a container starts with every earlier process of its profile gone; a worker of process mode, which is for

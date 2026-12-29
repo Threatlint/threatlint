@@ -70,7 +70,7 @@
     },
     "threatlint:chat-event": {
       "kind": "relay",
-      "summary": "The shell relays the runner's chat_start, chat_chunk, chat_tool, chat_complete and chat_error events to chat.js. Runner events of other types never reach it.",
+      "summary": "The shell relays the runner's chat_start, chat_chunk, chat_tool, chat_complete and chat_error events to chat.js, and a repository_fetch event that names a conversation. Runner events of other types never reach it.",
       "dispatchers": ["app.js"],
       "listeners": ["chat.js"],
       "detail": {

@@ -32,7 +32,7 @@ CONTEXT_FIELDS = {
 }
 
 
-def field_value(raw, limit: int = MAX_FIELD_CHARS) -> str:
+def field_value(raw, limit: int | None = MAX_FIELD_CHARS) -> str:
     if isinstance(raw, dict):
         value = raw.get("display_value") or raw.get("value") or ""
     else:

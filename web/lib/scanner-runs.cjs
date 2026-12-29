@@ -3,7 +3,7 @@
 /**
  * DefectDojo and SonarQube review sets: findings named by reference or found by a filter, reviewed by
  * scanner-batch.cjs, in the review-set registry every kind of set shares (review-set-registry.cjs: outliving the page,
- * the set limit and names shared with ServiceNow sets, logs, watchers, retention, Stop and Dismiss).
+ * the turns and names shared with ServiceNow sets, logs, watchers, retention, Stop and Dismiss).
  *
  * Their messages are the scanner_* family, parallel to ServiceNow's avit_* one: scanner_run_start opens a set's log,
  * scanner_batch_replay replays it, and scanner_run_update / scanner_run_removed carry its lifecycle. A set's summary
@@ -83,7 +83,7 @@ function createScannerRuns(scannerBatch, { registry, ...options } = {}) {
         },
         endFields: { tool: toolId },
         execute: (send, controller, context) =>
-          scannerBatch.run(message, send, controller, context),
+          scannerBatch.run(message, send, controller, { ...context, organization }),
       };
     },
     account(event, summary, state) {

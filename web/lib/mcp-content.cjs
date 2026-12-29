@@ -7,7 +7,7 @@ const { AGENTS, SKILLS, publicAgent, canonicalAgentId } = require('./agents.cjs'
 
 const RESOURCE_LIMIT = 2 * 1024 * 1024;
 const artifactCaches = new WeakMap();
-function registerContent({ server, tool, z, id, workspace, reportFor, reports, sessions }) {
+function registerContent({ server, tool, z, id, workspace, reportFor, reports, sessions, copies }) {
   if (!artifactCaches.has(reports)) artifactCaches.set(reports, new Map());
   const artifacts = artifactCaches.get(reports);
   const agentFor = requested => {
@@ -121,7 +121,7 @@ function registerContent({ server, tool, z, id, workspace, reportFor, reports, s
     },
     ({ agentId, sessionId, target }) => {
       const agent = agentFor(agentId);
-      workspace(sessionId);
+      copies.visit(workspace(sessionId));
       return {
         description: agent.description,
         messages: [
@@ -156,7 +156,7 @@ function registerContent({ server, tool, z, id, workspace, reportFor, reports, s
       // The client's own work before this call is not known here: the report is for the organization
       // open now (report-writer.cjs).
       const context = reports.startWork?.();
-      workspace(sessionId);
+      const session = workspace(sessionId);
       const report = await reports.save(agentId, markdown, sessionId, {
         title,
         source: {
@@ -165,6 +165,7 @@ function registerContent({ server, tool, z, id, workspace, reportFor, reports, s
         },
         context,
       });
+      copies.visit(session, { scan: true });
       const { findings, ...metadata } = reports.metadata(report);
       return { ...metadata, findingCount: findings?.length || 0 };
     },

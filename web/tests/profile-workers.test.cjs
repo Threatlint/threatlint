@@ -246,6 +246,8 @@ it('uses named home volumes, separate networks, loopback ports and restricted co
   assert.ok(args.includes('--cap-drop=ALL'));
   assert.equal(value('--security-opt'), 'no-new-privileges');
   assert.equal(value('--pids-limit'), '512');
+  // When the server's memory runs out, the system ends a profile and not PostgreSQL or the gateway.
+  assert.equal(value('--oom-score-adj'), '500');
   assert.ok(Number(value('--cpus')) > 0);
   assert.match(value('--tmpfs'), /^\/tmp:.*nosuid.*nodev/);
   assert.equal(args.includes('--privileged'), false);
@@ -310,30 +312,6 @@ for (const [value, expected] of [
     }
   });
 
-for (const [name, { mode = 'docker', maxWorkers, memory, gib }, numbers] of [
-  ['3 profiles of 2 GB on 8 GB, of which the system reports 7.6', { maxWorkers: 3, gib: 7.6 }],
-  ['4 profiles of 2 GB on 8 GB', { maxWorkers: 4, gib: 7.6 }, ['(4)', '(2 GB)', '10 GB', '8 GB']],
-  [
-    '3 profiles of 4 GB on 8 GB',
-    { maxWorkers: 3, memory: '4', gib: 8 },
-    ['(3)', '(4 GB)', '14 GB', '8 GB'],
-  ],
-  ['process mode, which has no containers', { mode: 'process', maxWorkers: 100, gib: 8 }],
-])
-  it(`Given ${name}, when the gateway starts, then it ${numbers ? 'warns once with both settings and the numbers' : 'says nothing'}`, async t => {
-    gatewayEnvironment(t, { [MEMORY]: memory });
-    const lines = [];
-    const manager = createProfileWorkers({
-      ...{ directory: '/unused', mode, maxWorkers, sweepIntervalMs: 0 },
-      totalMemory: gib * 1024 ** 3,
-      log: line => lines.push(line),
-    });
-    await manager.close();
-    assert.equal(lines.length, numbers ? 1 : 0);
-    for (const part of numbers ? ['THREATLINT_MAX_PROFILES', MEMORY, ...numbers] : [])
-      assert.ok(lines[0].includes(part), `${part} in: ${lines[0]}`);
-  });
-
 it('builds the profile image with an unprivileged runtime user and no gateway entry point', () => {
   const dockerfile = fs.readFileSync(path.join(__dirname, '../../Dockerfile.web'), 'utf8');
   const runtimeUser = [...dockerfile.matchAll(/^USER\s+(.+)$/gm)].at(-1)?.[1].trim();
@@ -342,15 +320,12 @@ it('builds the profile image with an unprivileged runtime user and no gateway en
   assert.match(dockerfile, /chown[^\r\n]*\/home\/threatlint/);
 });
 
-it('rejects invalid modes, namespaces, worker limits, and profile IDs before starting a runtime', async t => {
+it('rejects invalid modes, namespaces, and profile IDs before starting a runtime', async t => {
   const root = directory(t);
   for (const options of [
     { mode: 'shared' },
     { namespace: '../escape' },
     { namespace: '' },
-    { maxWorkers: 0 },
-    { maxWorkers: 101 },
-    { maxWorkers: 1.5 },
     { idleTimeoutMs: 0 },
     { sweepIntervalMs: -1 },
     { startWorker: true },
@@ -398,7 +373,6 @@ function runtimeFixture(t, options = {}) {
   };
   const manager = createProfileWorkers({
     directory: directory(t),
-    maxWorkers: 1,
     sweepIntervalMs: 0,
     now: () => time,
     startWorker,
@@ -421,23 +395,45 @@ function runtimeFixture(t, options = {}) {
   };
 }
 
-it('reuses a slot after an idle profile leaves while retaining leases for every open client', async t => {
-  const { manager, stopped } = runtimeFixture(t);
-  const first = await manager.acquire(profile(1));
-  const secondTab = await manager.acquire(profile(1));
-  assert.strictEqual(secondTab.worker, first.worker);
-  first.release();
-  first.release();
-  await assert.rejects(
-    manager.acquire(profile(2)),
-    error => error.status === 503 && error.retryAfter === 30 && error.code === 'profile_capacity',
+/** promise's value, or 'blocked' when it is still pending after ms. */
+async function within(promise, ms = 2000) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise(resolve => {
+        timer = setTimeout(resolve, ms, 'blocked');
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+/** Holds worker's stop until release settles; resolves once it began. */
+function holdStop(worker, release) {
+  const entered = deferred(),
+    stop = worker.stop;
+  worker.stop = async () => {
+    entered.resolve();
+    await release;
+    return stop();
+  };
+  return entered.promise;
+}
+
+it('Scenario: Given 150 people who work, some with several tabs, when they all sign in at once, then each has one worker of their own and nobody is stopped for another', async t => {
+  const { manager, started, stopped } = runtimeFixture(t);
+  const people = Array.from({ length: 150 }, (_, index) => profile(index));
+  const clients = await Promise.all([...people, ...people.slice(0, 5)].map(manager.acquire));
+  assert.deepEqual(
+    clients.map(({ worker }) => worker.id),
+    [...people, ...people.slice(0, 5)].map(({ id }) => id),
   );
+  assert.strictEqual(clients[150].worker, clients[0].worker, 'a second tab shares the worker');
+  assert.equal(started.length, 150);
+  assert.equal(manager.runningIds().length, 150);
   assert.deepEqual(stopped, []);
-  secondTab.release();
-  const replacement = await manager.acquire(profile(2));
-  assert.equal(replacement.worker.id, profile(2).id);
-  assert.deepEqual(stopped, [profile(1).id]);
-  replacement.release();
+  clients.forEach(client => client.release());
 });
 
 it('tells onReady whose worker started, once for each start, and a hook that fails does not stop one', async t => {
@@ -461,10 +457,10 @@ it('tells onReady whose worker started, once for each start, and a hook that fai
   assert.strictEqual(told[1][1], again.worker);
 });
 
-it('never evicts detached jobs or a worker whose activity cannot be established', async t => {
-  const { manager, states, started, stopped } = runtimeFixture(t);
-  const first = await manager.acquire(profile(1));
-  first.release();
+it('never retires detached jobs or a worker whose activity cannot be established', async t => {
+  const { manager, states, stopped, time } = runtimeFixture(t);
+  await manager.get(profile(1));
+  time(IDLE_TIMEOUT_MS);
   const state = states.get(profile(1).id);
   for (const activity of [
     () => ({ busy: true }),
@@ -476,35 +472,16 @@ it('never evicts detached jobs or a worker whose activity cannot be established'
     },
   ]) {
     state.activity = activity;
-    await assert.rejects(manager.acquire(profile(2)), error => error.status === 503);
-    assert.deepEqual(stopped, []);
-    assert.deepEqual(started, [profile(1).id]);
+    assert.equal(await manager.sweep(), 0);
+    assert.deepEqual(manager.runningIds(), [profile(1).id], 'and it is in service');
   }
   state.activity = () => ({ busy: false });
-  const next = await manager.acquire(profile(2));
-  next.release();
+  assert.equal(await manager.sweep(), 1);
   assert.deepEqual(stopped, [profile(1).id]);
 });
 
-it('evicts the least recently used safe idle worker rather than an older busy worker', async t => {
-  const { manager, states, stopped, time } = runtimeFixture(t, { maxWorkers: 3 });
-  await manager.get(profile(1));
-  time(100);
-  await manager.get(profile(2));
-  time(200);
-  await manager.get(profile(3));
-  time(300);
-  await manager.get(profile(2));
-  states.get(profile(1).id).busy = true;
-  const newcomer = await manager.acquire(profile(4));
-  newcomer.release();
-  assert.deepEqual(stopped, [profile(3).id]);
-  assert.equal(states.get(profile(1).id).alive, true);
-  assert.equal(states.get(profile(2).id).alive, true);
-});
-
 it('sweeps expired idle workers while preserving clients and background jobs', async t => {
-  const { manager, states, stopped, time } = runtimeFixture(t, { maxWorkers: 3 });
+  const { manager, states, stopped, time } = runtimeFixture(t);
   const client = await manager.acquire(profile(1));
   await manager.get(profile(2));
   await manager.get(profile(3));
@@ -522,8 +499,8 @@ it('sweeps expired idle workers while preserving clients and background jobs', a
   assert.equal(await manager.sweep(), 1);
 });
 
-it('stops one profile’s busy worker on request, which eviction never does, and starts it afresh later', async t => {
-  const { manager, states, started, stopped } = runtimeFixture(t, { maxWorkers: 2 });
+it('stops one profile’s busy worker on request, which the idle sweep never does, and starts it afresh later', async t => {
+  const { manager, states, started, stopped } = runtimeFixture(t);
   const member = await manager.acquire(profile(1));
   await manager.get(profile(2));
   // Review sets running in it keep the worker busy, and an open page holds a lease.
@@ -550,83 +527,140 @@ it('stops one profile’s busy worker on request, which eviction never does, and
   assert.equal(await manager.stopProfile(profile(2).id), false, 'a closed manager stops nothing');
 });
 
-it('reserves capacity and shares readiness while concurrent requests start the same profile', async t => {
-  const ready = deferred(),
-    entered = deferred();
-  let launches = 0;
-  const fixture = runtimeFixture(t, {
-    startWorker: async user => {
-      launches++;
-      entered.resolve();
-      await ready.promise;
-      return fixture.startWorker(user);
-    },
-  });
-  const first = fixture.manager.acquire(profile(1));
-  const second = fixture.manager.acquire(profile(1));
-  await entered.promise;
-  await assert.rejects(fixture.manager.acquire(profile(2)), error => error.status === 503);
-  assert.equal(launches, 1);
-  ready.resolve();
+it('shares readiness while concurrent requests start the same profile, and holds up no other one', async t => {
+  const fixture = slowStartFixture(t);
+  const { manager } = fixture;
+  const first = manager.acquire(profile(1));
+  const second = manager.acquire(profile(1));
+  await fixture.entered.promise;
+  const other = await within(manager.acquire(profile(2)));
+  assert.notEqual(other, 'blocked', 'another person did not wait for that start');
+  other.release();
+  fixture.start.resolve();
   const [a, b] = await Promise.all([first, second]);
   assert.strictEqual(a.worker, b.worker);
+  assert.equal(fixture.launches(), 1);
   a.release();
-  await assert.rejects(fixture.manager.acquire(profile(2)), error => error.status === 503);
   b.release();
-  const next = await fixture.manager.acquire(profile(2));
-  next.release();
-  assert.equal(launches, 2);
 });
 
-it('serializes new leases behind an eviction decision so callers never receive a stopped worker', async t => {
-  const checked = deferred(),
-    answer = deferred();
-  const { manager, states, stopped } = runtimeFixture(t);
-  const first = await manager.acquire(profile(1));
-  first.release();
-  states.get(profile(1).id).activity = async () => {
-    checked.resolve();
-    return answer.promise;
-  };
-  const replacement = manager.acquire(profile(2));
-  await checked.promise;
-  const returning = manager.acquire(profile(1));
-  const rejected = assert.rejects(returning, error => error.status === 503);
-  answer.resolve({ busy: false });
-  const current = await replacement;
-  await rejected;
-  assert.equal(current.worker.id, profile(2).id);
-  assert.deepEqual(stopped, [profile(1).id]);
-  current.release();
-});
-
-it('retains a capacity reservation when the runtime cannot confirm successful teardown', async t => {
-  const { manager, states, started } = runtimeFixture(t);
-  const first = await manager.acquire(profile(1));
-  first.release();
-  states.get(profile(1).id).stopError = true;
-  await assert.rejects(manager.acquire(profile(2)), error => error.status === 503);
-  const stillLive = await manager.acquire(profile(1));
-  assert.strictEqual(stillLive.worker, first.worker);
-  assert.deepEqual(started, [profile(1).id]);
-  states.get(profile(1).id).stopError = false;
-  stillLive.release();
-});
-
-it('frees capacity after failed startup and supports repeated close calls', async t => {
-  let attempts = 0;
+it('Scenario: Given more people than can start at a time, when a start is ready, fails, or is stopped, then the next in line begins, nobody whose Workbench runs waits, and a gateway that closes ends the line at once', async t => {
+  const starts = new Map();
+  let isHeld = false;
   const fixture = runtimeFixture(t, {
-    startWorker: user => {
-      if (++attempts === 1) throw new Error('Startup failed');
+    startWorker: async (user, signal) => {
+      if (isHeld) {
+        const start = deferred();
+        starts.set(user.id, start);
+        signal.addEventListener('abort', () => start.reject(signal.reason));
+        await start.promise;
+      }
       return fixture.startWorker(user);
     },
   });
-  await assert.rejects(fixture.manager.acquire(profile(1)), /Startup failed/);
-  const next = await fixture.manager.acquire(profile(2));
-  assert.equal(next.worker.id, profile(2).id);
+  const { manager } = fixture;
+  await manager.get(profile(0));
+  isHeld = true;
+  const people = Array.from({ length: 40 }, (_, index) => profile(index + 1));
+  const ends = people.map(user =>
+    manager.get(user).then(
+      () => 'ready',
+      error => error.message,
+    ),
+  );
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  await settled();
+  const places = starts.size;
+  assert.ok(places >= 4 && places <= 16, `${places} started side by side`);
+  assert.equal((await within(manager.get(profile(0)))).id, profile(0).id, 'it runs already');
+
+  starts.get(people[0].id).resolve();
+  assert.equal(await ends[0], 'ready');
+  starts.get(people[1].id).reject(new Error('Startup failed'));
+  assert.equal(await ends[1], 'Startup failed');
+  await manager.stopProfile(people[2].id);
+  assert.match(await ends[2], /was stopped/);
+  await settled();
+  assert.equal(starts.size, places + 3, 'three places were free again');
+
+  const last = people.at(-1);
+  assert.equal(await manager.stopProfile(last.id), false, 'nothing of it runs yet');
+  assert.match(await ends.at(-1), /was stopped/);
+
+  await manager.close();
+  const told = await Promise.all(ends.slice(3, -1));
+  assert.equal(told.length, 36);
+  for (const message of told) assert.match(message, /closed for a restart/);
+  assert.equal(starts.size, places + 3, 'nobody else began');
+});
+
+for (const [when, probe] of [
+  ['before its worker is given up', 1],
+  ['while its worker is torn down', 2],
+])
+  it(`Scenario: Given an idle sweep, when the member comes back ${when}, then they get ${probe === 1 ? 'that worker, which stays' : 'a fresh one'}, never a stopped one`, async t => {
+    const checked = deferred(),
+      answer = deferred();
+    const { manager, states, stopped, time } = runtimeFixture(t);
+    const first = await manager.acquire(profile(1));
+    first.release();
+    time(IDLE_TIMEOUT_MS);
+    let probes = 0;
+    states.get(profile(1).id).activity = async () => {
+      if (++probes < probe) return { busy: false };
+      checked.resolve();
+      return answer.promise;
+    };
+    const sweeping = manager.sweep();
+    await checked.promise;
+    const returning = manager.acquire(profile(1));
+    if (probe === 1) await returning;
+    answer.resolve({ busy: false });
+    assert.equal(await sweeping, probe - 1);
+    const current = await returning;
+    assert.equal(current.worker === first.worker, probe === 1);
+    assert.equal(current.worker.alive(), true);
+    assert.equal(stopped.length, probe - 1);
+    current.release();
+  });
+
+it('keeps a worker in service when the runtime cannot confirm its teardown, whoever asked for it', async t => {
+  const hold = deferred(),
+    entered = deferred();
+  const { manager, states, started, time } = runtimeFixture(t, {
+    beforeRetire: () => {
+      entered.resolve();
+      return hold.promise;
+    },
+  });
+  await manager.get(profile(1));
+  time(IDLE_TIMEOUT_MS);
+  const state = states.get(profile(1).id);
+  state.stopError = true;
+  // An administrator's stop fails while the sweep has claimed the worker, and then the sweep's own does.
+  const sweeping = manager.sweep();
+  await entered.promise;
+  assert.equal(await manager.stopProfile(profile(1).id), false);
+  assert.deepEqual(manager.runningIds(), [profile(1).id]);
+  hold.resolve();
+  assert.equal(await sweeping, 0);
+  assert.equal(await manager.sweep(), 0);
+  assert.deepEqual(manager.runningIds(), [profile(1).id]);
+  state.stopError = false;
+  assert.equal(await manager.sweep(), 1);
+  assert.deepEqual(started, [profile(1).id]);
+});
+
+it('starts a profile again after a failed startup and supports repeated close calls', async t => {
+  const fixture = slowStartFixture(t);
+  const failed = assert.rejects(fixture.manager.acquire(profile(1)), /Startup failed/);
+  fixture.start.reject(new Error('Startup failed'));
+  await failed;
+  const next = await fixture.manager.acquire(profile(1));
+  assert.equal(next.worker.id, profile(1).id);
   next.release();
   await Promise.all([fixture.manager.close(), fixture.manager.close()]);
-  await assert.rejects(fixture.manager.acquire(profile(2)), /closed/);
+  await assert.rejects(fixture.manager.acquire(profile(1)), /closed/);
 });
 
 it('waits for a pending startup during close and never returns its worker to an awaiting client', async t => {
@@ -648,7 +682,7 @@ it('waits for a pending startup during close and never returns its worker to an 
   assert.deepEqual(fixture.stopped, [profile(1).id]);
 });
 
-it('retains failed-startup capacity until uncertain cleanup is confirmed, including during close', async t => {
+it('starts no second worker for a profile until an uncertain cleanup is confirmed, holds up nobody else, and cleans up during close', async t => {
   let mayClean = false,
     cleanupCalls = 0,
     launches = 0;
@@ -660,21 +694,23 @@ it('retains failed-startup capacity until uncertain cleanup is confirmed, includ
     startWorker: user => {
       if (++launches === 1)
         throw Object.assign(new Error('Unconfirmed startup cleanup'), {
-          code: 'profile_cleanup_pending',
           cleanup,
         });
       return fixture.startWorker(user);
     },
   });
   await assert.rejects(fixture.manager.acquire(profile(1)), /Unconfirmed startup cleanup/);
-  await assert.rejects(fixture.manager.acquire(profile(2)), error => error.status === 503);
-  await assert.rejects(fixture.manager.acquire(profile(1)), error => error.status === 503);
-  assert.equal(launches, 1, 'an uncertain container still occupies the only slot');
-  assert.equal(cleanupCalls, 2);
+  (await fixture.manager.acquire(profile(2))).release();
+  await assert.rejects(fixture.manager.acquire(profile(1)), {
+    ...{ status: 503, code: 'profile_not_cleaned_up', retryAfter: 30 },
+    message: 'Your last Workbench could not be cleaned up yet. Try again shortly.',
+  });
+  assert.equal(await fixture.manager.sweep(), 0);
+  assert.deepEqual(fixture.started, [profile(2).id], 'its container may still use the profile');
+  assert.equal(cleanupCalls, 2, 'the request and the sweep each tried');
   mayClean = true;
-  const next = await fixture.manager.acquire(profile(2));
-  next.release();
-  assert.equal(launches, 2);
+  (await fixture.manager.acquire(profile(1))).release();
+  assert.deepEqual(fixture.started, [profile(2).id, profile(1).id]);
   assert.equal(cleanupCalls, 3);
 
   let closeCleanup = 0;
@@ -692,12 +728,11 @@ it('retains failed-startup capacity until uncertain cleanup is confirmed, includ
   assert.equal(closeCleanup, 1, 'close retries cleanup despite the rejected readiness promise');
 });
 
-it('completes namespace recovery once before concurrent admissions and retries a failed inventory safely', async t => {
+it('completes namespace recovery once before concurrent admissions, retries a failed inventory safely, and closes only after it', async t => {
   const entered = deferred(),
     ready = deferred();
   let calls = 0;
   const fixture = runtimeFixture(t, {
-    maxWorkers: 2,
     recoverRuntime: async () => {
       calls++;
       entered.resolve();
@@ -725,6 +760,23 @@ it('completes namespace recovery once before concurrent admissions and retries a
   const accepted = await retry.manager.acquire(profile(1));
   accepted.release();
   assert.equal(inventories, 2);
+
+  // It removes containers by name, and the next gateway starts some with the same names.
+  const began = deferred(),
+    ended = deferred();
+  const stopping = runtimeFixture(t, {
+    recoverRuntime: () => {
+      began.resolve();
+      return ended.promise;
+    },
+  });
+  const rejected = assert.rejects(stopping.manager.acquire(profile(1)), /closed/);
+  await began.promise;
+  const closing = stopping.manager.close();
+  assert.equal(await within(closing, 50), 'blocked');
+  ended.resolve();
+  await Promise.all([closing, rejected]);
+  assert.deepEqual(stopping.started, []);
 });
 
 it('recovers only exact owned stable container/network names and never removes profile volumes or unrelated resources', async () => {
@@ -767,6 +819,27 @@ it('recovers only exact owned stable container/network names and never removes p
     ),
     /namespace/,
   );
+});
+
+it('Scenario: Given more leftovers than the 100 that once were too many, when the namespace is recovered, then every container goes first and then every network', async () => {
+  const names = Array.from(
+    { length: 150 },
+    (_, index) => `threatlint-production-${profile(index).id}`,
+  );
+  const containers = new Set(names),
+    networks = new Set(names.map(name => `${name}-net`));
+  await recoverNamespace('production', async (_command, args) => {
+    if (args[1] === 'ls')
+      return { stdout: [...(args[0] === 'network' ? networks : containers)].join('\n') };
+    await null;
+    if (args[0] === 'rm') containers.delete(args.at(-1));
+    else {
+      assert.equal(containers.size, 0, 'a network goes once nothing is in it');
+      networks.delete(args.at(-1));
+    }
+    return { stdout: '' };
+  });
+  assert.deepEqual([containers.size, networks.size], [0, 0]);
 });
 
 it('refuses namespace recovery when container removal is uncertain', async () => {
@@ -959,7 +1032,7 @@ it('says that work runs in a worker only when that worker says so', async t => {
 });
 
 it('leases only a worker that is already running, never starts one, and a sync lease neither counts as use nor lets the worker be retired', async t => {
-  const { manager, started, stopped, time } = runtimeFixture(t, { maxWorkers: 2 });
+  const { manager, started, stopped, time } = runtimeFixture(t);
   assert.equal(manager.leaseIfReady(profile(1).id), null);
   assert.deepEqual(manager.runningIds(), []);
   assert.deepEqual(started, []);
@@ -1017,10 +1090,9 @@ it('runs beforeRetire with each idle worker and its user before stopping it, and
   const calls = [];
   let fixture, returned;
   fixture = runtimeFixture(t, {
-    maxWorkers: 2,
     beforeRetire: async (user, worker) => {
-      calls.push([user.id, user.displayName, worker.id, fixture.stopped.length]);
-      // The hook runs outside the manager's lock: the member's own acquire() is answered meanwhile.
+      calls.push([user.id, user.displayName, worker.id, worker.alive()]);
+      // The hook runs outside the member's turn: the member's own acquire() is answered meanwhile.
       if (user.id === profile(2).id) returned = await fixture.manager.acquire(profile(2));
     },
   });
@@ -1029,8 +1101,8 @@ it('runs beforeRetire with each idle worker and its user before stopping it, and
   fixture.time(IDLE_TIMEOUT_MS);
   assert.equal(await fixture.manager.sweep(), 1);
   assert.deepEqual(calls, [
-    [profile(1).id, 'Alice', profile(1).id, 0],
-    [profile(2).id, undefined, profile(2).id, 0],
+    [profile(1).id, 'Alice', profile(1).id, true],
+    [profile(2).id, undefined, profile(2).id, true],
   ]);
   assert.deepEqual(
     fixture.stopped,
@@ -1043,71 +1115,38 @@ it('runs beforeRetire with each idle worker and its user before stopping it, and
   returned.release();
 });
 
-/** promise's value, or 'blocked' when it is still pending after ms. */
-async function within(promise, ms = 2000) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise(resolve => {
-        timer = setTimeout(resolve, ms, 'blocked');
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
+for (const slow of ['last library sync', 'teardown'])
+  it(`Scenario: Given more idle workers than are retired side by side, each with a slow ${slow}, when a new person signs in and one of the others goes on, then neither waits for them`, async t => {
+    const hold = deferred();
+    t.after(() => hold.resolve());
+    const entered = deferred();
+    const fixture = runtimeFixture(t, {
+      beforeRetire: () => {
+        if (slow === 'teardown') return null;
+        entered.resolve();
+        return hold.promise;
+      },
+    });
+    const { manager } = fixture;
+    const people = Array.from({ length: 20 }, (_, index) => profile(index));
+    for (const worker of await Promise.all(people.map(manager.get)))
+      if (slow === 'teardown') void holdStop(worker, hold.promise).then(entered.resolve);
+    fixture.time(IDLE_TIMEOUT_MS);
+    const active = await manager.acquire(profile(50));
+    const sweeping = manager.sweep();
+    await entered.promise;
 
-it('never makes another member wait for a slow beforeRetire: an active member and a sign-in at capacity are admitted while an idle worker is synced', async t => {
-  const hold = deferred(),
-    entered = deferred(),
-    hooked = [];
-  t.after(() => hold.resolve());
-  const fixture = runtimeFixture(t, {
-    maxWorkers: 2,
-    beforeRetire: async user => {
-      hooked.push(user.id);
-      entered.resolve();
-      await hold.promise;
-    },
+    for (const user of [profile(50), profile(60), profile(19)]) {
+      const client = await within(manager.acquire(user));
+      assert.notEqual(client, 'blocked', user.id);
+      assert.equal(client.worker.alive(), true);
+      client.release();
+    }
+    assert.deepEqual(fixture.stopped, []);
+    hold.resolve();
+    assert.equal(await sweeping, 19, 'all but the one whose member came back');
+    active.release();
   });
-  (await fixture.manager.acquire(profile(1))).release();
-  fixture.time(IDLE_TIMEOUT_MS);
-  (await fixture.manager.acquire(profile(2))).release();
-  const sweeping = fixture.manager.sweep();
-  await entered.promise;
-
-  const active = await within(fixture.manager.acquire(profile(2)));
-  assert.notEqual(active, 'blocked', "the active member's acquire() did not wait for the hook");
-  active.release();
-  const newcomer = await within(fixture.manager.acquire(profile(3)));
-  assert.notEqual(newcomer, 'blocked', 'a sign-in at capacity did not wait for the hook');
-  assert.deepEqual(
-    fixture.stopped,
-    [profile(1).id],
-    'the idle worker being synced gave up its slot',
-  );
-  assert.deepEqual(hooked, [profile(1).id], 'the capacity eviction ran no hook of its own');
-  newcomer.release();
-
-  hold.resolve();
-  assert.equal(await sweeping, 0, 'the sweep found its claim already retired');
-  assert.deepEqual(fixture.stopped, [profile(1).id]);
-});
-
-it('evicts for capacity without running beforeRetire', async t => {
-  let calls = 0;
-  const fixture = runtimeFixture(t, {
-    beforeRetire: async () => {
-      calls++;
-    },
-  });
-  (await fixture.manager.acquire(profile(1))).release();
-  const newcomer = await fixture.manager.acquire(profile(2));
-  newcomer.release();
-  assert.deepEqual(fixture.stopped, [profile(1).id]);
-  assert.equal(calls, 0);
-});
 
 it('keeps a worker that became busy during its beforeRetire; while retiring it took no sync lease and was not listed as running', async t => {
   const seen = [];
@@ -1138,7 +1177,6 @@ it('keeps a worker that became busy during its beforeRetire; while retiring it t
 it('retires the worker when beforeRetire fails or does not finish in time', async t => {
   let fixture;
   fixture = runtimeFixture(t, {
-    maxWorkers: 2,
     beforeRetireTimeoutMs: 20,
     beforeRetire: user =>
       user.id === profile(1).id ? Promise.reject(new Error('sync failed')) : new Promise(() => {}),
@@ -1210,15 +1248,11 @@ function slowStartFixture(t, options = {}) {
   return Object.assign(fixture, { start, entered, launches: () => launches });
 }
 
-it("Scenario: Given a member whose Workbench is still starting, when an administrator stops that profile, then another member is admitted at once, the worker is stopped as soon as its start ends, and the member's own new request waits for that stop and gets a fresh worker", async t => {
-  const answer = deferred(),
-    probed = deferred();
-  t.after(() => answer.resolve({ busy: false }));
-  const fixture = slowStartFixture(t, { maxWorkers: 3 });
-  const { manager, states } = fixture;
-  const active = await manager.acquire(profile(2));
-  (await manager.acquire(profile(3))).release();
-  const pending = manager.acquire(profile(1));
+it("Scenario: Given a member whose Workbench is still starting, when an administrator stops that profile, then another member is admitted at once, an idle sweep leaves it to the stop, the worker is stopped as soon as its start ends, and the member's own new request waits for that stop and gets a fresh worker", async t => {
+  const hooked = [];
+  const fixture = slowStartFixture(t, { beforeRetire: async user => void hooked.push(user.id) });
+  const { manager } = fixture;
+  const pending = manager.get(profile(1));
   await fixture.entered.promise;
 
   const stopping = manager.stopProfile(profile(1).id);
@@ -1230,38 +1264,26 @@ it("Scenario: Given a member whose Workbench is still starting, when an administ
   assert.equal(await within(again, 100), 'blocked', "the member's request waits for the stop");
   assert.equal(fixture.launches(), 1, 'and starts no second worker beside the stopping one');
 
-  // Another member's admission holds the lock (its eviction probes profile 3) as the start ends.
-  states.get(profile(3).id).activity = () => {
-    probed.resolve();
-    return answer.promise;
-  };
-  const newcomer = manager.acquire(profile(4));
-  await probed.promise;
+  fixture.time(IDLE_TIMEOUT_MS);
   fixture.start.resolve();
+  const sweeping = manager.sweep();
   const first = await pending;
-  assert.deepEqual(fixture.stopped, [], 'the teardown waits for the lock like any other');
-  assert.equal(manager.leaseIfReady(profile(1).id), null, 'a stopping worker takes no sync lease');
-  assert.deepEqual(manager.runningIds().sort(), [profile(2).id, profile(3).id]);
-  answer.resolve({ busy: false });
-  (await newcomer).release();
-
   assert.equal(await stopping, true);
-  assert.deepEqual(fixture.stopped, [profile(3).id, profile(1).id]);
-  assert.equal(first.worker.alive(), false, 'the worker that was starting is stopped');
-  first.release();
+  assert.equal(first.alive(), false, 'the worker that was starting is stopped');
+  assert.equal(await sweeping, 1, 'only the idle worker of the other member');
+  assert.deepEqual(hooked, [profile(2).id], 'no library sync for the member whose access ended');
   const fresh = await again;
-  assert.notStrictEqual(fresh.worker, first.worker, 'a fresh worker once the old one is gone');
+  assert.notStrictEqual(fresh.worker, first, 'a fresh worker once the old one is gone');
   assert.equal(fresh.worker.alive(), true);
   assert.equal(fixture.launches(), 2);
   fresh.release();
-  active.release();
 });
 
-it('Scenario: Given a member whose Workbench is still starting and an administrator stopping that profile, when the start fails, then the stop reports false for a start that left nothing behind, runs the cleanup of one that did, and either way frees the slot and lets the member start afresh, while another member was admitted at once', async t => {
+it('Scenario: Given a member whose Workbench is still starting and an administrator stopping that profile, when the start fails, then the stop reports false for a start that left nothing behind, runs the cleanup of one that did, and either way lets the member start afresh, while another member was admitted at once', async t => {
   for (const pendingCleanup of [false, true]) {
     // The launches of profile 1 there had been each time its cleanup ran.
     const cleanups = [];
-    const fixture = slowStartFixture(t, { maxWorkers: 2 });
+    const fixture = slowStartFixture(t);
     const { manager } = fixture;
     const pending = manager.acquire(profile(1));
     await fixture.entered.promise;
@@ -1271,7 +1293,6 @@ it('Scenario: Given a member whose Workbench is still starting and an administra
     const again = manager.acquire(profile(1));
     const failure = pendingCleanup
       ? Object.assign(new Error('Unconfirmed startup cleanup'), {
-          code: 'profile_cleanup_pending',
           cleanup: async () => {
             cleanups.push(fixture.launches());
           },
@@ -1281,7 +1302,6 @@ it('Scenario: Given a member whose Workbench is still starting and an administra
     await assert.rejects(pending, failure);
     assert.equal(await stopping, pendingCleanup, 'true once the cleanup ran');
     assert.deepEqual(cleanups, pendingCleanup ? [1] : []);
-    // Profile 2 holds the other slot: the member's fresh start had the stopped one's.
     const fresh = await again;
     assert.equal(fresh.worker.id, profile(1).id);
     assert.equal(fixture.launches(), 2);
@@ -1289,151 +1309,4 @@ it('Scenario: Given a member whose Workbench is still starting and an administra
     fresh.release();
     other.release();
   }
-});
-
-/** Holds worker's stop, and with it the manager's lock, until release settles; resolves once it began. */
-function holdStop(worker, release) {
-  const entered = deferred(),
-    stop = worker.stop;
-  worker.stop = async () => {
-    entered.resolve();
-    await release;
-    return stop();
-  };
-  return entered.promise;
-}
-
-it("Scenario: Given every Workbench slot in use, one of them by a member's Workbench still starting that an administrator is stopping, when another member signs in, then that sign-in waits for the stop instead of being refused, without holding up a member who already has a worker, and gets the freed slot, or is refused once a stop that fails leaves the slot taken", async t => {
-  for (const stopFails of [false, true]) {
-    const fixture = slowStartFixture(t, { maxWorkers: 2 });
-    const { manager } = fixture;
-    const active = await manager.acquire(profile(3));
-    const pending = manager.acquire(profile(1));
-    await fixture.entered.promise;
-    const stopping = manager.stopProfile(profile(1).id);
-
-    const newcomer = manager.acquire(profile(2));
-    assert.equal(await within(newcomer, 100), 'blocked', 'the sign-in waits for the slot');
-    const again = await within(manager.acquire(profile(3)));
-    assert.notEqual(again, 'blocked', 'a member who has a worker is not held up meanwhile');
-    again.release();
-
-    if (stopFails) {
-      fixture.start.reject(
-        Object.assign(new Error('Unconfirmed startup cleanup'), {
-          code: 'profile_cleanup_pending',
-          cleanup: async () => {
-            throw new Error('Runtime unavailable');
-          },
-        }),
-      );
-      await assert.rejects(pending, /Unconfirmed startup cleanup/);
-      assert.equal(await stopping, false);
-      await assert.rejects(
-        newcomer,
-        error => error.status === 503 && error.code === 'profile_capacity',
-        'refused once no stop is left to wait for',
-      );
-    } else {
-      fixture.start.resolve();
-      (await pending).release();
-      assert.equal(await stopping, true);
-      const admitted = await newcomer;
-      assert.equal(admitted.worker.id, profile(2).id, 'the freed slot');
-      assert.deepEqual(fixture.stopped, [profile(1).id]);
-      admitted.release();
-    }
-    active.release();
-  }
-});
-
-it('Scenario: Given every slot in use and an administrator stopping a member whose start failed and left a cleanup while another sign-in held the lock, when a capacity eviction runs before the stop tears it down, then the eviction leaves it to the stop, which runs the cleanup once and reports it, and the freed slot goes to the first member waiting for it', async t => {
-  const answer = deferred(),
-    probed = deferred(),
-    cleanups = [];
-  t.after(() => answer.resolve({ busy: true }));
-  const fixture = slowStartFixture(t, { maxWorkers: 2 });
-  const { manager, states } = fixture;
-  (await manager.acquire(profile(3))).release();
-  const pending = manager.acquire(profile(1));
-  await fixture.entered.promise;
-  const stopping = manager.stopProfile(profile(1).id);
-
-  // The first newcomer's capacity eviction holds the lock, probing idle profile 3, as the start fails.
-  states.get(profile(3).id).activity = () => {
-    probed.resolve();
-    return answer.promise;
-  };
-  const first = manager.acquire(profile(4));
-  assert.notEqual(await within(probed.promise), 'blocked', 'the stop left the lock free');
-  const second = manager.acquire(profile(5));
-  fixture.start.reject(
-    Object.assign(new Error('Unconfirmed startup cleanup'), {
-      code: 'profile_cleanup_pending',
-      cleanup: async () => {
-        cleanups.push(profile(1).id);
-      },
-    }),
-  );
-  await assert.rejects(pending, /Unconfirmed startup cleanup/);
-  // Profile 3 turns out busy: the second newcomer's eviction then finds only the stopping cleanup.
-  answer.resolve({ busy: true });
-
-  assert.equal(await stopping, true, 'the stop, not an eviction, tore it down');
-  assert.deepEqual(cleanups, [profile(1).id]);
-  const admitted = await first;
-  assert.equal(admitted.worker.id, profile(4).id);
-  await assert.rejects(second, error => error.status === 503 && error.code === 'profile_capacity');
-  assert.deepEqual(fixture.started, [profile(3).id, profile(4).id]);
-  assert.deepEqual(fixture.stopped, [], 'busy profile 3 kept its slot');
-  admitted.release();
-});
-
-it('Scenario: Given an administrator stopping a member whose Workbench finished starting while other stops held the lock, when an idle sweep claims expired workers before that stop tears it down, then the sweep leaves it alone, so no library sync runs for the member whose access ended, and the stop tears it down', async t => {
-  const releaseFirst = deferred(),
-    releaseSecond = deferred(),
-    hooked = [];
-  t.after(() => {
-    releaseFirst.resolve();
-    releaseSecond.resolve();
-  });
-  const fixture = slowStartFixture(t, {
-    maxWorkers: 4,
-    beforeRetire: async user => {
-      hooked.push(user.id);
-    },
-  });
-  const { manager } = fixture;
-  const idle = await manager.acquire(profile(2));
-  idle.release();
-  const pending = manager.get(profile(1));
-  await fixture.entered.promise;
-  const stopping = manager.stopProfile(profile(1).id);
-  fixture.time(IDLE_TIMEOUT_MS);
-  const recent = await within(manager.acquire(profile(3)));
-  assert.notEqual(recent, 'blocked', 'the stop left the lock free');
-  recent.release();
-
-  // Stopping profile 2 holds the lock while profile 1's start ends; stopping profile 3 holds it
-  // between the sweep's claim and profile 1's teardown, while the sweep would sync what it claimed.
-  const firstHeld = holdStop(idle.worker, releaseFirst.promise);
-  const stoppedFirst = manager.stopProfile(profile(2).id);
-  await firstHeld;
-  const sweeping = manager.sweep();
-  const secondHeld = holdStop(recent.worker, releaseSecond.promise);
-  const stoppedSecond = manager.stopProfile(profile(3).id);
-  fixture.start.resolve();
-  const worker = await pending;
-  releaseFirst.resolve();
-  await secondHeld;
-  assert.equal(await within(sweeping, 100), 'blocked', 'the sweep ends behind both stops');
-  assert.deepEqual(hooked, [], 'no library sync for the member being stopped');
-
-  releaseSecond.resolve();
-  assert.equal(await stopping, true);
-  assert.equal(worker.alive(), false);
-  assert.deepEqual([await stoppedFirst, await stoppedSecond], [true, true]);
-  assert.equal(await sweeping, 0);
-  assert.deepEqual(hooked, []);
-  assert.deepEqual(fixture.stopped, [profile(2).id, profile(3).id, profile(1).id]);
 });

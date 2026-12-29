@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from threatlint.avit_report import ResolveError
 from threatlint.finding_review import CONSERVATIVE_BASIS, is_conservative, normalize_verdict
 
 _SCTASK = re.compile(r"SCTASK\d{7,10}")
@@ -80,3 +81,30 @@ def closing_comment(outcomes: list[dict], leave_open: bool = False) -> str:
         "If you have questions about any decision, review the attached report for that AVIT first, then contact Application Security."
     )
     return "\n".join(lines)
+
+
+def _wrapped(line: str, limit: int):
+    """A line longer than one comment, such as a list of AVITs, in parts that end after a comma."""
+    while len(line) > limit:
+        cut = line.rfind(", ", 0, limit)
+        if cut < 0:
+            raise ResolveError("A line of the ServiceNow comment is too long for one comment")
+        yield line[: cut + 1]
+        line = line[cut + 2 :]
+    yield line
+
+
+def comment_chunks(lines: list[str], limit: int = 3500) -> list[str]:
+    """The lines as comments of at most `limit` characters each, in order, with nothing left out."""
+    chunks: list[str] = []
+    current: list[str] = []
+    length = 0
+    for line in (part for whole in lines for part in _wrapped(whole, limit)):
+        if current and length + len(line) + 1 > limit:
+            chunks.append("\n".join(current))
+            current, length = [], 0
+        current.append(line)
+        length += len(line) + 1
+    if current:
+        chunks.append("\n".join(current))
+    return chunks

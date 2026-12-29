@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -182,7 +183,7 @@ def session(args):
     if not args.snow_instance:
         raise ResolveError(f"Set the ServiceNow instance with --snow-instance or {sn.INSTANCE_ENV}")
     instance = sn.validate_instance_url(args.snow_instance)
-    client_id, client_secret = sn.resolve_credentials(args.aws_profile)
+    client_id, client_secret = sn.resolve_credentials(instance, args.aws_profile)
     return instance, sn.access_token(instance, client_id, client_secret)
 
 
@@ -193,6 +194,35 @@ def confirm(question: str, yes: bool) -> None:
         raise ResolveError("Confirmation required: rerun with --yes after reviewing the verdict")
     if input(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
         raise ResolveError("Cancelled; nothing was changed")
+
+
+# The Workbench reads this line (python-cli.cjs TURN_LINE), so its words are a contract.
+TURN_LINE = "Every outcome is read; waiting for a line on standard input before the update"
+
+
+def add_turn_argument(action) -> None:
+    """--wait-for-turn is for a program that runs the command (docs/avit-integration.md), so --help leaves it out."""
+    action.add_argument("--wait-for-turn", action="store_true", help=argparse.SUPPRESS)
+
+
+def write_turn(args):
+    """With --wait-for-turn, what a command calls between its reads and its first write; None without it.
+
+    Reading the outcomes of thousands of AVITs takes hours and only the update must not run beside another one, so
+    the program that runs the command answers this line when it is the command's turn. What was read stays in the
+    command: nothing it is told changes what it writes. Input that ends means that there is no turn.
+    """
+    if not args.wait_for_turn:
+        return None
+    if not args.yes:
+        raise ResolveError("--wait-for-turn needs --yes")
+
+    def wait() -> None:
+        print(TURN_LINE, flush=True)
+        if not sys.stdin.readline():
+            raise ResolveError("Standard input ended before the update; nothing was changed")
+
+    return wait
 
 
 def _proposal_inputs(args):

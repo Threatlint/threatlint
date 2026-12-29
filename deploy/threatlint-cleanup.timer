@@ -1,0 +1,11 @@
+[Unit]
+Description=Threatlint server cleanup every other day
+
+[Timer]
+# Half an hour after each start of the server, then two days after each run. A server that was off catches up.
+OnBootSec=30min
+OnUnitActiveSec=2d
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target

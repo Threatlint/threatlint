@@ -191,7 +191,7 @@ class ServiceNow:
         instance = sn.saved_config(secret=False).get("instance") or ""
         if not instance:
             raise SidekickError("No ServiceNow instance is configured. Run `threatlint setup`.")
-        client_id, client_secret = sn.resolve_credentials(profile)
+        client_id, client_secret = sn.resolve_credentials(instance, profile)
         return cls(instance, client_id, client_secret)
 
     def _token_now(self, stale: str = "") -> str:

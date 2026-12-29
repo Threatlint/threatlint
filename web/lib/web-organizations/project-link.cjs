@@ -20,8 +20,9 @@
  *                        has checked token by itself and taken the person from it
  *   syncPerson({ login, name, freshAt })   in the place of threatlint_sync_me
  *   access(org)          what the person may do there right now (threatlint_gw_access). It has connections
- *                        and a short time limit of its own, so slow work never delays this answer. A
- *                        failure is no answer: never take it for a lost access
+ *                        and a short time limit of its own, so slow work never delays this answer. The
+ *                        questions that wait go together, in one statement, so the number of people hardly
+ *                        matters. A failure is no answer: never take it for a lost access
  *   invoke('threatlint-github', json, { secrets, timeout })   the GitHub access service, through its
  *                        entrance for a web gateway: a ticket from the database says who asks. The database
  *                        keeps one ticket of a person for each action, so those calls wait for each other,
@@ -39,7 +40,8 @@
  * what needs it is refused sign_in_again, and nothing is sent; everything else does not use it. A project
  * that does not take changes from the web, or no longer, is told as sign_in_not_configured. Every
  * failure is a SupabaseError of the kinds that the client throws (client.cjs), so the modules treat both ways
- * alike. No error and no log line names a person, a value of a call, a token, the database's address or its
+ * alike. A call that finds no free connection waits for its turn (connection-line.cjs), and its time limit
+ * begins then. No error and no log line names a person, a value of a call, a token, the database's address or its
  * password.
  */
 const {
@@ -48,17 +50,23 @@ const {
   databaseError,
 } = require('../shared-library/client.cjs');
 
+const { ORG_ID } = require('../shared-library/organization-state.cjs');
 const { createTurns } = require('../turns.cjs');
+const { createConnectionLine } = require('./connection-line.cjs');
 
 const TIMINGS = Object.freeze({
-  /** How long a call may wait for a connection, a new one included. */
+  /** How long a new connection may take. */
   connectMs: 5000,
   /** PostgreSQL gives a call up after this and undoes it. */
   statementMs: 25_000,
   /** The gateway gives it up after this: later, so that normally the database says how it ended. */
   callMs: 30_000,
-  /** All of access(). */
+  /** How long a call waits for its turn at most. */
+  waitMs: 30_000,
+  /** For access(): a new connection, and its statement. */
   accessMs: 3000,
+  /** The same for access(): as long as a statement and then a new connection that hang. */
+  accessWaitMs: 6000,
   /** A call of a service whose caller names no time limit, ticket included. */
   serviceMs: 30_000,
   /**
@@ -69,12 +77,13 @@ const TIMINGS = Object.freeze({
 });
 /** Connections: the login may have 20 (deploy/supabase/README.md). */
 const CONNECTIONS = Object.freeze({ work: 8, access: 2 });
+/** How many questions of access() go in one statement: few enough for its time limit. */
+const ACCESS_AT_ONCE = 500;
 
 const ORG = Object.freeze({ p_org: 'text' });
 /** The functions threatlint_gw_* that this link calls, with their arguments after p_actor. */
 const FUNCTIONS = Object.freeze({
   sync_person: { p_login: 'text', p_name: 'text', p_fresh_at: 'timestamptz' },
-  access: ORG,
   github_ticket: { p_action: 'text', p_org: 'text' },
   create_organization: { p_name: 'text', p_request: 'uuid' },
   accept_organization: ORG,
@@ -111,7 +120,7 @@ const CHANGES = Object.freeze({
   set_github_role: ['p_role'],
 });
 /** Functions of this link alone: no module asks for them by name. */
-const OWN = new Set(['sync_person', 'access', 'github_ticket', 'web_model_ticket']);
+const OWN = new Set(['sync_person', 'github_ticket', 'web_model_ticket']);
 
 const ACTIONS = new Set(['status', 'check', 'connect']);
 const PURPOSES = new Set(['review', 'chat']);
@@ -189,6 +198,17 @@ function statementOf(name, actor, args) {
   };
 }
 
+/**
+ * { text, values } of access() for each { githubId, org }: a row for each, in their order. The function
+ * refuses no single one of them (migration 0010), so nobody's question fails for somebody else's.
+ */
+const accessStatement = questions => ({
+  text:
+    'SELECT public.threatlint_gw_access(p_actor => q.actor, p_org => q.org) AS result ' +
+    'FROM unnest($1::bigint[], $2::text[]) WITH ORDINALITY AS q(actor, org, place) ORDER BY q.place',
+  values: [questions.map(({ githubId }) => githubId), questions.map(({ org }) => org)],
+});
+
 function createProjectLink({
   config,
   fetchImpl = globalThis.fetch,
@@ -228,39 +248,63 @@ function createProjectLink({
     access: poolFor('access', { connectMs: accessMs, statementMs: accessMs }),
   };
 
-  /** What the function answers, within ms once there is a connection. */
-  async function ask(pool, statement, ms) {
-    if (closed) throw closing();
-    let connection;
-    try {
-      connection = await pool.connect();
-    } catch (error) {
-      throw closed ? closing() : notConnected(error);
-    }
+  /** Answers entries with the rows of one statement, within ms. */
+  async function send(connection, entries, { statement, ms }) {
     // Without a listener, a connection that breaks while it is in use would end the process.
     const onError = () => {};
     connection.on('error', onError);
     let isOver = false;
     try {
-      const left = ms();
-      if (left < settings.enoughMs) throw timedOut();
-      const { rows } = await connection.query({ ...statement, query_timeout: left });
-      const [{ result }] = rows;
+      if (ms < settings.enoughMs) throw timedOut();
+      const { rows } = await connection.query({ ...statement, query_timeout: ms });
       // A function that answers nothing gives '' or null, by the language it is written in.
-      return result === '' ? null : result;
+      const results = entries.map((_entry, n) => (rows[n].result === '' ? null : rows[n].result));
+      for (const [n, { resolve }] of entries.entries()) resolve(results[n]);
     } catch (error) {
-      if (error instanceof SupabaseError) throw error;
+      const isOurs = error instanceof SupabaseError;
       const state = stateOf(error);
-      isOver = !state || CONNECTION_OVER.test(state);
-      throw failureOf(error);
+      isOver = !isOurs && (!state || CONNECTION_OVER.test(state));
+      for (const { reject } of entries) reject(isOurs ? error : failureOf(error));
     } finally {
       connection.removeListener('error', onError);
       connection.release(isOver);
     }
   }
 
+  /** The line in front of a pool. sending(questions) is what send() needs for them. */
+  function lineFor(what, { atOnce, waitMs }, sending) {
+    const ask = createConnectionLine({
+      ...{ connections: CONNECTIONS[what], atOnce, waitMs, late: timedOut },
+      async connect() {
+        try {
+          return await pools[what].connect();
+        } catch (error) {
+          throw closed ? closing() : notConnected(error);
+        }
+      },
+      async send(connection, entries) {
+        if (!entries.length) return void connection.release(false);
+        await send(connection, entries, sending(entries.map(({ question }) => question)));
+      },
+    });
+    return async question => {
+      if (closed) throw closing();
+      return ask(question);
+    };
+  }
+  const { waitMs, accessWaitMs } = settings;
+  const askWork = lineFor('work', { atOnce: 1, waitMs }, ([{ statement, ms }]) => ({
+    statement,
+    ms: ms(),
+  }));
+  const askAccess = lineFor(
+    'access',
+    { atOnce: ACCESS_AT_ONCE, waitMs: accessWaitMs },
+    questions => ({ statement: accessStatement(questions), ms: accessMs }),
+  );
+
   const call = (actor, name, args, ms = () => settings.callMs) =>
-    ask(pools.work, statementOf(name, actor, args), ms);
+    askWork({ statement: statementOf(name, actor, args), ms });
 
   // ── The project's services ────────────────────────────────────────────────────────────────────
 
@@ -395,9 +439,9 @@ function createProjectLink({
       syncPerson: async ({ login = null, name = null, freshAt = null } = {}) =>
         call(githubId, 'sync_person', { p_login: login, p_name: name, p_fresh_at: freshAt }),
       async access(org) {
-        const end = performance.now() + accessMs;
-        const statement = statementOf('access', githubId, { p_org: org });
-        return ask(pools.access, statement, () => end - performance.now());
+        // It goes with other people's questions, and one that PostgreSQL cannot read would fail them all.
+        if (!ORG_ID.test(org)) throw new TypeError('An organization is required');
+        return askAccess({ githubId, org });
       },
     });
   }
@@ -416,6 +460,7 @@ function createProjectLink({
 module.exports = {
   createProjectLink,
   statementOf,
+  accessStatement,
   WEB_FUNCTIONS: FUNCTIONS,
   WEB_CHANGES: CHANGES,
 };

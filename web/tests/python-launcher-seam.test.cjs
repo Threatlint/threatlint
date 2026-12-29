@@ -27,6 +27,8 @@ describe('Feature: avit-batch re-exports the launcher it no longer owns', () => 
       'pythonPath',
       'python',
       'runCli',
+      'timeoutFor',
+      'TURN_LINE',
       'lastLine',
       'errorOf',
       'setupStatus',

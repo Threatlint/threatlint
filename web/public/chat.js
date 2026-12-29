@@ -33,6 +33,8 @@
     current: null,
     about: { type: 'workspace', label: 'This workspace' },
     pending: null,
+    /** By the time of an answer: what the page said above it, which the saved conversation does not hold. */
+    notes: new Map(),
   };
 
   async function api(url, options = {}) {
@@ -94,9 +96,13 @@
     item.scrollIntoView({ block: 'end' });
     return { item, body };
   }
+  const noteOf = text => el('p', 'chat-note small subtle', text);
   function renderMessages() {
     $('chat-messages').replaceChildren();
-    for (const item of state.current?.messages || []) message(item.role, item.content);
+    for (const item of state.current?.messages || []) {
+      const { body } = message(item.role, item.content);
+      if (state.notes.has(item.at)) body.before(noteOf(state.notes.get(item.at)));
+    }
     if (!state.current?.messages?.length) {
       const empty = el('li', 'chat-empty');
       empty.append(
@@ -217,6 +223,13 @@
         messages: state.current?.messages || [],
       };
     }
+    if (event.type === 'repository_fetch') {
+      if (event.reason) {
+        pending.note = `The files of ${event.name} are not here: ${event.reason} This answer uses the text of the report only.`;
+        pending.reply.body.before(noteOf(pending.note));
+        pending.reply.body.textContent = 'Reading the report…';
+      } else pending.reply.body.textContent = `Getting the files of ${event.name} again…`;
+    }
     if (event.type === 'chat_tool')
       pending.tools.append(el('li', '', `${event.tool} ${event.detail}`));
     if (event.type === 'chat_chunk') {
@@ -226,6 +239,7 @@
     if (event.type === 'chat_complete') {
       pending.reply.item.classList.remove('streaming');
       markdown(pending.reply.body, event.message.content);
+      if (pending.note) state.notes.set(event.message.at, pending.note);
       finishPending();
       openThread(event.conversationId).catch(() => {});
     }

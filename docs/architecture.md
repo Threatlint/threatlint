@@ -110,7 +110,7 @@ tests and actual runner configuration determine what a particular entry point en
 | Reports | Persistence, conversion, parsing, and format warnings | [report_output.py](../src/threatlint/report_output.py), [report-writer.cjs](../web/lib/report-writer.cjs), [reports.cjs](../web/lib/reports.cjs) |
 | Report library | The Findings page and Report library API over every saved report; what a profile worker publishes; the rules every library shares; the sync that copies reports into a shared library, for the web gateway from its workers and for the desktop app from this computer | [report-library.cjs](../web/lib/report-library.cjs), [routes/library.cjs](../web/lib/routes/library.cjs), [library-model.cjs](../web/lib/data/library-model.cjs), [library-sync.cjs](../web/lib/data/library-sync.cjs) |
 | Scan-report ServiceNow upload | Attach an import's report to the record it names after triage, record the outcome, retry | [record-upload.cjs](../web/lib/scan-import/record-upload.cjs), [servicenow-attachments.cjs](../web/lib/servicenow-attachments.cjs) |
-| Web gateway | Sign-in, the page's files, per-profile workers, the shared report library and its sync, the gateway's records | [web-server.cjs](../web/web-server.cjs), [profile-workers.cjs](../web/lib/profile-workers.cjs), [gateway/](../web/lib/gateway/), [routes/page-files.cjs](../web/lib/routes/page-files.cjs) |
+| Web gateway | Sign-in, the page's files, per-profile workers, the shared report library and its sync, the gateway's records | [web-server.cjs](../web/web-server.cjs), [profile-workers.cjs](../web/lib/profile-workers.cjs), [profile-networks.cjs](../web/lib/profile-networks.cjs), [gateway/](../web/lib/gateway/), [routes/page-files.cjs](../web/lib/routes/page-files.cjs) |
 | Gateway data | PostgreSQL connection and migrations, report library repositories (PostgreSQL or files), gateway document stores | [database.cjs](../web/lib/data/database.cjs), [migrations.cjs](../web/lib/data/migrations.cjs), [report-library-pg.cjs](../web/lib/data/report-library-pg.cjs), [report-library-file.cjs](../web/lib/data/report-library-file.cjs), [documents.cjs](../web/lib/data/documents.cjs), [deploy/postgres/](../deploy/postgres/) |
 | CI and conversations | Snapshot-oriented CI analysis and supplied-evidence chat | [.github/scripts/](../.github/scripts/), [GitHub action](../.github/actions/threatlint/), [reusable workflow](../.github/workflows/threatlint-reusable.yml), [azure-pipelines/](../azure-pipelines/), [gitlab-ci/](../gitlab-ci/), [bitbucket-pipelines/](../bitbucket-pipelines/), [jenkins/](../jenkins/) with [vars/](../vars/), the shared runner and comment posters in [ci/](../ci/), [teams-app/](../teams-app/) |
 | Offline guard | Model-free patterns, alternatives, severity threshold | [guard/](../src/threatlint/guard/), [IDE guide](ide.md) |
@@ -213,15 +213,28 @@ invalid limits, and cycles are rejected before provider or integration work star
 | `THREATLINT_MODEL_CONCURRENCY` | 4 | 1–16 | Whole model runs admitted across Workbench review/chat/import/batch callers in one Node process |
 | `THREATLINT_TOOL_CONCURRENCY` | 4 | 1–16 | Independent same-turn inspection calls in Threatlint-owned Node/Python API loops |
 | `THREATLINT_BATCH_CONCURRENCY` | 3 | 1–8 | Workbench scan-import batch work, and the default `execution.maxConcurrency` of each review set: **Parallel reviews** for AVIT sets, **Parallel reviewers** for DefectDojo and SonarQube sets |
-| `THREATLINT_REVIEW_SETS` | 4 | 1–8 | ServiceNow, DefectDojo, and SonarQube review sets active at once in one Workbench, counted together; a further start is refused |
+| `THREATLINT_REVIEW_SETS` | 4 | 1–8 | ServiceNow, DefectDojo, and SonarQube review sets active at once in one Workbench, counted together; a further set waits for its turn |
 | `THREATLINT_REVIEW_SLOTS` | 8; 4 in a hosted per-user worker until its memory use is measured | 1–16 | AVIT and DefectDojo/SonarQube finding reviews in progress across all review sets in one Workbench; each set also stays within its own `execution.maxConcurrency` |
-| Clones and checkouts | 2 | Fixed | Typed addresses and source checkouts running at once in one Workbench; a third is refused (`clone_limit`) |
+| Clones and checkouts | 2 | Fixed | Typed addresses and source checkouts running at once in one Workbench; a third is refused (`clone_limit`), but one that fetches the files of a workspace again waits for its turn |
 | Free disk space | 2 GB, or 5 % of the disk when that is less | Fixed | Every clone and checkout, those of reviews included, and the copy a sandbox runtime scan makes; refused, or stopped while it runs (`disk_full`) |
 | `THREATLINT_PROFILE_DISK_GB` | 10 | 1–1000 | Hosted per-user worker only: the disk space of one profile. A clone, checkout or such a copy beyond it is refused or stopped (`storage_full`) |
 
 One module, [disk-limits.cjs](../web/lib/disk-limits.cjs), decides about disk space for every clone and checkout, in both
-apps. What a stopped one wrote is removed. The budget of a profile is a limit of a server that people share, like the memory
-of its container, so a person's own computer has none; it is not a difference in what the apps can do.
+apps. What a stopped one wrote is removed. Before it refuses for want of room, it asks
+[repository-copies.cjs](../web/lib/repository-copies.cjs) to remove copies of repositories that nobody uses. The budget
+of a profile is a limit of a server that people share, like the memory of its container, so a person's own computer has
+none; it is not a difference in what the apps can do.
+
+That second module owns the copies that the Workbench fetched for its workspaces. The services tell it who uses one: it
+removes a copy after the last scan, and every two days those that nobody used, and gets the same commit again at the same
+path. It touches only folders that Threatlint made, that no other workspace lies in, and that
+[untouched-copy.cjs](../web/lib/untouched-copy.cjs) finds to be exactly what was fetched. How to get a copy again is saved
+in `repository-copies/` in the state folder, in files of its own for each workspace, so that no other process writes over
+it. Every git that makes or looks at a copy gets the settings of
+[copy-settings.cjs](../web/lib/copy-settings.cjs), whatever a person set for all repositories of the computer: no hook
+runs, Git LFS cannot write its own into the files, and every copy has the same shape. Each copy itself says no to git's
+file system monitor, which would hold the folder on Windows, and to a split index, so this also holds for a git that a
+review tool starts there.
 
 Advanced batch requests can select a per-run concurrency and model-run budget. The CLI's
 `run --targets-file targets.json --workers N --max-model-runs N` reviews explicitly supplied
@@ -256,9 +269,8 @@ returns an error rather than accumulating unlimited work. Independent scan impor
 a bounded queue of **32 waiting jobs**, admitted at `THREATLINT_BATCH_CONCURRENCY`; each
 import can be stopped on its own, and orderly shutdown aborts and drains pending import
 work. AVIT and DefectDojo/SonarQube finding reviews, `start_scanner_review` MCP jobs included,
-wait FIFO for a review slot (up to **4,096** waiting; past that a review fails with "Too many
-reviews are waiting"), and external AVIT updates for the serialized lane (up to **512**
-waiting). Same-turn tools are capped at **64 calls** and preserve request/result identity and
+wait FIFO for a review slot, and external AVIT updates for the serialized lane; any number may
+wait for either, and a review set beyond `THREATLINT_REVIEW_SETS` waits for its turn too. Same-turn tools are capped at **64 calls** and preserve request/result identity and
 order. Parallel execution does not relax path restrictions, tool validation, report
 requirements, or write authorization.
 

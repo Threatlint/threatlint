@@ -17,7 +17,6 @@ const { randomUUID } = require('node:crypto');
 const {
   createPendingWritebacks,
   RETENTION_DAYS,
-  MAX_ENTRIES,
   OUTCOME_UNKNOWN,
 } = require('../lib/pending-writebacks.cjs');
 
@@ -330,46 +329,33 @@ describe('Feature: only a valid finished review is kept', () => {
     assert.equal(fs.existsSync(f.folder), false);
   });
 
-  it(`Scenario: Given the cap of kept reviews, when one more is kept, then it is refused until one is removed (default cap ${MAX_ENTRIES})`, t => {
-    assert.equal(MAX_ENTRIES, 200);
-    const f = setup(t, { maxEntries: 2 });
-    const first = f.store.keep(f.input());
-    f.store.keep(f.input({ avit: OTHER }));
-    assert.throws(
-      () => f.store.keep(f.input({ avit: THIRD })),
-      /^Error: 2 reviews are already waiting for a ServiceNow update; retry or discard some first$/,
-    );
-    assert.equal(fs.readdirSync(f.folder).length, 2);
-    assert.equal(f.store.remove(first.id), true);
-    assert.ok(f.store.keep(f.input({ avit: THIRD })));
+  it('Scenario: Given more reviews waiting for ServiceNow than were once allowed, when another is kept and then superseded, then it is taken in and only its own entries are read', t => {
+    const f = setup(t);
+    const numbers = Array.from({ length: 201 }, (_, index) => `AVIT${1_000_000 + index}`);
+    for (const avit of numbers) f.store.keep(f.input({ avit }));
+    assert.equal(f.store.list().length, numbers.length);
+    const read = t.mock.method(fs, 'readFileSync');
+    const entries = () => read.mock.calls.length;
+    assert.ok(f.store.keep(f.input()));
+    assert.equal(entries(), 0, 'no other review is read to keep one');
+    assert.equal(f.store.supersede(AVIT, INSTANCE), 1);
+    assert.equal(entries(), 1, 'only the review that is replaced is read');
+    assert.equal(f.store.list().length, numbers.length);
+    assert.equal(entries(), 1, 'a review that did not change is not read again');
   });
 
-  it('Scenario: Given the cap of kept reviews, when a newer review of a kept AVIT is kept, then it replaces the older one instead of being refused', t => {
-    const f = setup(t, { maxEntries: 2 });
-    const older = f.store.keep(f.input());
-    const other = f.store.keep(f.input({ avit: OTHER }));
-    f.clock.now += 60_000;
-    const newer = f.store.keep(f.input({ disposition: 'TRUE POSITIVE' }));
+  it('Scenario: Given a listed review that another Workbench process changes or adds to, when it is listed again, then the change shows', t => {
+    const f = setup(t);
+    const { id } = f.store.keep(f.input());
+    assert.equal(f.store.list()[0].attempts, 1);
+    const other = createPendingWritebacks({ directory: f.directory, now: () => f.clock.now });
+    other.recordFailure(id, TIMEOUT);
+    other.keep(f.input({ avit: OTHER }));
     assert.deepEqual(
-      f.store.list().map(view => [view.id, view.avit, view.disposition]),
-      [
-        [newer.id, AVIT, 'TRUE POSITIVE'],
-        [other.id, OTHER, 'FALSE POSITIVE'],
-      ],
+      f.store.list().map(view => [view.avit, view.attempts]),
+      other.list().map(view => [view.avit, view.attempts]),
     );
-    assert.equal(fs.existsSync(path.join(f.folder, older.id)), false);
-  });
-
-  it('Scenario: Given the cap is reached only by expired reviews, when one more is kept, then the expired ones are pruned first', t => {
-    const f = setup(t, { maxEntries: 1 });
-    const old = f.store.keep(f.input());
-    f.clock.now += RETENTION_DAYS * DAY;
-    const fresh = f.store.keep(f.input({ avit: OTHER }));
-    assert.deepEqual(
-      f.store.list().map(view => view.id),
-      [fresh.id],
-    );
-    assert.equal(fs.existsSync(path.join(f.folder, old.id)), false);
+    assert.equal(f.store.supersede(OTHER, INSTANCE), 1);
   });
 });
 

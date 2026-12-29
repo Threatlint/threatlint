@@ -402,11 +402,10 @@ describe('Feature: a new set starts while others run', () => {
     f.receive({
       type: 'avit_batch_error',
       requestId,
-      code: 'set_limit',
-      message: '4 review sets are already running, the most this Workbench runs at once.',
+      message: 'You can no longer start reviews in this organization.',
     });
     assert.equal(f.node('fpreview-start').disabled, false);
-    assert.match(f.node('fpreview-error').textContent, /4 review sets are already running/);
+    assert.match(f.node('fpreview-error').textContent, /can no longer start reviews/);
     assert.deepEqual(f.titles('review-sets-running'), ['Set 2 · Payments', 'Set 1']);
 
     // A set's own failure carries its runId and goes to that set, not to the form.
@@ -425,6 +424,92 @@ describe('Feature: a new set starts while others run', () => {
     assert.equal(f.node('fpreview-start').disabled, false);
     assert.match(f.node('fpreview-error').textContent, /has not confirmed the new set/);
   });
+});
+
+describe('Feature: a set started while the most sets run waits for its turn', () => {
+  const WAITS = 'Waiting for another review set to finish';
+  const limits = { sets: 2, slots: 8 };
+
+  it('Scenario: Given two sets running, when more are started, then they are listed after them in the order their turn comes, and the counts keep running and waiting apart', () => {
+    const f = page();
+    twoRunning(f);
+    const waiting = { status: 'waiting', total: null, done: 0 };
+    f.receive({
+      type: 'avit_runs',
+      runs: [
+        summary('r-1', 1),
+        summary('r-2', 2, { label: 'Payments' }),
+        summary('r-3', 3, waiting),
+        summary('r-4', 4, waiting),
+      ],
+      limits,
+    });
+    assert.deepEqual(f.titles('review-sets-running'), [
+      'Set 2 · Payments',
+      'Set 1',
+      'Set 3',
+      'Set 4',
+    ]);
+    const row = f.row('Set 3');
+    assert.equal(row.querySelector('.operations-pill').textContent, 'Waiting');
+    assert.equal(row.querySelector('.review-set-counts').textContent, WAITS);
+    assert.match(row.querySelector('.review-set-meta').textContent, / · added /);
+    assert.equal(
+      row.querySelector('.review-set-progress').classList.contains('indeterminate'),
+      false,
+    );
+    assert.equal(f.node('review-sets-running-count').textContent, '2 · 2 waiting');
+    assert.match(
+      f.node('review-sets-limits').textContent,
+      /^2 of 2 .* sets running · 2 waiting · /,
+    );
+    assert.equal(f.node('fpreview-nav-count').textContent, '4');
+    assert.equal(
+      f.node('fpreview-nav-count').getAttribute('aria-label'),
+      '2 review sets running, 2 waiting',
+    );
+  });
+
+  for (const [kind, waitingSummary, opening, created, title, status] of [
+    [
+      'ServiceNow',
+      fields => summary('r-3', 3, fields),
+      start('r-3', 3, ['AVIT0000009']),
+      { type: 'avit_run_created', runId: 'r-3' },
+      'fpreview-run-title',
+      'fpreview-run-status',
+    ],
+    [
+      'DefectDojo',
+      fields => scannerSummary('r-3', 3, 'dojo', fields),
+      scannerStart('r-3', 3, 'dojo', ['123']),
+      { type: 'scanner_run_created', runId: 'r-3', tool: 'dojo' },
+      'scanner-run-title',
+      'scanner-run-status',
+    ],
+  ])
+    it(`Scenario: Given a ${kind} set that waits, when it is opened, then its header says so with a Stop, and the page announces when it begins`, () => {
+      const f = page();
+      twoRunning(f);
+      const requestId =
+        kind === 'ServiceNow' ? f.sets.beginReviewSet(['AVIT0000009']) : 'dojo-k1-1';
+      const type = kind === 'ServiceNow' ? 'avit_run_update' : 'scanner_run_update';
+      f.receive({ type, run: waitingSummary({ status: 'waiting' }) });
+      f.receive(opening);
+      f.receive({ ...created, requestId });
+      assert.match(f.status(), /is waiting for another review set to finish\.$/);
+      f.row('Set 3').querySelector('.review-set-main').click();
+      const pane = f.pane();
+      assert.equal(pane.querySelector(`#${title}`).textContent, 'Set 3');
+      assert.equal(pane.querySelector(`#${status}`).textContent, WAITS);
+      assert.match(pane.textContent, /Stop takes it out of the queue/);
+      assert.equal(pane.querySelector('.fp-run-stop').hidden, false);
+
+      f.receive({ type, run: waitingSummary({ status: 'running' }) });
+      assert.match(f.status(), /^Set 3.* has begun\.$/);
+      assert.notEqual(pane.querySelector(`#${status}`).textContent, WAITS);
+      assert.doesNotMatch(pane.textContent, /Stop takes it out of the queue/);
+    });
 });
 
 describe('Feature: Stop and Dismiss act on one set', () => {
@@ -1043,14 +1128,13 @@ describe('Feature: DefectDojo and SonarQube sets sit beside ServiceNow sets', ()
       type: 'scanner_batch_error',
       requestId: 'sonar-k2-1',
       tool: 'sonar',
-      code: 'set_limit',
-      message: '4 review sets are already running, the most this Workbench runs at once.',
+      message: 'You can no longer start reviews in this organization.',
     });
     assert.deepEqual(plain(f.replies.at(-1)), {
       requestId: 'sonar-k2-1',
       tool: 'sonar',
       runId: null,
-      message: '4 review sets are already running, the most this Workbench runs at once.',
+      message: 'You can no longer start reviews in this organization.',
     });
     assert.deepEqual(f.titles('review-sets-running'), ['Set 3', 'Set 2 · Payments', 'Set 1']);
     assert.equal(f.node('fpreview-error').textContent, '', 'the ServiceNow form is not touched');
@@ -1604,8 +1688,7 @@ describe('Feature: the shell routes the runner messages of review sets', () => {
       type: 'scanner_batch_error',
       requestId: 'dojo-k3-1',
       tool: 'dojo',
-      code: 'set_limit',
-      message: '4 review sets are already running, the most this Workbench runs at once.',
+      message: 'You can no longer start reviews in this organization.',
     });
     assert.deepEqual(
       plain(replies).map(reply => [reply.requestId, reply.runId]),

@@ -14,6 +14,10 @@ const { superviseChild, withTreeKill } = require('./child-lifecycle.cjs');
 const programSearch = require('./program-search.cjs');
 
 const CLI_TIMEOUT_MS = 20 * 60_000;
+// What a command run with --wait-for-turn prints when only its update is left (avit_cli.py TURN_LINE).
+const TURN_LINE = 'Every outcome is read; waiting for a line on standard input before the update';
+/** The time limit of a command that reads and writes `count` ServiceNow records one after the other. */
+const timeoutFor = count => Math.min(CLI_TIMEOUT_MS + count * 10_000, 2 ** 31 - 1);
 
 /** The Python package: bundled in the desktop app's resources, or the repository's src/ in development. */
 function pythonPath() {
@@ -123,8 +127,16 @@ function linkEntry(file) {
  * Runs one CLI command. A stop, by signal or time limit, ends the git, Semgrep and other programs the command started
  * with it: on POSIX they are one process group, which is why the command starts detached. onStdout gets all that the
  * command has printed so far, each time it prints more.
+ *
+ * `turn(update)` is for a command run with --wait-for-turn, which reads first and then waits: it is called once the
+ * command waits, and calls update() when the command may write, such as in the update lane. update() resolves when
+ * the command has ended, however it ended. Until then the signal stops the command, and the time it waits is not
+ * counted; from then on the update finishes, with the time limit anew. When turn rejects, the command is stopped.
  */
-function runCli(args, { env = {}, signal, input, onStdout, spawnImpl = spawn } = {}) {
+function runCli(
+  args,
+  { env = {}, signal, input, onStdout, turn, spawnImpl = spawn, timeoutMs = CLI_TIMEOUT_MS } = {},
+) {
   if (signal?.aborted)
     return Promise.reject(Object.assign(new Error('Run cancelled'), { name: 'AbortError' }));
   let python;
@@ -136,7 +148,7 @@ function runCli(args, { env = {}, signal, input, onStdout, spawnImpl = spawn } =
     return Promise.reject(error);
   }
   const pythonpath = childPythonPath(process.env.PYTHONPATH);
-  return new Promise((resolve, reject) => {
+  const running = new Promise((resolve, reject) => {
     let child;
     try {
       child = spawnImpl(
@@ -165,10 +177,12 @@ function runCli(args, { env = {}, signal, input, onStdout, spawnImpl = spawn } =
       return;
     }
     let stdout = '',
-      stderr = '';
+      stderr = '',
+      line = '',
+      waiting = false;
     const lifecycle = superviseChild(child, {
       signal,
-      timeoutMs: CLI_TIMEOUT_MS,
+      timeoutMs,
       timeoutMessage: 'The Python workflow exceeded its time limit',
       startMessage: `Python could not start (${python}). Check THREATLINT_PYTHON.`,
       resolve,
@@ -178,9 +192,28 @@ function runCli(args, { env = {}, signal, input, onStdout, spawnImpl = spawn } =
     // A spawn that failed before creating its pipes (EMFILE) has none: its 'error' event, which superviseChild
     // reports as never started, ends it.
     if (!child.stdout || !child.stderr || !child.stdin) return;
+    const update = () => {
+      if (lifecycle.proceed()) child.stdin.end('\n');
+      return running.then(
+        () => {},
+        () => {},
+      );
+    };
     child.stdout.on('data', chunk => {
       stdout += chunk;
       onStdout?.(stdout);
+      if (!turn || waiting) return;
+      // Only the end is looked at, because the lines before it are one for each AVIT.
+      line = (line + chunk).slice(-TURN_LINE.length - 2);
+      if (line.trim() !== TURN_LINE) return;
+      waiting = true;
+      lifecycle.pause();
+      Promise.resolve(update)
+        .then(turn)
+        .then(
+          () => lifecycle.stop(new Error('The Python workflow was not given its turn')),
+          error => lifecycle.stop(error),
+        );
     });
     child.stderr.on('data', chunk => {
       stderr += chunk;
@@ -191,6 +224,7 @@ function runCli(args, { env = {}, signal, input, onStdout, spawnImpl = spawn } =
     // A secret such as a PAT goes to the CLI on stdin, never in argv.
     if (input !== undefined) child.stdin.end(`${input}\n`);
   });
+  return running;
 }
 
 const lastLine = text => String(text).trim().split(/\r?\n/).filter(Boolean).pop() || '';
@@ -228,6 +262,8 @@ module.exports = {
   pythonPath,
   python,
   runCli,
+  timeoutFor,
+  TURN_LINE,
   lastLine,
   errorOf,
   setupStatus,

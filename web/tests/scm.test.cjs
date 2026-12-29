@@ -255,6 +255,7 @@ describe('Source manager public contract and session-only credentials', () => {
       'list',
       'refreshCredential',
       'repositories',
+      'restore',
     ]);
     assert.equal(CAPABILITIES.pageSize, 100);
     assert.equal(CAPABILITIES.maxPage, 100);
@@ -842,6 +843,8 @@ describe('Credential-isolated, bounded shallow checkout', () => {
         '--no-tags',
         '--no-recurse-submodules',
         '--template=',
+        '--config=core.fsmonitor=false',
+        '--config=core.splitIndex=false',
         '--quiet',
         '--no-progress',
       ])

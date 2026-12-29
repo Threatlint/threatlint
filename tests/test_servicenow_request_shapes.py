@@ -280,7 +280,7 @@ def test_given_an_avit_when_its_outcome_is_read_then_both_queries_are_urlencoded
             None,
             f"{INSTANCE}/api/now/table/{AVR}?sysparm_query=number%3D{AVIT}"
             "&sysparm_display_value=all&sysparm_limit=1"
-            "&sysparm_fields=sys_id%2Cnumber%2Cstate%2Cwork_notes",
+            "&sysparm_fields=sys_id%2Cnumber%2Cstate%2Cwork_notes%2Csys_mod_count%2Csys_updated_on",
             AUTH,
             None,
         ),
@@ -321,7 +321,7 @@ def test_given_an_attachment_when_downloaded_then_the_request_url_and_headers_ar
     assert (request.get_method(), request.full_url, request.header_items(), request.data) == (
         "GET",
         f"{INSTANCE}/api/now/attachment/{REPORT_ID}/file",
-        [("Authorization", f"Bearer {TOKEN}"), ("Accept", "*/*")],
+        [("Accept", "*/*"), ("Authorization", f"Bearer {TOKEN}")],
         None,
     )
 

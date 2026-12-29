@@ -6,6 +6,8 @@
  * A review set (a "run"; runId is its id) belongs to the Workbench, not to a WebSocket: leaving the page, reloading
  * it, or losing the connection does not stop it. Sets of every kind run side by side, up to THREATLINT_REVIEW_SETS at
  * once across kinds (default 4), and take their names from one sequence, so "Set 3" is one set whatever its kind.
+ * A start beyond that is taken in and waits (status 'waiting'), first come, first served, in any number: it is
+ * listed, followed, stopped and counted as work in progress like a running set, and begins when one ends.
  * Each kind registers a family with its own message names, its own start checks and its own summary counts:
  * ServiceNow sets (avit-runs.cjs, the avit_* messages) and DefectDojo and SonarQube sets (scanner-runs.cjs, the
  * scanner_* messages). A page watches the families it understands.
@@ -26,7 +28,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { HttpError } = require('./http.cjs');
-const { environmentLimit, positiveLimit } = require('./concurrency.cjs');
+const { createLimiter, environmentLimit, positiveLimit } = require('./concurrency.cjs');
 const { OWN_WORK } = require('./work-scope.cjs');
 
 // A set can take thousands of records, so the logs of running sets are bounded instead, by one budget they share:
@@ -35,6 +37,8 @@ const { OWN_WORK } = require('./work-scope.cjs');
 // connect as one set did before sets ran side by side, however many sets THREATLINT_REVIEW_SETS lets run.
 const ACTIVE_EVENT_BUDGET = 200_000;
 const UPDATE_INTERVAL_MS = 250;
+// A set that has not had its turn yet; the registry's own, as the ended ones below are.
+const WAITING = 'waiting';
 // The statuses the registry gives a set itself; any other (a kind's own) means it is still under way.
 const ENDED = new Set(['complete', 'cancelled', 'error']);
 // Line breaks and tabs become spaces first. Other control characters, the bidi controls (which reorder what follows
@@ -54,13 +58,13 @@ function setLabel(value) {
 
 /**
  * `maxSets` defaults to THREATLINT_REVIEW_SETS; `maxFinished` and `finishedEventBudget` bound what finished sets of
- * every kind keep (the set that finished first goes first); `activeEventBudget` bounds what running sets keep
+ * every kind keep (the set that finished first goes first, the newest never); `activeEventBudget` bounds what running sets keep
  * together; `slots` is the shared review-slot count, reported in `limits`. Tests pass them. `work` says whose sets
  * are shown (work-scope.cjs).
  */
 function createReviewSetRegistry({
   maxSets,
-  maxFinished = 12,
+  maxFinished = 100,
   finishedEventBudget = 400_000,
   activeEventBudget = ACTIVE_EVENT_BUDGET,
   slots = null,
@@ -70,6 +74,8 @@ function createReviewSetRegistry({
     sets: positiveLimit(maxSets, environmentLimit('THREATLINT_REVIEW_SETS', 4, 8), 8),
     slots,
   });
+  // The turns sets take to run: at most limits.sets at once, and any number waits in the order they were started.
+  const turns = createLimiter(limits.sets, Infinity);
   // This Workbench's run of the registry, new on every start. A page that showed a set running and no longer finds it
   // listed tells a restart (the id changed: the set was interrupted) from a set that finished and was dismissed or
   // retained out while the page was away (the same id).
@@ -181,10 +187,10 @@ function createReviewSetRegistry({
   }
 
   /**
-   * Keeps every active set; past maxFinished finished sets or the finished-event budget, the sets that finished first
-   * go first, so `latest`, the set that has just finished, goes last. A set over the whole budget on its own could not
-   * keep its records' intermediate stages even with every other set gone, so it drops them first (every final outcome
-   * and set event stays; its log is then no longer append-only); it goes only if it is over the bounds even then.
+   * Keeps every active set and `latest`, the set that has just finished, however large it is; past maxFinished
+   * finished sets or the finished-event budget, the other sets that finished first go first. A set over the whole
+   * budget on its own could not keep its records' intermediate stages even with every other set gone, so it drops
+   * them (every final outcome and set event stays; its log is then no longer append-only).
    */
   function retain(latest) {
     const { type } = latest.family.item;
@@ -193,9 +199,9 @@ function createReviewSetRegistry({
     let count = finishedRuns.size,
       events = 0;
     for (const run of finishedRuns) events += run.events.length;
-    // finish() adds `latest` last, so it is the last this considers.
+    // finish() adds `latest` last, so it is the last this comes to.
     for (const run of finishedRuns) {
-      if (count <= maxFinished && events <= finishedEventBudget) break;
+      if (run === latest || (count <= maxFinished && events <= finishedEventBudget)) break;
       remove(run);
       count--;
       events -= run.events.length;
@@ -231,7 +237,10 @@ function createReviewSetRegistry({
    * - plan(message): checks a start synchronously (throwing before any set exists) and returns { kind, status,
    *   fields (the kind's summary fields), organization (what the set is for, null for own work), state (the kind's own accounting state), event (the first event, which the
    *   registry stamps with the set's identity), endFields (added to the event the registry ends a set with when its
-   *   runner throws), execute(send, controller, context) };
+   *   runner throws), execute(send, controller, context) }. execute() is called at once, also for a set that has to
+   *   wait: it checks the start, joins the record claims and follows the role the set was started with (so a decision
+   *   made, or a role that ends, while the set waits counts for it), then does all its work inside
+   *   context.turn(work), which runs `work` when it is the set's turn and rejects when the set is stopped first;
    * - account(event, summary, state): folds the kind's other events into the summary; true when it changed.
    */
   function register({ messages, item, results, plan, account: fold }) {
@@ -244,8 +253,8 @@ function createReviewSetRegistry({
     };
 
     /**
-     * Starts a set and subscribes the starting page (a page that watches the family passes none). Invalid input,
-     * shutdown and the set limit throw, in that order, before any set exists.
+     * Starts a set and subscribes the starting page (a page that watches the family passes none). Invalid input and
+     * shutdown throw, in that order, before any set exists. With limits.sets sets running it waits for its turn.
      */
     function start(message, subscriber) {
       const {
@@ -259,14 +268,6 @@ function createReviewSetRegistry({
         execute,
       } = plan(message);
       if (closing) throw new HttpError('The Workbench is shutting down', 503);
-      if (activeCount >= limits.sets)
-        throw Object.assign(
-          new HttpError(
-            `${limits.sets === 1 ? 'A review set is' : `${limits.sets} review sets are`} already running, the most this Workbench runs at once. Stop one or wait for one to finish.`,
-            409,
-          ),
-          { code: 'set_limit' },
-        );
       const id = randomUUID(),
         number = ++seq,
         label = setLabel(message.label),
@@ -295,7 +296,7 @@ function createReviewSetRegistry({
           name,
           kind,
           origin,
-          status,
+          status: activeCount < limits.sets ? status : WAITING,
           active: true,
           createdAt,
           finishedAt: null,
@@ -321,6 +322,17 @@ function createReviewSetRegistry({
         model,
         ...event,
       });
+      const turn = begin =>
+        turns(
+          () => {
+            if (run.summary.status === WAITING) {
+              run.summary.status = status;
+              publish(run);
+            }
+            return begin();
+          },
+          { signal: run.controller.signal },
+        );
       run.promise = (async () => {
         try {
           await execute(next => record(run, next), run.controller, {
@@ -328,6 +340,7 @@ function createReviewSetRegistry({
             seq: number,
             label,
             name,
+            turn,
           });
         } catch (error) {
           const at = new Date().toISOString();

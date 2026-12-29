@@ -2,7 +2,7 @@
 
 /**
  * ServiceNow review sets: pasted AVIT, SCTASK and ISST numbers, reviewed and updated by avit-batch.cjs, in the
- * review-set registry every kind of set shares (review-set-registry.cjs: outliving the page, the set limit, names,
+ * review-set registry every kind of set shares (review-set-registry.cjs: outliving the page, waiting for a turn, names,
  * logs, watchers, retention, Stop and Dismiss).
  *
  * Their messages are the avit_* family: fp_run_start opens a set's log, avit_batch_replay replays it, and

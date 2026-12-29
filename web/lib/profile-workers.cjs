@@ -9,12 +9,24 @@ const http = require('node:http');
 const { fork, spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { withProgramSearch } = require('./program-search.cjs');
-const { environmentLimit } = require('./concurrency.cjs');
-const exec = promisify(execFile);
+const { createLimiter, environmentLimit, mapBounded } = require('./concurrency.cjs');
+const { createProfileNetworks } = require('./profile-networks.cjs');
+const { createTurns } = require('./turns.cjs');
+const execFileAsync = promisify(execFile);
 const ENTRY = path.join(__dirname, '../profile-worker.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const IDLE_TIMEOUT_MS = 15 * 60_000;
 const BEFORE_RETIRE_TIMEOUT_MS = 30_000;
+/** How many workers a sweep retires, and how many leftovers a recovery removes, side by side. */
+const AT_ONCE = 8;
+/**
+ * How many Workbenches start side by side: about one for each processor, so that a start has the processor time it
+ * needs within its limit, however many people come at once. Never fewer than a few, as one that hangs keeps its place
+ * until it is given up, and never very many, as Docker makes their networks one after another.
+ */
+const STARTS_AT_ONCE = Math.min(16, Math.max(4, os.availableParallelism()));
+/** The time limit of one Docker command. */
+const DOCKER_MS = 15_000;
 const PROFILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // Operator limits a worker reads when it starts, with the largest value it accepts for each: review sets at once
 // (ServiceNow, DefectDojo and SonarQube together), the review slots they share, and the GB of disk a profile may use
@@ -47,51 +59,36 @@ function profileMemory(parent = process.env) {
   return parent[key] ? environmentLimit(key, undefined, 16, parent, 2) : 2;
 }
 
-// What the system, the gateway and its database need beside the profiles, in GB.
-const REST_MEMORY = 2;
-/**
- * What to tell the operator when every profile together, at its full memory, does not fit in this computer; null when
- * it does. A system reports a little less memory than is built in, so totalBytes is rounded up to a whole GB.
- */
-function memoryWarning({ maxWorkers, memory, totalBytes }) {
-  const needed = maxWorkers * memory + REST_MEMORY;
-  const available = Math.ceil(totalBytes / 1024 ** 3);
-  if (needed <= available) return null;
-  return `Warning: the profiles can need more memory than this computer has. THREATLINT_MAX_PROFILES (${maxWorkers}) x THREATLINT_PROFILE_MEMORY_GB (${memory} GB), plus ${REST_MEMORY} GB for the rest, is ${needed} GB; this computer has ${available} GB. Lower one of the two settings, or give the computer more memory.`;
-}
-const pendingCleanup = cleanup =>
-  Object.assign(new Error('Profile startup cleanup could not be confirmed'), {
-    code: 'profile_cleanup_pending',
-    cleanup,
-  });
+/** The failure of a start whose worker may still run: whoever keeps it calls cleanup() until that succeeds. */
+const pendingCleanup = (error, cleanup) => Object.assign(error, { cleanup });
 
-async function removeContainer(name, run = exec) {
+/** What a person is told whose Workbench cannot start now, through no fault of its own. */
+const notStarted = (code, message, extra) =>
+  Object.assign(new Error(message), { status: 503, code, ...extra });
+
+async function removeContainer(name, run = execFileAsync) {
   try {
-    await run('docker', ['rm', '--force', name], { windowsHide: true, timeout: 15_000 });
+    await run('docker', ['rm', '--force', name], { windowsHide: true, timeout: DOCKER_MS });
   } catch {
     // A failed Docker connection is not proof that the container has stopped.
     const inventory = await run(
       'docker',
       ['container', 'ls', '--all', '--filter', `name=^/${name}$`, '--format', '{{.Names}}'],
-      { windowsHide: true, timeout: 15_000 },
+      { windowsHide: true, timeout: DOCKER_MS },
     );
     if (inventory.stdout.trim()) throw new Error('Profile container could not be stopped');
   }
 }
 
-async function recoverNamespace(namespace, run = exec) {
+/**
+ * Removes the containers and networks that a gateway which ended without a stop left behind, however many. Each
+ * command has its own time limit, and the first that fails ends the recovery: the next request tries again.
+ */
+async function recoverNamespace(namespace, run = execFileAsync) {
   if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(namespace)) throw new Error('Invalid profile namespace');
-  const deadline = Date.now() + 30_000;
-  const boundedRun = (command, args, options = {}) => {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new Error('Profile recovery timed out');
-    return run(command, args, {
-      ...options,
-      windowsHide: true,
-      timeout: Math.min(15_000, remaining),
-      maxBuffer: 1024 * 1024,
-    });
-  };
+  const boundedRun = (command, args) =>
+    run(command, args, { windowsHide: true, timeout: DOCKER_MS, maxBuffer: 16 * 1024 * 1024 });
+  const removeAll = (names, remove) => mapBounded(names, remove, { concurrency: AT_ONCE });
   const prefix = `threatlint-${namespace}-`;
   const owned = value => value.startsWith(prefix) && PROFILE_ID.test(value.slice(prefix.length));
   const inventory = await boundedRun('docker', [
@@ -104,9 +101,7 @@ async function recoverNamespace(namespace, run = exec) {
     '{{.Names}}',
   ]);
   const names = inventory.stdout.trim().split(/\r?\n/).filter(owned);
-  if (names.length > 100)
-    throw new Error('Too many orphaned profile containers to recover automatically');
-  for (const name of names) await removeContainer(name, boundedRun);
+  await removeAll(names, name => removeContainer(name, boundedRun));
   const networkInventory = await boundedRun('docker', [
     'network',
     'ls',
@@ -119,9 +114,7 @@ async function recoverNamespace(namespace, run = exec) {
     .trim()
     .split(/\r?\n/)
     .filter(value => value.endsWith('-net') && owned(value.slice(0, -4)));
-  if (networks.length > 100)
-    throw new Error('Too many orphaned profile networks to recover automatically');
-  for (const network of networks) await boundedRun('docker', ['network', 'rm', network]);
+  await removeAll(networks, network => boundedRun('docker', ['network', 'rm', network]));
   // Home volumes are deliberately never enumerated or removed during crash recovery.
 }
 
@@ -275,7 +268,8 @@ function profileEnvironment(directory, parent = process.env) {
  * argument, or the parent option, or process.env.
  *
  * --memory-swap is the same as --memory, so the container gets no swap: a profile that needs more fails alone and
- * does not slow the whole server down on its disk. Threads count towards --pids-limit.
+ * does not slow the whole server down on its disk. Threads count towards --pids-limit. When the memory of the whole
+ * server runs out, --oom-score-adj has the system end a program of a profile, and not the gateway or its database.
  */
 function containerArguments(
   { name, network, volume, image, parent: parentOption = process.env },
@@ -306,6 +300,8 @@ function containerArguments(
     memory,
     '--memory-swap',
     memory,
+    '--oom-score-adj',
+    '500',
     '--cpus',
     '2',
     '--tmpfs',
@@ -337,11 +333,21 @@ function containerArguments(
   ];
 }
 
+/**
+ * The workers of everybody who is signed in: one for each profile, started by its first request. There is no limit
+ * on how many run at once; the operator sizes the server for the people who work at the same time. A worker that
+ * nobody used for idleTimeoutMs and that has nothing to do is retired.
+ *
+ * STARTS_AT_ONCE of them start at a time. Whoever comes then waits in line, for as long as it takes, and the time
+ * limit of a start begins with its turn: many people who come at once get their Workbench later, and none is
+ * refused. A place is free again once its worker is ready, or has failed or been stopped. Nobody whose worker runs
+ * waits. When Docker leaves a command without an answer, everybody in line is told to try again: each would only
+ * find out the same, one after another.
+ */
 function createProfileWorkers({
   directory,
   mode = 'docker',
   image = 'threatlint-profile:local',
-  maxWorkers = 8,
   namespace = crypto
     .createHash('sha256')
     .update(path.resolve(directory))
@@ -360,17 +366,12 @@ function createProfileWorkers({
   // false: a process-mode worker skips the CLI part of its start's sealing pass (a test's gateway, whose
   // workers must start no Python; profile-worker.cjs reads THREATLINT_WORKER_SEAL_CLI).
   sealCli = true,
-  // Told, as one line, when the profiles do not fit in totalMemory, the bytes of memory of this computer.
-  log = () => {},
-  totalMemory = os.totalmem(),
 }) {
   if (!['docker', 'process'].includes(mode)) throw new Error('Unknown profile worker mode');
   // A limit every worker would refuse stops the gateway now, with its name, not each user's Workbench later.
   workerTuning();
-  const memory = profileMemory();
+  profileMemory();
   if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(namespace)) throw new Error('Invalid profile namespace');
-  if (!Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 100)
-    throw new Error('Invalid profile worker limit');
   if (
     !Number.isSafeInteger(idleTimeoutMs) ||
     idleTimeoutMs < 1000 ||
@@ -388,40 +389,83 @@ function createProfileWorkers({
     throw new Error('Invalid profile runtime adapter');
   if (!Number.isSafeInteger(beforeRetireTimeoutMs) || beforeRetireTimeoutMs < 1)
     throw new Error('Invalid profile retirement timeout');
-  // A warning only: a server that runs today still starts after an update.
-  const warning =
-    mode === 'docker' && memoryWarning({ maxWorkers, memory, totalBytes: totalMemory });
-  if (warning) log(warning);
   const workers = new Map();
+  const networks = createProfileNetworks({ run: docker, now });
+  const inLine = createLimiter(STARTS_AT_ONCE, Infinity);
   /** Settles when close() begins, so a beforeRetire hook in flight never holds the shutdown. */
   let markClosed;
   const whenClosed = new Promise(resolve => {
     markClosed = resolve;
   });
   let closed = false,
-    recovered = false,
-    operations = Promise.resolve(),
+    recovery = null,
     sweeping = null,
     closing = null;
 
-  // Admission, readiness reservations and eviction are serialized. No new lease can arrive
-  // between a candidate's activity check and teardown; background jobs report busy in the worker.
-  // Nothing slower than an activity probe or a teardown runs under this lock (never beforeRetire,
-  // nor a worker's start: stopProfile() waits for one outside it).
-  function serialized(work) {
-    const result = operations.then(work);
-    operations = result.catch(() => {});
-    return result;
-  }
-  function capacityError() {
-    return Object.assign(new Error('All Workbench slots are in use. Try again shortly.'), {
-      status: 503,
-      code: 'profile_capacity',
-      retryAfter: 30,
+  // Admission, retirement and stops of one profile take turns. No new lease can arrive between a worker's
+  // activity check and its teardown; background jobs report busy in the worker. Another profile's turn is
+  // never waited for, however many there are.
+  // Nothing slower than an activity probe or a teardown runs in a turn (never beforeRetire, nor a
+  // worker's start: stopProfile() waits for one outside it).
+  const takeTurn = createTurns();
+  const managerClosed = () =>
+    notStarted('profile_workers_closed', 'Threatlint is closed for a restart. Try again shortly.', {
+      retryAfter: 5,
     });
+  /** The person's last worker may still run, and no second one may use their home beside it. */
+  const notCleanedUp = () =>
+    notStarted(
+      'profile_not_cleaned_up',
+      'Your last Workbench could not be cleaned up yet. Try again shortly.',
+      { retryAfter: 30 },
+    );
+
+  /**
+   * execFile() for the commands of a start, which Docker answers at once. One that is given up is an outage, and the
+   * starts in line fail with it. Not for the end of a container: that may take its time while Docker is well.
+   */
+  async function docker(command, args, options) {
+    try {
+      return await execFileAsync(command, args, options);
+    } catch (error) {
+      if (!error?.killed) throw error;
+      const outage = notStarted(
+        'profile_runtime_silent',
+        'The server could not start your Workbench, because its container service does not answer. Try again in a minute.',
+        { retryAfter: 60, killed: true, stderr: error.stderr },
+      );
+      for (const { state, start } of workers.values()) if (state === 'waiting') start.abort(outage);
+      throw outage;
+    }
   }
 
-  async function startRuntime(user) {
+  /** What an earlier gateway left is removed once, before the first worker starts. A failure is tried again. */
+  function recover() {
+    recovery ??= (async () => {
+      if (recoverRuntime) await recoverRuntime();
+      else if (!startWorker && mode === 'docker') await recoverNamespace(namespace, docker);
+    })().catch(error => {
+      recovery = null;
+      throw error;
+    });
+    return recovery;
+  }
+
+  /** Stable names allow crash recovery before another writer mounts the same home volume. */
+  const containerOf = id => `threatlint-${namespace}-${id}`;
+  /** Removes the networks that starts and stops left behind, but not of a profile that runs or starts again. */
+  async function removeLeftNetworks() {
+    const remove = name => {
+      const id = name.slice(containerOf('').length, -'-net'.length);
+      return takeTurn(id, async () => {
+        if (!closed && !workers.has(id)) await networks.remove(name);
+      });
+    };
+    await mapBounded(networks.left(), remove, { concurrency: AT_ONCE });
+  }
+
+  /** signal ends a start that nobody wants any more: what it made is removed, and it fails with the reason. */
+  async function startRuntime(user, signal) {
     if (!PROFILE_ID.test(user.id)) throw new Error('Invalid profile ID');
     const token = crypto.randomBytes(32).toString('hex');
     if (mode === 'process') {
@@ -479,6 +523,7 @@ function createProfileWorkers({
             clearTimeout(timer);
             error ? reject(error) : resolve(value);
           };
+          signal.addEventListener('abort', () => done(signal.reason), { once: true });
           child.once('error', () => done(new Error('Profile could not start')));
           child.once('exit', () => done(new Error('Profile exited')));
           child.once('message', message =>
@@ -498,35 +543,36 @@ function createProfileWorkers({
         try {
           await stop();
         } catch {
-          throw pendingCleanup(stop);
+          throw pendingCleanup(error, stop);
         }
         throw error;
       }
     }
 
     // Each profile also gets its own bridge: workers cannot bypass the gateway over a shared network.
-    // Stable names allow crash recovery before another writer mounts the same home volume.
-    const name = `threatlint-${namespace}-${user.id}`;
+    const name = containerOf(user.id);
     const network = `${name}-net`;
-    const volume = `threatlint-${namespace}-${user.id}`;
+    const volume = name;
     let child;
     const stop = async () => {
       await removeContainer(name);
       child?.kill();
-      await exec('docker', ['network', 'rm', network], {
-        windowsHide: true,
-        timeout: 15_000,
-      }).catch(() => {});
+      await networks.remove(network);
     };
-    try {
-      await exec('docker', ['rm', '--force', name], { windowsHide: true, timeout: 15_000 }).catch(
-        () => {},
-      );
-      await exec('docker', ['network', 'rm', network], {
+    const clear = () =>
+      docker('docker', ['rm', '--force', name], {
         windowsHide: true,
-        timeout: 15_000,
-      }).catch(() => {});
-      await exec('docker', ['network', 'create', network], { windowsHide: true, timeout: 15_000 });
+        timeout: DOCKER_MS,
+      }).catch(error => {
+        if (error.killed) throw error;
+      });
+    // Before the try: without an answer nothing of this start is there, and nothing needs its cleanup.
+    await clear();
+    try {
+      await networks.create(network);
+      // The cleanup of the server uses the name of a profile that does not run, and may have begun meanwhile.
+      await clear();
+      signal.throwIfAborted();
       child = spawn('docker', containerArguments({ name, network, volume, image }), {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -546,10 +592,13 @@ function createProfileWorkers({
       for (let attempt = 0; attempt < 60; attempt++) {
         if (exited)
           throw new Error('Profile container exited; build the configured profile image first');
-        const result = await exec('docker', ['port', name, '3000/tcp'], {
+        const result = await docker('docker', ['port', name, '3000/tcp'], {
           windowsHide: true,
-          timeout: 5000,
-        }).catch(() => null);
+          timeout: DOCKER_MS,
+        }).catch(error => {
+          if (error.killed) throw error;
+          return null;
+        });
         const port = Number(/127\.0\.0\.1:(\d+)/.exec(result?.stdout || '')?.[1]);
         if (port) {
           const ready = await new Promise(resolve => {
@@ -572,26 +621,27 @@ function createProfileWorkers({
           if (ready) return { port, workerPort: 3000, token, stop, alive: () => !exited };
         }
         await delay(500);
+        signal.throwIfAborted();
       }
       throw new Error('Profile container startup timed out');
     } catch (error) {
       try {
         await stop();
       } catch {
-        // Retain a capacity reservation when startup failed but its container may still exist.
-        throw pendingCleanup(stop);
+        // The profile keeps its entry when startup failed but its container may still exist.
+        throw pendingCleanup(error, stop);
       }
       throw error;
     }
   }
 
   async function retire(entry) {
-    const previous = entry.state;
+    const kept = entry.state === 'cleanup' ? 'cleanup' : 'ready';
     entry.state = 'draining';
     try {
       await entry.worker.stop();
     } catch {
-      entry.state = previous;
+      entry.state = kept;
       return false;
     }
     if (workers.get(entry.id) === entry) workers.delete(entry.id);
@@ -600,7 +650,7 @@ function createProfileWorkers({
   /**
    * Gives beforeRetire (the report library's last sync) the idle worker it is about to retire, for at
    * most beforeRetireTimeoutMs. The hook reports its own failures; retirement never waits longer.
-   * Never called under the lock: every member's admission would wait for one member's sync.
+   * Never called in a turn: the member's own admission would wait for the sync.
    */
   async function runBeforeRetire(entry) {
     let timer;
@@ -619,112 +669,58 @@ function createProfileWorkers({
       clearTimeout(timer);
     }
   }
-  /**
-   * Under the lock: retires entry when its runtime confirms it is idle. A failed startup or an exited
-   * worker needs no check. No lease can arrive between the check and the teardown.
-   */
-  async function retireIfIdle(entry) {
-    if (entry.state !== 'cleanup' && entry.worker.alive()) {
-      let activity;
-      try {
-        activity = await activityProbe(entry.worker);
-      } catch {
-        return false;
-      }
-      // Missing, failed or malformed worker activity information always fails closed.
-      if (activity?.busy !== false) return false;
-      // leaseIfReady() is not serialized: a sync lease taken while the probe ran keeps the worker,
-      // and a later sweep retires it.
-      if (entry.leases !== 0) return false;
+  /** Whether a running worker says that nothing runs in it. A missing or malformed answer fails closed. */
+  async function isIdle({ worker }) {
+    try {
+      return (await activityProbe(worker))?.busy === false;
+    } catch {
+      return false;
     }
-    return retire(entry);
   }
-  /**
-   * Under the lock. pressure (a new member at capacity) retires the least recently used idle worker,
-   * claimed or not, without beforeRetire: that admission must not wait for anyone's library sync.
-   * Otherwise it retires failed startups and expired idle workers; with a beforeRetire hook, a running
-   * idle worker is left to sweepIdle(), which gives it its final sync first.
-   */
-  async function evict({ pressure = false } = {}) {
-    let removed = 0;
-    const states = pressure ? ['ready', 'cleanup', 'retiring'] : ['ready', 'cleanup'];
+  /** Whether a sweep may retire entry: a failed startup, or a worker that nobody used for idleTimeoutMs. */
+  function isDue(entry) {
     // A worker stopProfile() is stopping is its to tear down.
-    const candidates = [...workers.values()]
-      .filter(entry => states.includes(entry.state) && entry.leases === 0 && !entry.stopping)
-      .sort((a, b) => a.lastUsed - b.lastUsed);
-    for (const entry of candidates) {
-      if (closed) break;
-      if (entry.state !== 'cleanup' && !pressure) {
-        if (now() - entry.lastUsed < idleTimeoutMs) continue;
-        if (beforeRetire && entry.worker.alive()) continue;
-      }
-      if (await retireIfIdle(entry)) removed++;
-      if (pressure && removed) break;
-    }
-    return removed;
-  }
-  /** A claim still stands while its worker stays retiring, unleased and unused since the claim. */
-  function holds(claim) {
-    const { entry } = claim;
+    if (closed || entry.stopping || entry.leases !== 0 || workers.get(entry.id) !== entry)
+      return false;
     return (
+      entry.state === 'cleanup' ||
+      (entry.state === 'ready' && now() - entry.lastUsed >= idleTimeoutMs)
+    );
+  }
+  /**
+   * Retires one worker for the idle sweep; false when it stays. A failed startup or an exited worker needs
+   * no check. A running one is claimed first (state 'retiring'): it takes no sync lease and is not listed as
+   * running, and its member's next acquire() or get() cancels the claim. An idle one gets its beforeRetire
+   * outside the turn, and is asked once more in the turn that tears it down.
+   */
+  async function retireIfDue(entry) {
+    if (!isDue(entry)) return false;
+    if (entry.state === 'cleanup' || !entry.worker.alive())
+      return takeTurn(entry.id, () => isDue(entry) && retire(entry));
+    const { lastUsed } = entry;
+    entry.state = 'retiring';
+    /** The claim stands while its worker stays retiring, unleased and unused since. */
+    const holds = () =>
+      !closed &&
       entry.state === 'retiring' &&
       workers.get(entry.id) === entry &&
       entry.leases === 0 &&
-      entry.lastUsed === claim.lastUsed
-    );
-  }
-  function unclaim(claim) {
-    if (claim.entry.state === 'retiring') claim.entry.state = 'ready';
-  }
-  /**
-   * The idle sweep. beforeRetire runs outside the lock, so no member's admission waits for another
-   * member's library sync:
-   * 1. Under the lock, without I/O, claim each expired idle running worker (state 'retiring'). A
-   *    claimed worker takes no sync lease and is not listed as running; its member's next acquire()
-   *    or get() cancels the claim, and a pressure eviction may still retire it. A worker stopProfile()
-   *    is stopping is never claimed: no beforeRetire sync runs for a member whose access ended.
-   * 2. Outside the lock, probe each claimed worker (a busy one is released at once), then run
-   *    beforeRetire for each idle one, one after another, each bounded by beforeRetireTimeoutMs.
-   * 3. Under the lock, retire each claim that still holds and whose worker is still idle (probed
-   *    again), release the others, and retire failed startups and exited workers.
-   */
-  async function sweepIdle() {
-    const claims = await serialized(() => {
-      if (closed || !beforeRetire) return [];
-      return [...workers.values()]
-        .filter(
-          entry =>
-            entry.state === 'ready' &&
-            !entry.stopping &&
-            entry.leases === 0 &&
-            now() - entry.lastUsed >= idleTimeoutMs &&
-            entry.worker.alive(),
-        )
-        .map(entry => {
-          entry.state = 'retiring';
-          return { entry, lastUsed: entry.lastUsed };
-        });
-    });
-    const idle = [];
-    for (const claim of claims) {
-      let activity = null;
-      try {
-        activity = closed || !holds(claim) ? null : await activityProbe(claim.entry.worker);
-      } catch {
-        /* fails closed below */
-      }
-      if (activity?.busy === false && holds(claim)) idle.push(claim);
-      else unclaim(claim);
+      entry.lastUsed === lastUsed;
+    try {
+      if (!(await isIdle(entry)) || !holds()) return false;
+      if (beforeRetire) await runBeforeRetire(entry);
+      return await takeTurn(
+        entry.id,
+        async () => holds() && (await isIdle(entry)) && holds() && retire(entry),
+      );
+    } finally {
+      if (entry.state === 'retiring') entry.state = 'ready';
     }
-    for (const claim of idle) if (!closed && holds(claim)) await runBeforeRetire(claim.entry);
-    return serialized(async () => {
-      let removed = 0;
-      for (const claim of idle) {
-        if (!closed && holds(claim) && (await retireIfIdle(claim.entry))) removed++;
-        else unclaim(claim);
-      }
-      return removed + (await evict());
-    });
+  }
+  async function sweepIdle() {
+    const retired = await mapBounded([...workers.values()], retireIfDue, { concurrency: AT_ONCE });
+    await removeLeftNetworks();
+    return retired.filter(Boolean).length;
   }
   /** Tells onReady whose worker has started. Its failure is its own: the worker is there all the same. */
   function sayReady({ user, worker }) {
@@ -735,37 +731,28 @@ function createProfileWorkers({
     }
   }
   async function reserve(user, leased) {
-    const admitted = await serialized(async () => {
-      if (closed) throw new Error('Profile manager is closed');
-      if (!PROFILE_ID.test(user?.id || '')) throw new Error('Invalid profile ID');
-      if (!recovered) {
-        if (recoverRuntime) await recoverRuntime();
-        else if (!startWorker && mode === 'docker') await recoverNamespace(namespace);
-        recovered = true;
-      }
-      if (closed) throw new Error('Profile manager is closed');
+    if (closed) throw managerClosed();
+    if (!PROFILE_ID.test(user?.id || '')) throw new Error('Invalid profile ID');
+    const admitted = await takeTurn(user.id, async () => {
+      if (closed) throw managerClosed();
+      await recover();
+      if (closed) throw managerClosed();
       let entry = workers.get(user.id);
       // stopProfile() is stopping it: neither reused nor started a second time (see below).
       if (entry?.stopping) return { stopping: entry.stopping };
-      // The member is back: an idle sweep's claim on their worker is cancelled (sweepIdle()).
+      // The member is back: an idle sweep's claim on their worker is cancelled (retireIfDue()).
       if (entry?.state === 'retiring') entry.state = 'ready';
       if (entry?.state === 'cleanup' || (entry?.state === 'ready' && !entry.worker.alive())) {
-        if (!(await retire(entry))) throw capacityError();
+        if (!(await retire(entry))) throw notCleanedUp();
+        if (closed) throw managerClosed();
         entry = null;
       }
       if (!entry) {
-        if (workers.size >= maxWorkers) await evict({ pressure: true });
-        if (closed) throw new Error('Profile manager is closed');
-        if (workers.size >= maxWorkers) {
-          // A slot stopProfile() is freeing (a worker still starting, which eviction leaves to it):
-          // waited for like the member's own stop below, then asked for again.
-          const stops = [...workers.values()].filter(other => other.stopping);
-          if (stops.length) return { stopping: Promise.race(stops.map(other => other.stopping)) };
-          throw capacityError();
-        }
         entry = {
           id: user.id,
-          state: 'starting',
+          // 'waiting' in line, 'starting', then 'ready' or 'cleanup'; 'retiring' and 'draining' at its end.
+          state: 'waiting',
+          start: new AbortController(),
           leases: 0,
           lastUsed: now(),
           worker: null,
@@ -774,23 +761,27 @@ function createProfileWorkers({
           stopping: null,
         };
         workers.set(user.id, entry);
-        entry.ready = Promise.resolve()
-          .then(() => (startWorker || startRuntime)(user))
-          .then(
-            worker => {
-              entry.worker = worker;
-              entry.state = 'ready';
-              sayReady(entry);
-              return worker;
-            },
-            error => {
-              if (typeof error?.cleanup === 'function') {
-                entry.state = 'cleanup';
-                entry.worker = { stop: error.cleanup };
-              } else if (workers.get(user.id) === entry) workers.delete(user.id);
-              throw error;
-            },
-          );
+        const { signal } = entry.start;
+        const start = () => {
+          entry.state = 'starting';
+          return (startWorker || startRuntime)(user, signal);
+        };
+        entry.ready = inLine(start, { signal }).then(
+          worker => {
+            entry.worker = worker;
+            entry.state = 'ready';
+            sayReady(entry);
+            return worker;
+          },
+          error => {
+            if (typeof error?.cleanup === 'function') {
+              entry.state = 'cleanup';
+              entry.worker = { stop: error.cleanup };
+            } else if (workers.get(user.id) === entry) workers.delete(user.id);
+            // The line itself only says that a start was cancelled, and not why.
+            throw error?.name === 'AbortError' && signal.aborted ? signal.reason : error;
+          },
+        );
         entry.ready.catch(() => {});
       }
       if (leased) entry.leases++;
@@ -799,11 +790,9 @@ function createProfileWorkers({
       return { entry };
     });
     if (admitted.stopping) {
-      // The request waits for that stop outside the lock, then asks again: the member whose worker
-      // it was gets a fresh one once the old one is gone (or the old one, kept in service, when it
-      // could not be stopped); a member at capacity gets the freed slot, or is refused when the stop
-      // failed. A stop never rejects and has cleared its mark by then, so every retry follows a
-      // stop that ended.
+      // The request waits for that stop outside the turn, then asks again: the member gets a fresh worker
+      // once the old one is gone, or the old one, kept in service, when it could not be stopped. A stop
+      // never rejects and has cleared its mark by then, so every retry follows a stop that ended.
       await admitted.stopping;
       return reserve(user, leased);
     }
@@ -817,7 +806,7 @@ function createProfileWorkers({
     };
     try {
       const worker = await entry.ready;
-      if (closed) throw new Error('Profile manager is closed');
+      if (closed) throw managerClosed();
       return { worker, release };
     } catch (error) {
       release();
@@ -875,31 +864,36 @@ function createProfileWorkers({
   /**
    * Stops one profile's worker now, busy or not, and with it every review set, import and job running there: for a
    * company member whose access was removed or no longer includes review, whose work must not run on with the
-   * company's saved connections. Eviction never stops a busy worker, so nothing else would. True when it stopped;
+   * company's saved connections. The idle sweep never stops a busy worker, so nothing else would. True when it stopped;
    * a later request of a profile that can still sign in starts a fresh worker.
    *
-   * A worker still starting is only marked stopping under the lock: no request reuses it or starts a second
-   * one beside it, no eviction or idle sweep takes it over, and the member's next request waits for the stop,
-   * as does another member's sign-in that needs its slot. Its start is awaited outside the lock,
-   * since every other member's admission would otherwise wait up to the start timeout, and the lock is
-   * taken again for the teardown alone.
+   * A worker still starting is told to give its start up, and one that waits in line leaves the line. The turn
+   * only marks it stopping: no request reuses it or starts a second one beside it, no idle sweep takes it over,
+   * and the member's next request waits for the stop. Its start is awaited outside the turn, and another turn is
+   * taken for the teardown alone.
    */
   function stopProfile(id) {
     if (closed) return Promise.resolve(false);
-    return serialized(async () => {
+    return takeTurn(id, async () => {
       const entry = workers.get(id);
       if (!entry) return { stopped: false };
       // Already being stopped: that stop answers.
       if (entry.stopping) return { stopping: entry.stopping };
       // Leased (a library sync) or claimed by an idle sweep (its beforeRetire sync) alike, it stops now:
       // the sweep's claim no longer holds once the entry is gone, and a lease's release is harmless.
-      if (entry.state !== 'starting') return { stopped: await retire(entry) };
+      if (!['waiting', 'starting'].includes(entry.state)) return { stopped: await retire(entry) };
+      entry.start.abort(
+        notStarted(
+          'profile_stopped',
+          'Your Workbench was stopped before it was ready. Reload this page.',
+        ),
+      );
       entry.stopping = entry.ready
         .catch(() => {
           /* a start that failed can still need its cleanup */
         })
         .then(() =>
-          serialized(async () => {
+          takeTurn(id, async () => {
             try {
               // A start that failed with nothing to clean up has already left; close() may
               // have stopped it too.
@@ -910,7 +904,7 @@ function createProfileWorkers({
           }),
         )
         .catch(() => false);
-      // Not returned itself: the lock would be held until the stop ends.
+      // Not returned itself: the turn would last until the stop ends.
       return { stopping: entry.stopping };
     }).then(result => result.stopping ?? result.stopped);
   }
@@ -932,20 +926,23 @@ function createProfileWorkers({
     if (closing) return closing;
     closed = true;
     markClosed();
+    // Whoever waits in line fails now, and a start that has its turn as soon as it can.
+    for (const { start } of workers.values()) start.abort(managerClosed());
     if (timer) clearInterval(timer);
-    closing = serialized(async () => {
+    closing = (async () => {
+      // A recovery that still runs removes containers by their names, which the next gateway uses again.
+      await recovery?.catch(() => {});
       await Promise.allSettled(
-        [...workers.values()].map(async entry => {
-          try {
-            await entry.ready;
-          } catch {
-            /* a rejected startup can still require cleanup */
-          }
-          if (entry.worker) await entry.worker.stop();
-        }),
+        [...workers.values()].map(entry =>
+          takeTurn(entry.id, async () => {
+            // A rejected startup can still require cleanup.
+            await entry.ready.catch(() => {});
+            if (workers.get(entry.id) === entry) await entry.worker?.stop();
+          }),
+        ),
       );
       workers.clear();
-    });
+    })();
     return closing;
   }
   return { get, acquire, leaseIfReady, runningIds, isWorking, sweep, stopProfile, close };
