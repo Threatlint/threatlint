@@ -5,19 +5,26 @@
  * or a runtime scan. The assistant can read the repository with the same read-only tools
  * as the review agents; it cannot modify anything.
  *
- * createConversations({ store, reports, runtime, override, work, organizationModel }) ->
+ * createConversations({ store, reports, runtime, override, work, organizationModel, copies }) ->
  *   { list(sessionId?), get(id), remove(id), ask(message, send, signal) }
  * Conversations persist (text only, never credentials) in conversations.json. Each belongs to the
  * organization that was open when it began (work-scope.cjs) and is found only there. A question names
  * the organization its page shows, as any other work does.
+ *
+ * The files of a workspace can be away until they are needed (repository-copies.cjs): repository_fetch says that they
+ * are fetched. When that fails, a conversation about a report, a finding or a scan goes on with its text in an empty
+ * folder, and repository_fetch says why; one about the workspace ends with the reason.
  */
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { HttpError } = require('./http.cjs');
 const { runModel, plannedSettings, runSettings, redact } = require('./pipeline.cjs');
 const { requireOrganization } = require('./organization-model.cjs');
+const { discardFolder } = require('./remove-folder.cjs');
+const { NO_COPIES } = require('./repository-copies.cjs');
 const { createRecordFile } = require('./shared-records.cjs');
 const { OWN_WORK, sameScope } = require('./work-scope.cjs');
 
@@ -49,6 +56,7 @@ function createConversations({
   override,
   work = OWN_WORK,
   organizationModel,
+  copies = NO_COPIES,
 }) {
   const file = store.directory ? path.join(store.directory, 'conversations.json') : null;
   const saved = createRecordFile(file);
@@ -152,9 +160,10 @@ function createConversations({
 
   function start(message, organization) {
     const session = store.sessions.get(message.sessionId);
-    if (!session || !fs.existsSync(session.repoPath))
-      throw new HttpError('Open a repository before starting a conversation');
+    if (!session) throw new HttpError('Open a repository before starting a conversation');
     const { context, evidence } = resolveContext(message.context, session);
+    if (context.type === 'workspace' && !copies.available(session))
+      throw new HttpError('Open a repository before starting a conversation');
     // The limit counts one scope at a time: a full organization never pushes out own conversations.
     const kept = [...conversations.values()].filter(item =>
       sameScope(item.organization, organization),
@@ -173,6 +182,27 @@ function createConversations({
     };
     conversations.set(conversation.id, conversation);
     return { conversation, session, evidence };
+  }
+
+  /** The folder a conversation is answered in, as { folder, release }. tell() sends a repository_fetch event. */
+  async function folderFor({ context }, session, { signal, work: organization, tell }) {
+    let name = path.basename(session.repoPath);
+    const onFetch = fetched => {
+      ({ name } = fetched);
+      tell({ name });
+    };
+    let release = () => {};
+    try {
+      release = await copies.use(session, { signal, work: organization, onFetch });
+      if (!fs.existsSync(session.repoPath)) throw new HttpError('Its folder does not exist.', 404);
+      return { folder: session.repoPath, release };
+    } catch (error) {
+      release();
+      if (signal.aborted || context.type === 'workspace') throw error;
+      tell({ name, reason: redact(error.message) });
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-nofiles-'));
+      return { folder, release: () => void discardFolder(folder) };
+    }
   }
 
   async function ask(message, send, stopped) {
@@ -201,8 +231,16 @@ function createConversations({
     const roleLost = new AbortController();
     const ended = work.track(organization, () => roleLost.abort());
     const signal = AbortSignal.any([stopped, roleLost.signal]);
+    let release = () => {};
     send({ type: 'chat_start', conversation: summary(conversation) });
     try {
+      const files = await folderFor(conversation, session, {
+        signal,
+        work: organization,
+        tell: event =>
+          send({ type: 'repository_fetch', conversationId: conversation.id, ...event }),
+      });
+      ({ release } = files);
       const answer = await runModel({
         settings: await runSettings(planned, {
           ...{ organizationModel, purpose: 'chat', work: organization },
@@ -210,7 +248,7 @@ function createConversations({
         systemPrompt: SYSTEM_PROMPT,
         userMessage: prompt,
         history: prior,
-        repoPath: session.repoPath,
+        repoPath: files.folder,
         signal,
         maxIterations: LIMITS.iterations,
         override,
@@ -251,6 +289,7 @@ function createConversations({
       });
     } finally {
       ended();
+      release();
       running.delete(conversation.id);
     }
   }

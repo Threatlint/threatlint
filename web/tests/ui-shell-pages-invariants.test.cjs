@@ -208,6 +208,28 @@ describe('Feature: chat answers are sanitised and questions carry the shared set
     },
   );
 
+  it('Scenario: Given a question about a report, when its files cannot be fetched again, then the answer says so above it, also once the saved conversation is shown', async () => {
+    const answer = { role: 'assistant', content: 'Fix it.', at: 7 };
+    const saved = { id: 'c1', messages: [{ role: 'user', content: 'How?', at: 6 }, answer] };
+    const fetch = async url => response(String(url) === '/api/conversations/c1' ? saved : []);
+    const page = chatPage({ fetch });
+    page.ask('How?');
+    const tell = event =>
+      page.emit('threatlint:chat-event', { conversationId: 'c1', name: 'team/app', ...event });
+    tell({ type: 'repository_fetch' });
+    assert.equal(page.assistantBody().textContent, 'Getting the files of team/app again…');
+    tell({ type: 'repository_fetch', reason: 'The commit is gone.' });
+    const said = () =>
+      [...page.node('chat-messages').querySelectorAll('.chat-note')].map(note => note.textContent);
+    const note =
+      'The files of team/app are not here: The commit is gone. This answer uses the text of the report only.';
+    assert.deepEqual(said(), [note]);
+    tell({ type: 'chat_complete', message: answer });
+    await page.drain();
+    assert.equal(page.assistantBody().textContent, 'Fix it.');
+    assert.deepEqual(said(), [note]);
+  });
+
   // The class each saved message gets from the role the server stores with it.
   const ROLE_CLASSES = {
     user: 'chat-message user',

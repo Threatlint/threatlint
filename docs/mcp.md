@@ -618,6 +618,13 @@ Call `list_repositories`, then `list_branches`, using IDs returned by that conne
 refresh invalidates a selection, list accounts/repositories again and use the new IDs.
 `clone_repository` also accepts an HTTPS URL without embedded credentials and an optional branch.
 
+Threatlint removes [its copies of repositories](workbench.md#copies-of-repositories) after a scan or
+a saved report. While your assistant works with one, it stays: the copy goes once no call for that
+workspace came for an hour. A later call for its files, or a new scan, fetches the same commit
+again at the same path. An assistant that reads the folder with its own programs should also call
+one of Threatlint's file tools at least once an hour. A folder you opened with `open_workspace` is
+never removed.
+
 ### Check many repositories for *-Shell exposure {#fleet-xshell-scans}
 
 `start_xshell_scan` reads lockfiles, build files and runtime pins through connected source accounts,

@@ -257,6 +257,7 @@ const ENTRY_POINTS = Object.freeze([
   'web/server.js',
   'web/web-server.cjs',
   'web/organizations-count.cjs',
+  'web/profile-cleanup.cjs',
   'web/profile-worker.cjs',
   'web/desktop/main.cjs',
   'web/desktop/build-icon.cjs',

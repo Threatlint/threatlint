@@ -179,6 +179,12 @@ describe('False positive review batch', () => {
   let wb, base;
   const calls = [],
     modelCalls = [];
+  /** The AVITs that were written back, sorted: reviews side by side end in any order. */
+  const resolvedAvits = () =>
+    calls
+      .filter(args => args[1] === 'resolve')
+      .map(args => args[2])
+      .sort();
   const attachmentNames = new Set();
   let semgrepTokenMissing = false,
     adoMissing = false,
@@ -500,11 +506,7 @@ describe('False positive review batch', () => {
       .map(args => args[args.indexOf('--report') + 1]);
     assert.equal(new Set(reportDirs).size, 2, 'one report per AVIT');
     for (const file of reportDirs) assert.ok(!fs.existsSync(file), 'reports are not kept locally');
-    assert.deepEqual(
-      calls.filter(args => args[1] === 'resolve').map(args => args[2]),
-      [FP, TP],
-      'one closure per AVIT, in order',
-    );
+    assert.deepEqual(resolvedAvits(), [FP, TP], 'one closure per AVIT');
     assert.deepEqual(
       JSON.parse(fs.readFileSync(path.join(storage, 'sessions.json'), 'utf8')),
       [],
@@ -601,11 +603,7 @@ describe('False positive review batch', () => {
       );
     });
     socket.close();
-    assert.deepEqual(
-      calls.filter(args => args[1] === 'resolve').map(args => args[2]),
-      [FP, TP],
-      'each AVIT in the task is resolved',
-    );
+    assert.deepEqual(resolvedAvits(), [FP, TP], 'each AVIT in the task is resolved');
     const order = calls.map(args => args.slice(0, 2).join(' '));
     assert.ok(
       order.lastIndexOf('avit resolve') < order.indexOf('sctask close'),

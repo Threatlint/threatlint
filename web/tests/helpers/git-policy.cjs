@@ -10,11 +10,13 @@
  * taken from a per-file log of the whole suite); a test that needs another adds it there in the
  * same commit, with the rule for any option of it that starts a program. Of those, it is refused
  * when it could start another program or reach the network: a global -c (other than
- * core.fsmonitor=false, core.pager=cat and core.alternateRefsCommand= with an empty value, which
- * only turn programs off), --config-env, -p,
+ * core.fsmonitor=false, core.pager=cat, core.alternateRefsCommand= with an empty value and
+ * core.hooksPath= with the null device, which only turn programs off, and what
+ * lib/copy-settings.cjs says of the shape of a copy), --config-env, -p,
  * --exec-path or --help (a browser or man, also as the first word after the subcommand), fetch
  * unless it fetches from the absolute path of a local directory with only the flags and name=value
- * options the fetch rule lists, commit -S or --gpg-sign and log or show --show-signature (gpg),
+ * options the fetch rule lists, clone unless it is from such a directory with only the options of
+ * the clone rule, commit -S or --gpg-sign and log or show --show-signature (gpg),
  * grep -O (a pager program), and git config <key> <value> that names a program for git to run (an
  * alias, core.fsmonitor, core.pager, an editor, a filter or diff driver, a credential helper,
  * gpg.program, any *.command), unless the value turns it off (no value does for a signature
@@ -47,7 +49,7 @@
  * refs, the configuration, the object store; GIT_SUBCOMMANDS says which) is allowed only when every
  * place it would act on, resolved to a real path from the call's cwd, -C, --git-dir, --work-tree
  * and a GIT_DIR or GIT_WORK_TREE the call sets in its env or in front of git in a shell string
- * (init's directory, config's --file, and the working folder, which git takes as the work tree
+ * (init's and clone's directory, config's --file, and the working folder, which git takes as the work tree
  * when only a git directory is named), lies inside the run's temporary folder and outside the
  * checkout that holds the guard (gitWriteProblem). So a test or an updater change that drops its
  * cwd cannot reset, commit or configure the developer's own checkout. In a shell string, a place
@@ -70,14 +72,22 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { isAbsoluteEntry } = require('./program-name.cjs');
 
-// git: -c settings an allowed git may take, because they only turn a program off.
+// git: -c settings an allowed git may take, because they only turn a program off, or name no program: the last five say
+// what a new repository looks like.
 const GIT_SAFE_CONFIG = new Set([
   'core.fsmonitor=false',
   'core.pager=cat',
   'core.alternateRefsCommand=',
+  `core.hooksPath=${os.devNull}`,
+  'core.splitIndex=false',
+  'clone.defaultRemoteName=origin',
+  'core.logAllRefUpdates=true',
+  'core.sharedRepository=umask',
+  'init.defaultRefFormat=files',
 ]);
 // The configuration an allowed git always starts with: no system or global configuration, so the
 // developer's hooks, signing, fsmonitor or credential helpers never run in a test; the no-op editor
@@ -202,7 +212,7 @@ function configWrites(rest) {
 // 'writes' (the working tree, the index, refs, the configuration or the object store), or a
 // function of its arguments for one that does either. They are those the suite starts, from a
 // per-file log of the whole suite (THREATLINT_TEST_PROCESS_LOG) and the guard's own scenarios
-// (var). Anything else (clone, push, an alias from the developer's configuration, help,
+// (var). Anything else (push, an alias from the developer's configuration, help,
 // verify-commit, rebase, tag...) is refused. A test that needs another subcommand adds it here in
 // the same commit, with what it does and a rule in GIT_RISKY_OPTIONS for any option of it that
 // starts a program. A git that writes may act only on a repository in the run's temporary folder
@@ -220,11 +230,14 @@ const GIT_SUBCOMMANDS = new Map([
   ['blame', 'reads'],
   ['cat-file', 'reads'],
   ['check-ignore', 'reads'],
+  ['checkout', 'writes'],
+  ['clone', 'writes'],
   ['commit', 'writes'],
   ['config', configWrites],
   ['diff', 'reads'],
   ['fetch', 'writes'],
   ['grep', 'reads'],
+  ['hash-object', args => args.includes('-w')],
   ['init', 'writes'],
   ['log', 'reads'],
   ['ls-files', 'reads'],
@@ -323,6 +336,29 @@ function fetchProblem(args) {
     : `git fetch ${source ?? ''}, which is not a fetch from a local directory`.trim();
 }
 
+const CLONE_OPTION =
+  /^--(depth=\d+|no-local|no-tags|quiet|template=|config=core\.(fsmonitor|splitIndex)=false)$/;
+/** The source and the directory of a clone with none but these options, or null for any other. */
+function cloneWords(args) {
+  const words = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '--branch') index++;
+    else if (arg === '--') words.push(...args.splice(index + 1));
+    else if (!arg.startsWith('-')) words.push(arg);
+    else if (!CLONE_OPTION.test(arg)) return null;
+  }
+  return words.length === 2 ? { source: words[0], directory: words[1] } : null;
+}
+
+/** Why a clone could reach anything but a repository in a local directory, or null. */
+function cloneProblem(args) {
+  const words = cloneWords([...args]);
+  return words && isLocalDirectory(words.source)
+    ? null
+    : `git clone ${args.join(' ')}, which is not a clone the guard allows: from a local directory, into a named one`;
+}
+
 /** Why an allowed git call could start another program or reach the network, or null. */
 function gitProblem(args) {
   let at = 0;
@@ -358,6 +394,7 @@ function gitProblem(args) {
     // A fetch is allowed only from a repository in a local directory, named by absolute path.
     return fetchProblem(rest);
   }
+  if (subcommand === 'clone') return cloneProblem(rest);
   if (subcommand === 'config') {
     // git config <key> <value> (also set, --add) writes a key a later git would run.
     for (let index = 0; index < rest.length; index++) {
@@ -447,7 +484,7 @@ function inside(folder, target) {
  * there does). The places: the repository git finds from its working folder (cwd, then each -C in
  * turn) unless --git-dir or a GIT_DIR the call sets itself names one; a --work-tree or
  * GIT_WORK_TREE, or else, when a git directory is named, the working folder, which git then takes
- * as the work tree; init's directory and --separate-git-dir; config's --file, and never the global
+ * as the work tree; init's directory and --separate-git-dir; clone's directory; config's --file, and never the global
  * or system configuration. A relative --git-dir, --work-tree, GIT_DIR or GIT_WORK_TREE is resolved
  * against the working folder after every -C, as git resolves it. callValue(name) is a variable the
  * call's env sets itself (one inherited unchanged from the run's start is removed before git
@@ -512,6 +549,9 @@ function gitWriteProblem(args, { cwd, callValue, temporary, checkout, shell }) {
     const separate = word(optionValue(rest, ['--separate-git-dir']), '--separate-git-dir');
     if (separate !== undefined) targets.push(path.resolve(folder, separate));
     if (gitDir) targets.push(gitDir);
+  } else if (subcommand === 'clone') {
+    const directory = word(cloneWords([...rest])?.directory, "clone's directory");
+    targets.push(directory === undefined ? folder : path.resolve(folder, directory));
   } else if (subcommand === 'config' && optionValue(rest, ['-f', '--file']) !== undefined) {
     targets.push(path.resolve(folder, word(optionValue(rest, ['-f', '--file']), 'config --file')));
   } else if (subcommand === 'config' && rest.some(arg => /^--(global|system)$/.test(arg))) {

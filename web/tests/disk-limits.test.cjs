@@ -236,11 +236,85 @@ describe('Feature: a Workbench clones two repositories at once', () => {
       assert.equal(error.status, 429);
       return refusedAs('clone_limit')(error);
     });
+    // What nobody asked for by hand waits instead, until it has its turn or is stopped.
+    const stop = new AbortController();
+    const stopped = limits.cloning(never, { wait: stop.signal });
+    const waiting = limits.cloning(async () => 'waited', { wait: new AbortController().signal });
+    stop.abort();
+    await assert.rejects(stopped, { name: 'AbortError' });
     fail(new Error('Clone failed'));
     await assert.rejects(first, /Clone failed/);
+    assert.equal(await waiting, 'waited');
     assert.equal(await limits.cloning(async () => 'third'), 'third');
     finish();
     await second;
+  });
+});
+
+describe('Feature: copies of repositories that nobody uses make room', () => {
+  /** A profile over its budget; `copies` are the GB that can go, one after the other. */
+  function crowded(copies, disk) {
+    const asked = [];
+    const over = limitsOver(
+      { home: 11, ...disk },
+      {
+        budget: 10 * GB,
+        makeRoom: async ({ enough }) => {
+          let any = false;
+          while (copies.length && !(await enough())) {
+            over.state.home -= copies.shift();
+            any = true;
+          }
+          asked.push(any);
+          return any;
+        },
+      },
+    );
+    return { ...over, asked };
+  }
+
+  it('Scenario: Given a profile over its budget, when a clone starts, then only as much goes as is needed, and the clone runs', async () => {
+    const copies = [1, 2, 3];
+    const { limits, state, asked } = crowded(copies);
+    assert.equal(await limits.within(folder('a'), async () => 'cloned'), 'cloned');
+    assert.deepEqual([state.home, copies, asked], [10, [2, 3], [true]]);
+  });
+
+  for (const [what, copies] of [
+    ['nothing can go', []],
+    ['what can go is not enough', [0.5]],
+  ])
+    it(`Scenario: Given a profile over its budget, when ${what}, then the clone is refused before it starts`, async () => {
+      const { limits } = crowded(copies);
+      const never = () => assert.fail('the clone started');
+      await assert.rejects(limits.within(folder('a'), never), refusedAs('storage_full'));
+    });
+
+  it('Scenario: Given a clone that is stopped because the room ended, when copies can go, then it starts once more from nothing, and a second stop is final', async () => {
+    for (const [grows, ending] of [
+      [[8, 8], 'cloned'],
+      [[8, 11], 'refused'],
+    ]) {
+      const { limits, state, asked } = crowded([3, 2], { home: 5 });
+      const sizes = [...grows];
+      let stopped = 0;
+      const attempt = () =>
+        limits.within(folder('a'), async signal => {
+          state.a = sizes.shift();
+          await Promise.race([until(signal), new Promise(resolve => setTimeout(resolve, 50))]);
+          // Stopped at once: nobody was asked for room while it ran.
+          assert.equal(asked.length, stopped);
+          if (signal.aborted) stopped++;
+          return 'cloned';
+        });
+      const clone = limits.cloning(() => {
+        state.a = 0;
+        return attempt();
+      });
+      if (ending === 'cloned') assert.equal(await clone, 'cloned');
+      else await assert.rejects(clone, refusedAs('storage_full'));
+      assert.deepEqual([sizes, asked[0], state.home], [[], true, 0]);
+    }
   });
 });
 
@@ -331,10 +405,11 @@ describe('Feature: no clone or checkout goes around the limits', () => {
   it('Scenario: Given every module, when it runs git clone or a command that checks out, copies or collects source, then it asks the limits', () => {
     // --resolve-avits is the CLI's own review of an AVIT, and runtime_workbench copies a workspace.
     const writes =
-      /^\s*'(?:clone|--collect-dir|--resolve-avits)',$|\['avit', 'checkout'|'checkout', reference|'threatlint\.runtime_workbench'/m;
+      /^\s*'(?:clone|--collect-dir|--resolve-avits)',$|^\s*'fetch',\n\s*'--|\['avit', 'checkout'|'checkout', reference|'threatlint\.runtime_workbench'/m;
     const cloning = sources.filter(file => writes.test(read(file)));
     assert.deepEqual(cloning.sort(), [
       'lib/avit-review.cjs',
+      'lib/fetch-commit.cjs',
       'lib/runtime-sandbox.cjs',
       'lib/scan-import/write-back.cjs',
       'lib/scanner-batch.cjs',
