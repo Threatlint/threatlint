@@ -1100,7 +1100,7 @@ const ALLOWED_ANSWERS = Object.freeze([
     file: 'lib/routes/management.cjs',
     count: 1,
     reason:
-      'makes the registry of saved connections, which runs and sources read; it becomes a service',
+      'answers the registry of a request, whose connections the web gateway hands to its workers',
   },
   {
     file: 'lib/routes/sidekick.cjs',

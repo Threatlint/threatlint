@@ -10,7 +10,9 @@ const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
 const { once } = require('node:events');
 const express = require('express');
-const { startWorkbench } = require('./helpers/workbench.cjs');
+const { startWorkbench, offlineIntegrations } = require('./helpers/workbench.cjs');
+const { createManagementStore } = require('../lib/integration-management.cjs');
+const { SCM_CREDENTIALS_ENV } = require('../lib/scm-handoff.cjs');
 const { registerPageFiles, registerPageShell } = require('../lib/routes/page-files.cjs');
 const { unhandledRejectionsDuring, barrier } = require('./helpers/concurrent-probes.cjs');
 const { localRequest, takeWorkerToken, handle, activeRequestCount } = require('../lib/http.cjs');
@@ -844,4 +846,100 @@ describe('Feature: /api/config reports credentials and Semgrep from injected pro
       assert.deepEqual(unhandled, []);
     },
   );
+});
+
+describe('Feature: the saved connections of this computer are opened by the first question', () => {
+  it('Scenario: Given an older key that opening retires, when a Workbench is made and listens, then the key is untouched until somebody asks for the connections', async t => {
+    const { root } = await startWorkbench(t);
+    const storageDir = path.join(root, 'older');
+    const key = path.join(storageDir, 'integration-management.key');
+    fs.mkdirSync(storageDir);
+    fs.writeFileSync(key, crypto.randomBytes(32));
+    const workbench = require('../server.js').createWorkbench({
+      storageDir,
+      integrations: offlineIntegrations(),
+    });
+    try {
+      workbench.server.listen(0, '127.0.0.1');
+      await once(workbench.server, 'listening');
+      assert.equal(fs.existsSync(key), true);
+      const { port } = workbench.server.address();
+      await fetch(`http://127.0.0.1:${port}/api/management/connections`);
+      assert.equal(fs.existsSync(key), false);
+    } finally {
+      await workbench.close();
+    }
+  });
+
+  it('Scenario: Given a registry that cannot be read, when runs, tickets, sources and the settings ask for it, then each refuses or shows nothing saved, and all use it once it can be read again, with what is saved from then on', async t => {
+    const offline = offlineSourceManagers();
+    const handed = [];
+    const { api, storage } = await startWorkbench(t, {
+      sourceManagers: offline.managers,
+      env: { THREATLINT_PROFILE_WORKER: undefined },
+      integrations: {
+        fetchImpl: async () => Response.json({ key: 'SEC-7', fields: { summary: 'Injection' } }),
+        threatlintCli: async () => ({ code: 1, stdout: '', stderr: '' }),
+        sidekickCli: async (_args, _input, _onLine, { env }) => {
+          handed.push(JSON.parse(env[SCM_CREDENTIALS_ENV]).connections.map(row => row.token));
+          return { code: 0, json: { organizations: [] } };
+        },
+      },
+    });
+    const store = createManagementStore(storage);
+    store.upsert({
+      ...{ provider: 'jira', kind: 'tracker', name: 'Jira', token: 'fixture-jira-token' },
+      ...{ baseUrl: 'https://team.atlassian.net', username: 'analyst@example.test' },
+      ...{ project: 'SEC', issueType: 'Task' },
+    });
+    store.upsert({
+      ...{ provider: 'azure-devops', kind: 'scm', name: 'Azure', token: 'fixture-scm-token' },
+      organization: 'contoso',
+    });
+    store.save();
+    const file = path.join(storage, 'integration-management.json');
+    const saved = fs.readFileSync(file);
+    /** What each that reads the registry answers: a run, the names for Sidekick, tickets, sources, settings. */
+    const answers = async () => {
+      const run = await api('/api/sidekick/branches', { repository: 'api', project: 'Shop' });
+      const names = await api('/api/sidekick/orgs');
+      const triage = await api('/api/issue-trackers/jira/triage', { references: 'SEC-7' });
+      const sources = await api('/api/scm/connections');
+      const settings = await api('/api/management/connections');
+      return [
+        [run.status, run.body.error],
+        [names.status, names.body.error ?? names.body.organizations],
+        [triage.status, triage.body.error],
+        [sources.status, sources.body.map(source => source.account)],
+        [settings.status, settings.body.error ?? settings.body.connections.length],
+      ];
+    };
+
+    fs.writeFileSync(file, '{');
+    const unreadable = 'Integration settings could not be read; existing data was preserved';
+    assert.deepEqual(await answers(), [
+      [400, unreadable],
+      [400, unreadable],
+      [400, unreadable],
+      [200, []],
+      [500, 'Integration management could not complete. Check server configuration.'],
+    ]);
+    assert.deepEqual([handed, offline.connects], [[], []]);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{');
+
+    fs.writeFileSync(file, saved);
+    assert.deepEqual(await answers(), [
+      [200, undefined],
+      [200, ['contoso']],
+      [201, undefined],
+      [200, ['contoso']],
+      [200, 2],
+    ]);
+    assert.deepEqual(handed, [['fixture-scm-token'], []]);
+
+    const later = { provider: 'github', kind: 'scm', name: 'GitHub', token: 'fixture-later-token' };
+    assert.equal((await api('/api/management/connections', later)).status, 200);
+    await api('/api/sidekick/branches', { repository: 'api', project: 'Shop' });
+    assert.deepEqual(handed.at(-1), ['fixture-scm-token', 'fixture-later-token']);
+  });
 });
