@@ -20,7 +20,8 @@
 #   5. On failure after step 4 starts: restores the previous commit, dependencies and web.env,
 #      removes profile containers again and restarts.
 #   6. After success: removes old threatlint-profile images, keeping the new release image and one version
-#      back (the previous web.env image) so a revert stays possible.
+#      back (the previous web.env image) so a revert stays possible, and the Docker build cache that no build
+#      used for a week.
 # Only THREATLINT_PROFILE_IMAGE in web.env is changed. Gateway state, Docker volumes, nginx and certificates
 # are not touched.
 set -Eeuo pipefail
@@ -144,6 +145,11 @@ prune_old_images() {
   done
   docker images threatlint-profile --format 'kept: {{.Repository}}:{{.Tag}} ({{.CreatedSince}})'
 }
+# Every release's image build leaves its cache behind. This removes only build cache, never an image, container or volume.
+prune_build_cache() {
+  log "Removing Docker build cache unused for a week"
+  docker builder prune --all --force --filter until=168h | tail -n1
+}
 healthy() {
   local i
   for i in $(seq 1 30); do
@@ -180,6 +186,7 @@ UI_CHECK="$(docker run --rm --entrypoint grep "$NEW_IMAGE" -c 'data-view="twoshe
 [ "${UI_CHECK:-0}" -ge 1 ] || { echo "The Workbench page in $NEW_IMAGE has no *-Shell exposure entry"; rollback; }
 trap - ERR
 prune_old_images || echo "Image cleanup did not complete; the release is deployed. Re-run cleanup later."
+prune_build_cache || echo "Build cache cleanup did not complete; the release is deployed."
 
 log "Done"
 echo "release: $(git -C "$APP" rev-parse --short HEAD) (was ${PREVIOUS:0:7})"
