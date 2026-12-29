@@ -6,7 +6,8 @@ app only when asked to; their four copies stay identical, and they are run only 
 folders with a fake node, never in a real checkout. scripts/update-app-server.sh, the nginx and systemd files and
 .dockerignore carry the production deploy's safety checks. The organisation check runs the real
 script with Git Bash or a POSIX bash against a throwaway Git repository with a synthetic
-blocklist; the deploy files are only read, never run.
+blocklist; the deploy files are only read, never run, except the update script's two functions for
+the systemd unit, which run on throwaway files.
 """
 
 import base64
@@ -555,12 +556,71 @@ def test_given_a_failed_release_when_rollback_runs_then_commit_deps_and_env_are_
     deps = body.index(
         'PATH=$SYS_PATH npm --prefix "$APP/web" ci --omit=dev --ignore-scripts --no-audit --no-fund'
     )
+    unit = body.index("restore_unit")
     containers = body.index("remove_profile_containers")
     start = body.index('systemctl start "$SERVICE"')
 
     assert body[:2] == ["set +e", "trap - ERR"]
-    assert stop < env < commit < deps < containers < start
+    assert stop < env < unit < commit < deps < containers < start
     assert body[-1] == "exit 1"
+
+
+def _function(lines, name):
+    start = lines.index(f"{name}() {{")
+    return lines[start : lines.index("}", start) + 1]
+
+
+@NEEDS_SHELL
+@pytest.mark.parametrize("changed", [True, False])
+def test_given_a_release_when_its_unit_is_installed_then_only_a_changed_one_and_a_rollback_undoes_it(
+    tmp_path, changed
+):
+    lines = _update_lines()
+    new, old = "[Service]\nTasksMax=infinity\n", "[Service]\nUser=before\n"
+    unit = tmp_path / "system" / "threatlint-web.service"
+    drop_in = tmp_path / "system" / "threatlint-web.service.d" / "override.conf"
+    _write(tmp_path / "app" / "deploy" / "threatlint-web.service", new)
+    _write(unit, old if changed else new)
+    _write(drop_in, "[Service]\nNice=5\n")
+    script = [
+        "set -Eeuo pipefail",
+        "APP=app SERVICE=threatlint-web UNIT_FILE=system/threatlint-web.service",
+        'UNIT_BACKUP="$UNIT_FILE.bak-now"',
+        'systemctl() { echo "systemctl $*"; }',
+        # Only root can give a file to root.
+        'install() { [ "$*" = "-o root -g root -m 0644 $7 $8" ] && cp "$7" "$8"; }',
+        *_function(lines, "install_unit"),
+        *_function(lines, "restore_unit"),
+        "install_unit",
+        'cat "$UNIT_FILE"',
+        "restore_unit",
+    ]
+
+    result = subprocess.run(
+        [BASH, "-c", "\n".join(script)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env=_env(tmp_path),
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert new in result.stdout
+    assert result.stdout.count("systemctl daemon-reload") == (2 if changed else 0)
+    assert unit.read_text(encoding="utf-8") == (old if changed else new)
+    assert drop_in.read_text(encoding="utf-8") == "[Service]\nNice=5\n"
+    assert len(list(unit.parent.iterdir())) == (3 if changed else 2)
+
+
+def test_given_the_update_script_when_deploying_then_the_unit_of_the_release_is_there_at_the_start():
+    lines = _update_lines()
+    body = [line.strip() for line in _function(lines, "deploy")]
+
+    checkout = body.index('git -C "$APP" checkout --quiet --detach "$RELEASE"')
+    assert checkout < body.index("install_unit")
+    assert lines.index("deploy") < lines.index('systemctl start "$SERVICE"')
+    assert f"UNIT_FILE=/etc/systemd/system/{SERVICE.name}" in lines
 
 
 def test_given_the_update_script_when_deploying_then_web_env_is_backed_up_before_the_trap():
@@ -647,9 +707,13 @@ def _service_settings():
         ("StateDirectoryMode", "0700"),
         ("ReadWritePaths", "/var/lib/threatlint-web"),
         ("User", "threatlint-web"),
+        # Every running profile has a Docker client in the unit: people are not limited by it.
+        ("TasksMax", "infinity"),
     ],
 )
-def test_given_the_systemd_unit_when_parsed_then_the_service_is_sandboxed(key, value):
+def test_given_the_systemd_unit_when_parsed_then_the_service_is_sandboxed_and_not_limited_in_people(
+    key, value
+):
     assert _service_settings()[key] == [value]
 
 

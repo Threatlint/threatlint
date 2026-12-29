@@ -126,9 +126,7 @@ function openSocket(origin, cookie, route = '/') {
  * gateway is a private copy whose organization service is wrapped); options.beforeUserInfo(init)
  * runs before each Auth0 userinfo response; options.managementGate(url) may return a promise that
  * holds a Management call; options.now and options.sessionTtlMs are passed to createWebApp as the
- * session clock and lifetime; options.membershipCap makes the gateway a private copy whose live
- * sessions hold at most that many membership checks, and the options createWebApp itself gives
- * createLiveSessions are kept in seen.liveSessions.
+ * session clock and lifetime.
  */
 async function startGateway(t, options = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-gateway-boundary-'));
@@ -142,7 +140,6 @@ async function startGateway(t, options = {}) {
     released: [],
     stopped: [],
     events: [],
-    liveSessions: [],
   };
   const upstream = http.createServer((req, res) => {
     let body = '';
@@ -208,11 +205,7 @@ async function startGateway(t, options = {}) {
     await new Promise(resolve => upstream.close(resolve));
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   });
-  web = (
-    options.organizationsClose || options.membershipCap
-      ? patchedWebApp({ ...options, liveSessions: seen.liveSessions })
-      : createWebApp
-  )({
+  web = (options.organizationsClose ? patchedWebApp(options.organizationsClose) : createWebApp)({
     directory,
     origin,
     mode: 'process',
@@ -366,33 +359,18 @@ async function startGateway(t, options = {}) {
   };
 }
 
-/**
- * A private createWebApp whose organization service's close() is organizationsClose(real), when given, and
- * whose live sessions hold at most membershipCap membership checks, when given. Each set of options that
- * createWebApp itself passes to createLiveSessions is pushed to liveSessions first.
- */
-function patchedWebApp({ organizationsClose, membershipCap, liveSessions }) {
-  const requires = {};
-  if (organizationsClose) {
-    const service = path.join(__dirname, '..', 'lib', 'organization-service.cjs');
-    const { createOrganizationService } = require(service);
-    requires[service] = {
+/** A private createWebApp whose organization service's close() is organizationsClose(real). */
+function patchedWebApp(organizationsClose) {
+  const service = path.join(__dirname, '..', 'lib', 'organization-service.cjs');
+  const { createOrganizationService } = require(service);
+  const requires = {
+    [service]: {
       createOrganizationService: (...args) => {
         const real = createOrganizationService(...args);
         return Object.freeze({ ...real, close: () => organizationsClose(real) });
       },
-    };
-  }
-  if (membershipCap) {
-    const sessions = path.join(__dirname, '..', 'lib', 'gateway', 'live-sessions.cjs');
-    const { createLiveSessions } = require(sessions);
-    requires[sessions] = {
-      createLiveSessions: given => {
-        liveSessions.push({ ...given });
-        return createLiveSessions({ ...given, membershipCap });
-      },
-    };
-  }
+    },
+  };
   return loadPatched(path.join(__dirname, '..', 'web-server.cjs'), [], { requires }).createWebApp;
 }
 
@@ -1527,30 +1505,25 @@ describe('Feature: each gateway has its own sign-in rate limiter', () => {
     assert.equal((await second.call('/auth/session', { method: 'POST' })).status, 401);
   });
 
-  it('Scenario: Given two gateways in one process, when one has four sign-ins pending, then its fifth is refused and the other gateway still signs in', async t => {
+  it('Scenario: Given ten people whose sign-ins wait for the sign-in service, when another one signs in, then nobody is refused', async t => {
     let entered = 0;
-    const four = deferred(),
+    const all = deferred(),
       gate = deferred();
-    const first = await startGateway(t, {
-        beforeUserInfo: async () => {
-          entered++;
-          if (entered === 4) four.resolve();
-          await gate.promise;
-        },
-      }),
-      second = await startGateway(t);
-    const token = subject => first.provider.issue({ subject });
-    const pending = Promise.allSettled(
-      [0, 1, 2, 3].map(index => first.signIn(token(`github|pending${index}`))),
+    const gateway = await startGateway(t, {
+      beforeUserInfo: async () => {
+        if (++entered === 11) all.resolve();
+        await gate.promise;
+      },
+    });
+    const signIns = Array.from({ length: 11 }, (_, index) =>
+      gateway.signIn(gateway.provider.issue({ subject: `github|waiting${index}` })),
     );
     try {
-      await within(four.promise, 'four sign-ins to reach Auth0 userinfo');
-      assert.equal((await first.signIn(token('github|fifth'))).status, 429);
-      assert.equal((await second.login('github|elsewhere')).status, 200);
+      await within(all.promise, 'eleven sign-ins to reach Auth0 userinfo');
     } finally {
       gate.resolve();
     }
-    for (const result of await pending) assert.equal(result.value.status, 200);
+    for (const { status } of await Promise.all(signIns)) assert.equal(status, 200);
   });
 });
 
@@ -1654,48 +1627,5 @@ describe('Feature: verified sessions reuse a 5 s membership check', () => {
     gateway.management.memberships.get('org_Acme').add('github|member');
     mock.timers.tick(5000);
     assert.equal((await session()).status, 401);
-  });
-
-  it('Scenario: Given membership checks held up to the cap, when another identity is verified over HTTP, then /auth/session and an /api route answer 503 with code organization_management_unavailable, and a cached identity is still answered', async t => {
-    // The production cap is 10000 (pinned in gateway-live-sessions.test.cjs); a private copy holds 20 so that
-    // this pin needs only a few dozen requests. createWebApp itself passes no cap of its own.
-    const CAP = 20;
-    const { gateway, member } = await managedMembers(t, { membershipCap: CAP });
-    assert.equal(gateway.seen.liveSessions.length, 1);
-    assert.equal(Object.hasOwn(gateway.seen.liveSessions[0], 'membershipCap'), false);
-    // One signed-in member stands in for many identities: while `next` is a number, auth.identity names a
-    // new subject on each check; while it is a string, that subject. Management lists none of them, so each
-    // check is cached as "not a member" (401) and, with Date mocked, never expires.
-    const identity = gateway.web.auth.identity;
-    let next = null;
-    gateway.web.auth.identity = id => {
-      if (next === null) return identity(id);
-      const subject = typeof next === 'number' ? `github|cap${next++}` : next;
-      return { ...identity(id), subject };
-    };
-    t.after(() => {
-      gateway.web.auth.identity = identity;
-    });
-    const get = route =>
-      gateway.call(route, { cookie: member.cookie, headers: { Accept: 'application/json' } });
-    // Signing in does not run the membership check, so the signed-in members hold no entry: exactly CAP new
-    // identities are cached, one request at a time, before the cap refuses the next.
-    next = 0;
-    for (let index = 0; index < CAP; index++)
-      assert.equal((await get('/auth/session')).status, 401, `new identity ${index}`);
-    const unavailable = {
-      error:
-        'Organization management is unavailable. Ask the administrator to check Auth0 configuration.',
-      code: 'organization_management_unavailable',
-    };
-    next = 'github|capnew';
-    for (const route of ['/auth/session', '/api/agents']) {
-      const reply = await get(route);
-      assert.equal(reply.status, 503, route);
-      assert.deepEqual(reply.body, unavailable, route);
-    }
-    next = 'github|cap0';
-    assert.equal((await get('/auth/session')).status, 401, 'a cached identity is still answered');
-    assert.deepEqual(gateway.seen.acquired, []);
   });
 });

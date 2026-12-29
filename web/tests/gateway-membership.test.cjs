@@ -27,7 +27,7 @@ const IDENTITIES = {
 };
 
 /** The project's answers are given by hand: questions[n].give(answer) or .fail(error). */
-function gateway({ limits, answer } = {}) {
+function gateway({ answer } = {}) {
   let time = 1_000_000;
   const questions = [];
   const now = () => time;
@@ -43,7 +43,7 @@ function gateway({ limits, answer } = {}) {
     }),
   };
   const auth = { identity: id => IDENTITIES[id] ?? null };
-  const membership = createMembership({ link, auth, issuer: ISSUER, now, limits });
+  const membership = createMembership({ link, auth, issuer: ISSUER, now });
   return { membership, questions, now, advance: ms => (time += ms) };
 }
 
@@ -212,16 +212,19 @@ describe('Feature: what an answer means', () => {
     assert.equal(membership.isOverdue('alice', ACME), true);
   });
 
-  it('Scenario: Given as many answers as are kept, when another person is asked about, then the one unused for longest is forgotten', async () => {
-    const { membership, questions, advance } = gateway({ answer: MEMBER, limits: { entries: 2 } });
+  it('Scenario: Given a person whom nobody asked about for an hour, when another one is asked about, then only the first is forgotten', async () => {
+    const { membership, questions, advance } = gateway({ answer: MEMBER });
     await membership.ask('alice', ACME);
     advance(1000);
     await membership.ask('bob', ACME);
     await membership.ask('alice', ACME);
     assert.deepEqual(membership.inUse(0), ['1000002', '1000001']);
+    advance(60 * MINUTE);
     await membership.ask('bob', BETA);
-    assert.throws(() => membership.permissionsFor({ ...alice, id: 'bob' }), UNKNOWN);
-    membership.permissionsFor(alice);
+    assert.deepEqual(membership.inUse(Infinity), ['1000002', '1000001']);
+    advance(1);
+    await membership.ask('bob', BETA);
+    assert.deepEqual(membership.inUse(Infinity), ['1000002']);
     assert.equal(questions.length, 3);
   });
 });

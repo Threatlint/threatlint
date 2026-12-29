@@ -144,10 +144,10 @@ describe('Feature: the shell says why it could not start with the Workbench', ()
   // The web app's page loads before the person's worker has started, so its first requests are refused.
   for (const review of [true, false])
     it(
-      `Scenario: Given a server without a free place and ${review ? 'a reviewer' : 'a viewer'}, when ` +
+      `Scenario: Given a Workbench that cannot start yet and ${review ? 'a reviewer' : 'a viewer'}, when ` +
         'the page boots, then the page says so, keeps saying so, and opens no socket',
       async () => {
-        const error = 'All Workbench slots are in use. Try again shortly.';
+        const error = 'Your last Workbench could not be cleaned up yet. Try again shortly.';
         const f = await bootReviewer({
           profile: { review },
           route: ({ url }) => (url.startsWith('/api/') ? reply({ error }, { status: 503 }) : null),

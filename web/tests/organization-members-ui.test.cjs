@@ -849,8 +849,6 @@ describe('Feature: the open organization is connected to a GitHub organization',
     select.dispatchEvent(new Event('change'));
   };
 
-  const room = p => /This server has room for [^.]*\./.exec(p.block.textContent)?.[0];
-
   it('Scenario: Given a project without this access, when Roles & access opens, then nothing is said of it', async t => {
     const p = await pageIn(t);
     assert.ok(p.requests.some(({ url }) => url.startsWith(GITHUB)));
@@ -1046,7 +1044,7 @@ describe('Feature: the open organization is connected to a GitHub organization',
     /** The page of the web app with the form filled in, and the window for signing in to answer. */
     const filledIn = async (t, signInAgain) => {
       const p = await pageIn(t, 'administrator', { ...{ web: true, wait: false }, signInAgain });
-      p.instead.set(GITHUB, answering(p, { app, places: 8 }));
+      p.instead.set(GITHUB, answering(p, { app }));
       p.section('access');
       await shows(p);
       p.block.querySelector('input').value = 'acme-corp';
@@ -1055,7 +1053,7 @@ describe('Feature: the open organization is connected to a GitHub organization',
       return p;
     };
 
-    it('Scenario: Given the web app, when an owner connects, then they sign in within the click, the token goes only in the header, and the block names the places', async t => {
+    it('Scenario: Given the web app, when an owner connects, then they sign in within the click, and the token goes only in the header', async t => {
       const token = crypto.randomBytes(24).toString('hex');
       const signedIn = Promise.withResolvers();
       let asked = 0;
@@ -1063,8 +1061,7 @@ describe('Feature: the open organization is connected to a GitHub organization',
         asked += 1;
         return signedIn.promise;
       });
-      assert.equal(room(p), 'This server has room for 8 people at a time.');
-      p.instead.set(`${GITHUB}/connect`, answering(p, { link, places: 1 }));
+      p.instead.set(`${GITHUB}/connect`, answering(p, { link }));
       p.connect().click();
       assert.equal(asked, 1, 'a browser opens a window only within the click');
       assert.match(p.block.textContent, /Sign in with GitHub in the window that opened/);
@@ -1079,7 +1076,6 @@ describe('Feature: the open organization is connected to a GitHub organization',
         body: { organization: p.org, githubOrganization: 'acme-corp', role: 'viewer' },
       });
       assert.equal(headers.authorization, `Bearer ${token}`);
-      assert.equal(room(p), 'This server has room for 1 person at a time.');
       p.block.querySelector('#management-github-role-save').click();
       await until(() => p.requests.at(-1).url.endsWith('/role'), 'another step');
       await p.quiet();

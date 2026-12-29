@@ -279,10 +279,49 @@ function fakeChild() {
   return child;
 }
 
+/**
+ * A worker manager in Docker mode whose docker is a fake: run(args) answers the output of a command or throws, and
+ * spawned(args) is told of each `docker run`.
+ */
+function dockerWorkers(t, { run, spawned = () => {}, now }) {
+  const execFile = (_command, args, _options, callback) => {
+    Promise.resolve(args)
+      .then(run)
+      .then(stdout => callback(null, { stdout: stdout ?? '', stderr: '' }), callback);
+  };
+  const spawn = (_command, args) => {
+    spawned(args);
+    return Object.assign(fakeChild(), { stdin: new PassThrough().resume(), kill: () => true });
+  };
+  const { createProfileWorkers } = loadWithChildProcess(PROFILE_WORKERS, { execFile, spawn });
+  const workers = createProfileWorkers({
+    ...{ directory: temporaryDirectory(t, 'threatlint-core-docker-'), namespace: 'core-test' },
+    ...{ mode: 'docker', sweepIntervalMs: 0, recoverRuntime: async () => {}, now },
+  });
+  t.after(() => workers.close());
+  return workers;
+}
+const failed = extra => Object.assign(new Error('Command failed'), { stderr: '', ...extra });
+/** What `docker port` says of a Workbench that is ready. */
+async function readyWorkbench(t) {
+  const server = http.createServer((_req, res) => res.end('[]'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  return `127.0.0.1:${server.address().port}\n`;
+}
+/** The half second between two looks at a container that starts passes at once. */
+function skipPolls(t) {
+  const { setTimeout: wait } = globalThis;
+  t.mock.method(globalThis, 'setTimeout', (work, ms, ...args) =>
+    wait(work, ms === 500 ? 0 : ms, ...args),
+  );
+}
+const person = () => ({ id: crypto.randomUUID() });
+
 describe('Feature: the worker token never appears in command arguments or saved files', () => {
   it(
-    'Scenario: Given a Docker profile runtime, when a worker starts and stops, then its ' +
-      'token reaches the container only over stdin, the readiness probe uses the internal Host ' +
+    'Scenario: Given a Docker profile runtime whose address pools are used up, when a worker ' +
+      'starts and stops, then it runs in a network of its own that goes with it, its token reaches the container only over stdin, the readiness probe uses the internal Host ' +
       'and every docker call hides its window',
     async t => {
       const root = temporaryDirectory(t, 'threatlint-core-docker-');
@@ -299,6 +338,12 @@ describe('Feature: the worker token never appears in command arguments or saved 
       let container;
       const execFile = (command, args, options, callback) => {
         calls.push({ kind: 'exec', command, args, options });
+        if (args[1] === 'create' && !args.includes('--subnet'))
+          return callback(
+            Object.assign(new Error('Command failed'), {
+              stderr: 'all predefined address pools have been fully subnetted',
+            }),
+          );
         const stdout = args[0] === 'port' ? `127.0.0.1:${ready.address().port}\n` : '';
         callback(null, { stdout, stderr: '' });
       };
@@ -332,7 +377,12 @@ describe('Feature: the worker token never appears in command arguments or saved 
         assert.equal(JSON.stringify(call.args).includes(worker.token), false, call.args.join(' '));
         assert.equal(call.options.windowsHide, true, call.args.join(' '));
       }
-      assert.equal(calls.filter(call => call.kind === 'spawn').length, 1);
+      const [run, ...more] = calls.filter(call => call.kind === 'spawn');
+      assert.equal(more.length, 0);
+      const network = run.args[run.args.indexOf('--network') + 1];
+      const [, created] = calls.filter(call => call.args[1] === 'create');
+      assert.equal(created.args[2], '--subnet');
+      assert.equal(created.args.at(-1), network);
       assert.equal(probes.length, 1);
       assert.equal(probes[0].url, '/api/agents');
       assert.equal(probes[0].headers.host, '127.0.0.1:3000');
@@ -344,12 +394,41 @@ describe('Feature: the worker token never appears in command arguments or saved 
       await workers.close();
       const stops = calls.slice(started).map(call => call.args.slice(0, 2).join(' '));
       assert.deepEqual(stops, ['rm --force', 'network rm']);
+      assert.equal(calls.at(-1).args.at(-1), network);
       for (const call of calls) {
         assert.equal(JSON.stringify(call.args).includes(worker.token), false, call.args.join(' '));
         assert.equal(call.options.windowsHide, true, call.args.join(' '));
       }
     },
   );
+
+  it('Scenario: Given a Docker that makes the network of a start only after the start was given up, when the idle sweep comes a minute later, then that network goes, and not that of a profile that runs', async t => {
+    const networks = new Set();
+    let time = 0;
+    let isSlow = true;
+    const ready = await readyWorkbench(t);
+    const run = args => {
+      const [what, step] = args;
+      const name = args.at(-1);
+      if (what === 'network' && step === 'rm' && !networks.delete(name))
+        throw failed({ stderr: `network ${name} not found` });
+      if (step === 'create' && isSlow) throw failed({ killed: true });
+      if (step === 'create') networks.add(name);
+      return ready;
+    };
+    const workers = dockerWorkers(t, { run, now: () => time });
+    const [gone, back] = [person(), person()];
+    const networkOf = ({ id }) => `threatlint-core-test-${id}-net`;
+    for (const user of [gone, back]) await assert.rejects(workers.acquire(user), { killed: true });
+    networks.add(networkOf(gone));
+    isSlow = false;
+    (await workers.acquire(back)).release();
+    await workers.sweep();
+    assert.equal(networks.size, 2, 'Docker may still be at it');
+    time = 60_000;
+    await workers.sweep();
+    assert.deepEqual([...networks], [networkOf(back)]);
+  });
 
   it(
     'Scenario: Given a process profile runtime, when a worker starts, then its token reaches ' +
@@ -398,6 +477,88 @@ describe('Feature: the worker token never appears in command arguments or saved 
       }
     },
   );
+});
+
+describe('Feature: many Workbenches that start in Docker at once do not make each other fail', () => {
+  it('Scenario: Given 200 people who come at once and a processor that their starts share, when only a few start at a time, then every Workbench gets ready within its limit', async t => {
+    skipPolls(t);
+    const ready = await readyWorkbench(t);
+    /** By container, the processor time that its start still needs. */
+    const booting = new Map();
+    let most = 0;
+    const run = ([what, name]) => {
+      if (what !== 'port') return '';
+      // Half a second since the last look, on 4 processors that all of them share.
+      const left = booting.get(name) - 500 * Math.min(1, 4 / booting.size);
+      if (left > 0) return void booting.set(name, left);
+      booting.delete(name);
+      return ready;
+    };
+    const spawned = args => {
+      booting.set(args[args.indexOf('--name') + 1], 2000);
+      most = Math.max(most, booting.size);
+    };
+    const workers = dockerWorkers(t, { run, spawned });
+    const people = Array.from({ length: 200 }, person);
+    const starts = await Promise.allSettled(people.map(workers.get));
+    assert.deepEqual([...new Set(starts.map(({ reason }) => reason?.message))], [undefined]);
+    assert.equal(workers.runningIds().length, 200);
+    assert.ok(most >= 4 && most <= 16, `${most} started side by side`);
+  });
+
+  for (const [what, hangs] of Object.entries({
+    'before the start': ([command]) => command === 'rm',
+    'for a network': ([, step]) => step === 'create',
+    'for a container that starts': ([command]) => command === 'port',
+  }))
+    it(`Scenario: Given a Docker that no longer answers ${what}, when the first command is given up, then everybody who waits is told at once to try again, and can when it answers`, async t => {
+      const ready = await readyWorkbench(t);
+      let isHanging = true;
+      let givenUp = 0;
+      const run = async args => {
+        if (!isHanging || !hangs(args)) return ready;
+        await new Promise(resolve => setTimeout(resolve, 20));
+        givenUp++;
+        throw failed({ killed: true });
+      };
+      const workers = dockerWorkers(t, { run });
+      const people = Array.from({ length: 60 }, person);
+      const told = await Promise.allSettled(people.map(workers.get));
+      for (const { reason } of told) {
+        assert.deepEqual([reason?.status, reason?.code], [503, 'profile_runtime_silent']);
+        assert.match(reason.message, /Try again in a minute/);
+      }
+      assert.ok(givenUp <= 16, `${givenUp} commands were given up`);
+      isHanging = false;
+      await Promise.all(people.map(workers.get));
+      assert.equal(workers.runningIds().length, 60);
+    });
+
+  for (const end of ['stopProfile', 'close'])
+    it(`Scenario: Given a container that does not get ready, when ${end}() comes, then its start is given up and its container and network go`, async t => {
+      const user = person();
+      const name = `threatlint-core-test-${user.id}`;
+      const commands = [];
+      let looked;
+      const looks = new Promise(resolve => {
+        looked = resolve;
+      });
+      const run = args => {
+        commands.push(args.join(' '));
+        if (args[0] === 'port') looked();
+      };
+      const workers = dockerWorkers(t, { run });
+      const start = assert.rejects(workers.get(user), {
+        status: 503,
+        code: end === 'close' ? 'profile_workers_closed' : 'profile_stopped',
+      });
+      await looks;
+      commands.length = 0;
+      await workers[end](user.id);
+      await start;
+      assert.ok(commands.filter(command => command.startsWith('port')).length <= 1);
+      assert.deepEqual(commands.slice(-2), [`rm --force ${name}`, `network rm ${name}-net`]);
+    });
 });
 
 describe('Feature: cancelling AWS sign-in stops the whole process tree', () => {

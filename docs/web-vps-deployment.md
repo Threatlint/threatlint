@@ -18,7 +18,7 @@ npm --version
 sudo docker info
 ```
 
-Ensure the Node executable is available in `/usr/local/bin` or `/usr/bin`, which are in the service's PATH. Allow inbound ports 80 and 443; keep port 3000 and profile-worker ports bound to loopback. Retain your administrative access path when changing firewall rules. Size the host and `THREATLINT_MAX_PROFILES` together: each profile may use `THREATLINT_PROFILE_MEMORY_GB` of memory (2 GB by default), and the system, the gateway and its database need about 2 GB more. See [Profiles, memory and the size of the server](web-app.md#profiles-memory-and-the-size-of-the-server). Each profile may also use 10 GB of disk space (`THREATLINT_PROFILE_DISK_GB`), and profiles keep their volumes when their workers stop, so size the disk for all profiles, not only the active ones.
+Ensure the Node executable is available in `/usr/local/bin` or `/usr/bin`, which are in the service's PATH. Allow inbound ports 80 and 443; keep port 3000 and profile-worker ports bound to loopback. Retain your administrative access path when changing firewall rules. Size the host for the people who work at the same time: each of them needs up to `THREATLINT_PROFILE_MEMORY_GB` of memory (2 GB by default), and the system, the gateway and its database need about 2 GB more. The gateway refuses nobody when that is not enough, so add memory as more people come. See [Profiles, memory and the size of the server](web-app.md#profiles-memory-and-the-size-of-the-server). Each profile may also use 10 GB of disk space (`THREATLINT_PROFILE_DISK_GB`), and profiles keep their volumes when their workers stop, so size the disk for all profiles, not only the active ones.
 
 ## Install the release and service
 
@@ -54,7 +54,6 @@ THREATLINT_WEB_STATE_DIR=/var/lib/threatlint-web
 THREATLINT_PROFILE_MODE=docker
 THREATLINT_PROFILE_IMAGE=threatlint-profile:local
 THREATLINT_PROFILE_NAMESPACE=threatlint-production
-THREATLINT_MAX_PROFILES=3
 THREATLINT_PROFILE_MEMORY_GB=2
 THREATLINT_WEB_HOST=127.0.0.1
 THREATLINT_WEB_TRUST_PROXY=1
@@ -62,7 +61,7 @@ PORT=3000
 THREATLINT_DATABASE_URL=postgres://threatlint:<password>@127.0.0.1:5432/threatlint
 ```
 
-Three profiles of 2 GB, plus 2 GB for the rest, fit the selected 8 GB server; adjust both settings to the actual server's memory. When they do not fit, the gateway starts and writes a warning to its log. Keep the namespace stable across updates and migrations. Do not put integration credentials or an Auth0 client secret in the profile image.
+With 2 GB for a profile, an 8 GB server is enough for three people who work at the same time. An older `web.env` may still have `THREATLINT_MAX_PROFILES`: it has no effect any more, and you can remove it. Keep the namespace stable across updates and migrations. Do not put integration credentials or an Auth0 client secret in the profile image.
 
 For company entry points, create the service-owned registry only after creating the corresponding Auth0 Organizations and adding their members:
 
@@ -106,7 +105,7 @@ sudo systemctl status threatlint-web --no-pager
 curl --fail --header 'Host: app.threatlint.dev' http://127.0.0.1:3000/healthz
 ```
 
-With a database configured, `/healthz` answers `{"status":"ok","database":"ok","documents":"ok"}`; a 503 with `"database":"unavailable"` means the gateway cannot reach PostgreSQL. The unit runs the gateway on the host with Docker CLI access, and with `LimitCORE=0`: a crash writes no memory, which can hold keys, to the disk. The application runs each user's Workbench in its own restricted container. Gateway state is stored in `/var/lib/threatlint-web`; profile data remains in named Docker volumes. Logs are available through `journalctl -u threatlint-web`.
+With a database configured, `/healthz` answers `{"status":"ok","database":"ok","documents":"ok"}`; a 503 with `"database":"unavailable"` means the gateway cannot reach PostgreSQL. The unit runs the gateway on the host with Docker CLI access, and with `LimitCORE=0`: a crash writes no memory, which can hold keys, to the disk. `TasksMax=infinity` is there because each running profile has a Docker client in the unit. The application runs each user's Workbench in its own restricted container. Gateway state is stored in `/var/lib/threatlint-web`; profile data remains in named Docker volumes. Logs are available through `journalctl -u threatlint-web`.
 
 ## Configure DNS and HTTPS
 
@@ -138,7 +137,11 @@ sudo systemctl enable --now certbot.timer
 sudo certbot renew --dry-run
 ```
 
-The final vhost forwards HTTP and WebSockets, redirects ordinary HTTP traffic to HTTPS and keeps the ACME webroot available for renewals. Its access log records paths without OAuth callback query strings. The renewal hook checks nginx configuration and reloads renewed certificates. See [nginx WebSocket proxying](https://nginx.org/en/docs/http/websocket.html) and [Certbot webroot and renewal documentation](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot).
+The final vhost forwards HTTP and WebSockets, redirects ordinary HTTP traffic to HTTPS and keeps the ACME webroot available for renewals. Its access log records paths without OAuth callback query strings. The renewal hook checks nginx configuration and reloads renewed certificates.
+
+nginx has a limit of its own for the whole site: `worker_connections` in `/etc/nginx/nginx.conf`, 768 for each nginx process on Ubuntu. Each open tab keeps two connections, one to the browser and one to the gateway. For several hundred people, raise `worker_connections`, for example to `8192`, and set `worker_rlimit_nofile` in the same file to twice that number. Then run `sudo nginx -t` and `sudo systemctl reload nginx`.
+
+See [nginx WebSocket proxying](https://nginx.org/en/docs/http/websocket.html) and [Certbot webroot and renewal documentation](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot).
 
 ## Configure invitation email
 
@@ -288,14 +291,7 @@ sudo git -C /opt/threatlint/current fetch origin main
 sudo bash -c 'bash <(git -C /opt/threatlint/current show <commit>:scripts/update-app-server.sh) <commit>'
 ```
 
-The script does not install the systemd unit. When a release changes `deploy/threatlint-web.service`, copy it after the update:
-
-```sh
-sudo install -o root -g root -m 0644 /opt/threatlint/current/deploy/threatlint-web.service /etc/systemd/system/threatlint-web.service
-sudo systemctl daemon-reload
-sudo systemctl restart threatlint-web
-systemctl show threatlint-web -p LimitCORE   # LimitCORE=0
-```
+When a release changes `deploy/threatlint-web.service`, the script installs it before the start, keeps the unit from before as `threatlint-web.service.bak-*` beside it, and puts that back when it rolls the app back. Your own settings belong in a drop-in (`sudo systemctl edit threatlint-web`), which stays; a change made in the unit file itself is replaced.
 
 Without the script, the steps by hand are:
 
@@ -306,6 +302,8 @@ sudo git -C /opt/threatlint/current fetch origin main
 sudo git -C /opt/threatlint/current checkout --detach <reviewed-commit-sha>
 sudo npm --prefix /opt/threatlint/current/web ci --omit=dev --ignore-scripts
 sudo docker build -f /opt/threatlint/current/Dockerfile.web -t threatlint-profile:local /opt/threatlint/current
+sudo install -o root -g root -m 0644 /opt/threatlint/current/deploy/threatlint-web.service /etc/systemd/system/threatlint-web.service
+sudo systemctl daemon-reload
 sudo systemctl start threatlint-web
 curl --fail --header 'Host: app.threatlint.dev' http://127.0.0.1:3000/healthz
 ```
