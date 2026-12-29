@@ -73,7 +73,7 @@ function registerWorkflowTools({
         references: z
           .string()
           .min(1)
-          .max(1024 * 1024),
+          .max(7 * 1024 * 1024),
         // The Workbench makes a label safe to show and keeps at most 80 visible characters of it, as for a page's
         // start; the bound here is on the raw input only, so a label the page accepts is accepted here too.
         label: z
