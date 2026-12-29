@@ -435,7 +435,8 @@
       return;
     }
     if (!context.connected || context.socket?.readyState !== 1) {
-      $(ids.error(tool)).textContent = 'The Workbench is not connected.';
+      $(ids.error(tool)).textContent =
+        window.ThreatlintProfile?.noConnection?.() || 'The Workbench is not connected.';
       return;
     }
     let execution;

@@ -1192,6 +1192,29 @@ describe('Feature: a viewer never opens the runner socket or starts a review', (
     },
   );
 
+  it('Scenario: Given an analyst of a suspended organization, when the shell boots, then no socket opens, and the page says the suspension and not that they are a viewer, also when they start a review set', async () => {
+    const explanation = 'Acme is suspended by the library owner.';
+    const f = await bootShell({
+      profile: { explanation },
+      preferences: { provider: 'lmstudio', models: { lmstudio: 'fixture-model' } },
+      snowSaved: {
+        instance: 'https://acme.service-now.com',
+        clientId: 'fixture-client',
+        hasSecret: true,
+      },
+      helpers: ['fpreview-run.js'],
+      beforeShell: window => (window.ThreatlintPlatformControls.integer = () => 3),
+    });
+    assert.equal(f.sockets.length, 0);
+    assert.equal(f.node('connection-status').textContent, 'Suspended');
+    assert.equal(f.node('start-run').disabled, true);
+    assert.equal(f.node('run-summary').textContent, explanation);
+    f.node('fpreview-avits').value = 'AVIT0000001';
+    f.submit('fpreview-form');
+    await f.flush();
+    assert.equal(f.toast(), explanation);
+  });
+
   it(
     'Scenario: Given a reviewer, when configure-review arrives, then the specialists change ' +
       'and the socket URL carries the encoded profile id',

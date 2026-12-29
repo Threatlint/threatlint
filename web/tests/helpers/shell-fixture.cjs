@@ -327,6 +327,8 @@ async function bootShell(options = {}) {
       user: { id: options.profile.id || 'profile-1', company: options.profile.company || null },
       role: options.profile.review === false ? 'viewer' : 'member',
       permissions: { read: true, review: options.profile.review !== false, manageFindings: true },
+      noConnection: () =>
+        options.profile.review === false ? 'Viewer access' : (options.profile.explanation ?? ''),
       storage: options.profile.storage || createStorage(profileEntries),
       url: url => url,
       fetch: (url, init) => {

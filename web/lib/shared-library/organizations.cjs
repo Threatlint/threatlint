@@ -92,7 +92,7 @@ const { SupabaseError } = require('./client.cjs');
 const { TEXTS, UNAVAILABLE } = require('./session.cjs');
 const state = require('./organization-state.cjs');
 const { createAccessChanges } = require('./access-changes.cjs');
-const { viewerText } = require('../permissions.cjs');
+const { suspendedText, viewerText } = require('../permissions.cjs');
 
 const TIMINGS = Object.freeze({
   /** After an answer with retrySoon: one more sync after each of these. */
@@ -141,9 +141,6 @@ const signInToChange = (message = 'Sign in again to continue.') =>
 /** The refusal of a call that the project refused as a stranger's, once lostAccess() answered 'kept'. */
 const confirmedAgain = () =>
   refusal('Your access was confirmed again just now. Try again.', 503, 'library_unavailable');
-
-const suspendedText = name =>
-  `${name} is suspended by the library owner. You can read its reports, but you cannot start anything new there until that ends.`;
 
 const pausedOnComputer = name =>
   `GitHub could not confirm that you are still a member of ${name}. Until it does, you cannot start anything new there, and your reports for it wait on this computer. Try again shortly.`;
@@ -1102,7 +1099,6 @@ module.exports = {
   organizationFailure,
   confirmedAgain,
   signInToChange,
-  suspendedText,
   isNamed,
   ORGANIZATION_TIMINGS: TIMINGS,
 };

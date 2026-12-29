@@ -111,9 +111,12 @@ const runningOnly = workers => ({ acquire: async user => workers.leaseIfReady(us
  * Mounts the organization management routes. Each scope's registry document is read and written through
  * `documents` (the file adapter unless one is given); its encryption key stays in the scope directory.
  * confirmChange(req) fails when the person may not make the request any more (routes/management.cjs).
- * With confirmScm(req), an async mayUseScm that asks the Supabase project, handScm asks it right before the
- * hand-over, as minting tokens takes time, and { socket: true } reaches only a worker that runs: one that
- * was just stopped because its member was removed must not start again to be handed connections.
+ * mayUseScm(req) says whether the person's worker may hold a credential of a connection, for source control and
+ * trackers alike. It is asked again once the worker runs, right before the hand-over: minting tokens and a start
+ * take time, and a worker that starts after its person lost that right must not get what was allowed before.
+ * With confirmScm(req), an async mayUseScm that asks the Supabase project, that is the one asked then, and
+ * handScm with { socket: true } reaches only a worker that runs: one that was just stopped because its member
+ * was removed must not start again to be handed connections.
  */
 function registerGatewayManagement(
   app,
@@ -177,6 +180,8 @@ function registerGatewayManagement(
     lookup: integrations.lookup,
     allowPrivate: privateHostsAllowed({ hosted: true }),
   };
+  /** Whether the person's worker may hold credentials now, asked as late as possible. */
+  const mayHold = async req => (await (confirmScm ?? mayUseScm)(req)) === true;
   /**
    * Hand the member's worker the organization's source-control connections, resolved here (Entra and
    * GitHub App tokens minted at the gateway; a password or private key never leaves it), for the CLI runs
@@ -194,14 +199,15 @@ function registerGatewayManagement(
             resolve: row => activationInput(row, activationAuth(network)),
           },
         ));
-      if (!(await (confirmScm ?? mayUseScm)(req))) connections = [];
     } catch {
       /* Hand over none rather than rows that may be stale. */
       connections = [];
     }
     try {
       const reached = confirmScm && socket ? runningOnly(workers) : workers;
-      await workerCall(reached, userForRequest(req), '/internal/management/scm', { connections });
+      await workerCall(reached, userForRequest(req), '/internal/management/scm', async () => ({
+        connections: (await mayHold(req).catch(() => false)) ? connections : [],
+      }));
     } catch {
       /* The proxy reaches the worker next and answers its own error. */
     }
@@ -210,8 +216,10 @@ function registerGatewayManagement(
   // request that may need a tracker is proxied, the worker is handed the organization's chosen tracker
   // rows (prepareHandoff: each provider's default, plus the row ?connection= names) over the private
   // worker transport, as activateSource hands it a source, and every connection triage may name, by id
-  // and name only (trackerChoices). The request body is left unread for the proxy. When the registry
-  // cannot be read, or the member may not make the request any more, empty lists are handed over, so the worker keeps no row that may have been removed.
+  // and name only (trackerChoices). Only a member who may review is handed rows (mayUseScm): for anybody
+  // else's reads the names say that a tracker is connected. The request body is left unread for the proxy.
+  // When the registry cannot be read, or the member may not make the request any more, empty lists are
+  // handed over, so the worker keeps no row that may have been removed.
   app.use(async (req, _res, next) => {
     if (AVIT_REQUEST.test(req.path)) await handScm(req);
     if (!TRACKER_REQUEST.test(req.path)) return next();
@@ -221,7 +229,7 @@ function registerGatewayManagement(
       const connectionId =
         typeof req.query?.connection === 'string' ? req.query.connection : undefined;
       const rows = (await management.storeFor(req)).state.connections;
-      connections = await prepareHandoff(rows, { connectionId });
+      if (mayUseScm(req)) connections = await prepareHandoff(rows, { connectionId });
       choices = trackerChoices(rows);
     } catch {
       connections = [];
@@ -231,7 +239,7 @@ function registerGatewayManagement(
       await workerCall(workers, userForRequest(req), '/internal/management/trackers', async () => {
         try {
           await confirmChange(req);
-          return { connections, choices };
+          return { connections: (await mayHold(req)) ? connections : [], choices };
         } catch {
           return { connections: [], choices: [] };
         }

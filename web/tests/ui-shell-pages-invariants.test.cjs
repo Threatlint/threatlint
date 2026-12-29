@@ -56,7 +56,7 @@ class MarkupElement extends FakeElement {
 }
 
 describe('Feature: chat answers are sanitised and questions carry the shared settings', () => {
-  function chatPage({ markdown, fetch = async () => response([]) } = {}) {
+  function chatPage({ markdown, fetch = async () => response([]), context } = {}) {
     const document = createDocument({
       ids: idsFromIndexHtml(),
       autoCreate: true,
@@ -68,6 +68,7 @@ describe('Feature: chat answers are sanitised and questions carry the shared set
     const socket = { readyState: 1, send: data => sent.push(JSON.parse(data)) };
     const window = new EventTarget();
     Object.assign(window, markdown);
+    window.ThreatlintProfile = { fetch, noConnection: () => context?.noConnection ?? '' };
     const globals = {
       document,
       window,
@@ -87,6 +88,7 @@ describe('Feature: chat answers are sanitised and questions carry the shared set
       socket,
       settings: { provider: 'openai', model: 'fixture-model', openaiApiKey: SESSION_KEY },
       models: { chat: 'fixture-model' },
+      ...context,
     });
     const ask = question => {
       node('chat-input').value = question;
@@ -139,6 +141,17 @@ describe('Feature: chat answers are sanitised and questions carry the shared set
       await page.drain();
     },
   );
+
+  for (const [what, noConnection, says] of [
+    ['a page that reconnects', '', 'Reconnecting to the local runner…'],
+    ['a suspended organization', 'Acme is suspended.', 'Acme is suspended.'],
+  ])
+    it(`Scenario: Given ${what}, when the chat opens, then no question can be sent and it says "${says}"`, async () => {
+      const page = chatPage({ context: { connected: false, noConnection } });
+      assert.equal(page.node('chat-send').disabled, true);
+      assert.equal(page.node('chat-input').placeholder, says);
+      await page.drain();
+    });
 
   it(
     'Scenario: Given marked and DOMPurify, when an answer completes, then it is sanitised ' +

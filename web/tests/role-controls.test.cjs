@@ -12,7 +12,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { connectionsNotUsed } = require('../lib/routes/organization-integrations.cjs');
 const { SIGN_IN_FIRST } = require('../lib/desktop-access.cjs');
-const { PERMISSIONS, viewerText } = require('../lib/permissions.cjs');
+const { PERMISSIONS, suspendedText, viewerText } = require('../lib/permissions.cjs');
 
 const read = name => fs.readFileSync(path.join(__dirname, '..', 'public', name), 'utf8');
 const INDEX = read('index.html');
@@ -105,6 +105,18 @@ describe('Feature: controls the role may not use are not offered', () => {
     assert.deepEqual([analyst.classes, analyst.lines], [['without-manageSettings'], []]);
     const administrator = await page({ permissions: PERMISSIONS.administrator });
     assert.deepEqual([administrator.classes, administrator.lines], [[], []]);
+  });
+
+  it('Scenario: Given an administrator of a suspended organization on the web, when the page opens, then the controls of the role are there, and one line says why nothing starts', async () => {
+    const { classes, lines } = await page({
+      permissions: PERMISSIONS.administrator,
+      explanation: suspendedText('Acme'),
+    });
+    assert.deepEqual(classes, []);
+    assert.deepEqual(
+      lines.map(({ textContent }) => textContent),
+      [suspendedText('Acme')],
+    );
   });
 
   it('Scenario: Given the controls the script names, when index.html is read, then each is there, and the style sheet hides each permission', () => {

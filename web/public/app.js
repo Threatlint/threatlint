@@ -544,7 +544,7 @@
       summary = `${state.pipeline.length} specialist${state.pipeline.length > 1 ? 's' : ''} · ${state.targets.length} repositories and branches, one after another · ${displayModel() || 'configure a model'}`;
     if (!state.pipeline.length) summary = 'Add at least one specialist';
     if (!state.session) summary = 'Choose a repository and branch above to get started';
-    if (!state.connected) summary = 'Connecting to the local runner…';
+    if (!state.connected) summary = profile?.noConnection?.() || 'Connecting to the local runner…';
     if (uploading) summary = 'Reading supporting documents before review…';
     if (state.running) summary = 'Review in progress · source remains unchanged';
     if (profile?.permissions?.review === false)
@@ -1183,7 +1183,11 @@
       return;
     }
     if (!state.connected) {
-      toast('The Workbench is not connected. Start the set once it reconnects.', true);
+      toast(
+        profile?.noConnection?.() ||
+          'The Workbench is not connected. Start the set once it reconnects.',
+        true,
+      );
       return;
     }
     await updateFpreviewSetup();
@@ -1580,9 +1584,10 @@
   }
   function connectSocket() {
     clearTimeout(state.reconnectTimer);
-    if (profile?.permissions?.review === false) {
+    if (profile?.noConnection?.()) {
       state.connected = false;
-      $('connection-status').textContent = 'Viewer access';
+      $('connection-status').textContent =
+        profile.permissions.review === false ? 'Viewer access' : 'Suspended';
       $('connection-status').className = 'connection';
       updateRunControls();
       return;

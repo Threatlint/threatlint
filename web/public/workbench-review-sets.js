@@ -38,8 +38,9 @@
   const REPORT_RECHECK_MS = 5000;
   const NOT_CONFIRMED =
     'The Workbench has not confirmed the new set. If it is not in Review sets, start it again.';
-  const NOT_CONNECTED_DISMISS =
-    'The Workbench is not connected. Dismiss the set once it reconnects.';
+  /** Why a set cannot be changed now, and when it can: `then` is said only while the page reconnects. */
+  const notConnected = then =>
+    profile?.noConnection?.() || `The Workbench is not connected. ${then} once it reconnects.`;
   // Stacked in one column (styles.css), the pane sits below the whole list.
   const STACKED = '(max-width: 1000px)';
   const ACTIVE = new Set(['expanding', 'searching', 'running', 'stopping']);
@@ -733,7 +734,7 @@
     const set = sets.get(runId);
     if (!set) return;
     if (!send({ action: KINDS[set.kind].cancel, runId })) {
-      toast('The Workbench is not connected. Stop the set once it reconnects.', true);
+      toast(notConnected('Stop the set'), true);
       return;
     }
     set.stopRequested = true;
@@ -1173,7 +1174,7 @@
     row.dismiss = button('Dismiss', 'button secondary small-button', () => {
       const next = neighbour(row.item);
       if (row.model.dismiss() === false) {
-        toast(NOT_CONNECTED_DISMISS, true);
+        toast(notConnected('Dismiss the set'), true);
         return;
       }
       render();
@@ -1347,7 +1348,7 @@
       'small subtle',
       state.connected
         ? `Loading the history of ${nameOf(set)}…`
-        : 'Connect to the Workbench to load the history of this set.',
+        : profile?.noConnection?.() || 'Connect to the Workbench to load the history of this set.',
     );
     note.setAttribute('role', 'status');
     waiting.append(el('h2', '', titleOf(set)), note);
@@ -1461,8 +1462,7 @@
     for (const model of finished) if (model.dismiss() !== false) cleared++;
     render();
     if (cleared) announce(`${plural(cleared, 'finished review set')} cleared.`);
-    if (cleared < finished.length)
-      toast('The Workbench is not connected. Clear the finished sets once it reconnects.', true);
+    if (cleared < finished.length) toast(notConnected('Clear the finished sets'), true);
     // The Clear finished button goes with the last finished set.
     if ($('review-sets-finished-group').hidden) $('review-sets-new').focus();
   }

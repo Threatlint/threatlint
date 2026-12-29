@@ -14,8 +14,10 @@ const rbac = require('../lib/rbac.cjs');
 
 /**
  * Every /api route of the Workbench by the permission it needs. A * marks a route that uses a
- * credential: a saved connection, a sign-in at another service, or a key the request brings. Add a new
- * route here, and decide both; then describe it in public/openapi.json.
+ * credential: a saved connection, a sign-in at another service, or a key the request brings. A + marks one
+ * that needs more than read and goes on in a suspended organization, because the desktop does not refuse it
+ * there: it starts nothing for the organization and uses none of its secrets. Add a new route here, and
+ * decide all three; then describe it in public/openapi.json.
  */
 const ROUTES = {
   read: `
@@ -126,32 +128,32 @@ const ROUTES = {
   `,
   review: `
     POST /api/scan-import *
-    POST /api/design-inputs
-    DELETE /api/design-inputs/:id
-    GET /api/aws/login *
-    POST /api/aws/login *
-    DELETE /api/aws/login *
-    POST /api/models *
-    GET /api/lmstudio/models *
-    POST /api/session/local
-    POST /api/session/clone *
-    DELETE /api/session/:id/reports/:reportId
-    POST /api/codex/login *
-    DELETE /api/codex/login *
-    GET /api/scm/connections *
-    POST /api/scm/reconnect *
-    POST /api/scm/connections *
-    DELETE /api/scm/connections/:id
-    GET /api/scm/connections/:id/repositories *
-    GET /api/scm/connections/:id/branches *
-    POST /api/scm/checkout *
+    POST /api/design-inputs +
+    DELETE /api/design-inputs/:id +
+    GET /api/aws/login * +
+    POST /api/aws/login * +
+    DELETE /api/aws/login * +
+    POST /api/models * +
+    GET /api/lmstudio/models * +
+    POST /api/session/local +
+    POST /api/session/clone * +
+    DELETE /api/session/:id/reports/:reportId +
+    POST /api/codex/login * +
+    DELETE /api/codex/login * +
+    GET /api/scm/connections * +
+    POST /api/scm/reconnect * +
+    POST /api/scm/connections * +
+    DELETE /api/scm/connections/:id +
+    GET /api/scm/connections/:id/repositories * +
+    GET /api/scm/connections/:id/branches * +
+    POST /api/scm/checkout * +
     POST /api/runtime/scans *
-    POST /api/runtime/scans/:id/cancel
-    POST /api/runtime/auth/browser/start *
-    POST /api/runtime/auth/browser/:id/finish *
+    POST /api/runtime/scans/:id/cancel +
+    POST /api/runtime/auth/browser/start * +
+    POST /api/runtime/auth/browser/:id/finish * +
     POST /api/trackers/servicenow-avit/aggregate *
-    POST /api/trackers/servicenow-avit/items *
-    GET /api/trackers/servicenow-avit/context-values *
+    POST /api/trackers/servicenow-avit/items * +
+    GET /api/trackers/servicenow-avit/context-values * +
     POST /api/trackers/:id/sync *
     POST /api/dashboards
     PUT /api/dashboards/:id
@@ -159,42 +161,42 @@ const ROUTES = {
     POST /api/triage/scanner-tuning
     POST /api/servicenow/attach-review *
     POST /api/servicenow/close-false-positive *
-    POST /api/semgrep/false-positive/matches *
+    POST /api/semgrep/false-positive/matches * +
     POST /api/semgrep/false-positive/ignore *
     GET /api/sidekick/owner *
-    POST /api/sidekick/loadouts
-    DELETE /api/sidekick/loadouts/:name
-    DELETE /api/sidekick/runs/:id
+    POST /api/sidekick/loadouts +
+    DELETE /api/sidekick/loadouts/:name +
+    DELETE /api/sidekick/runs/:id +
     POST /api/sidekick/branches *
-    POST /api/sidekick/import *
-    POST /api/sidekick/owner-cache/clear
-    POST /api/sidekick/actions/purge
-    POST /api/sidekick/avit/search *
+    POST /api/sidekick/import * +
+    POST /api/sidekick/owner-cache/clear +
+    POST /api/sidekick/actions/purge +
+    POST /api/sidekick/avit/search * +
     POST /api/sidekick/jobs *
-    POST /api/sidekick/jobs/:id/cancel
-    POST /api/scan-import/:id/cancel
+    POST /api/sidekick/jobs/:id/cancel +
+    POST /api/scan-import/:id/cancel +
     POST /api/scan-import/:id/upload *
     POST /api/scan-import/:id/servicenow *
     POST /api/scan-import/:id/scanner *
     POST /api/issue-trackers/:id/triage *
     POST /api/scanners/:tool/resolve *
     POST /api/security-scanner/scans *
-    POST /api/security-scanner/scans/:id/cancel
+    POST /api/security-scanner/scans/:id/cancel +
     POST /api/security-scanner/scans/:id/fixes *
     POST /api/security-scanner/fixes/:id/apply
     POST /api/detect-xshell/scans *
     POST /api/detect-2shell/scans *
-    POST /api/detect-xshell/scans/:id/cancel
-    POST /api/detect-2shell/scans/:id/cancel
+    POST /api/detect-xshell/scans/:id/cancel +
+    POST /api/detect-2shell/scans/:id/cancel +
     POST /api/working-copies/:report
-    POST /api/intelligence/sync
-    POST /api/intelligence/ingestions
+    POST /api/intelligence/sync +
+    POST /api/intelligence/ingestions +
     POST /api/intelligence/findings/:id/reviews
     POST /api/intelligence/findings/resolve
-    POST /api/intelligence/composites
-    POST /api/intelligence/composites/:id/servicenow-preview
-    POST /api/intelligence/developer-risk-preview
-    DELETE /api/library/reports/:id
+    POST /api/intelligence/composites +
+    POST /api/intelligence/composites/:id/servicenow-preview +
+    POST /api/intelligence/developer-risk-preview +
+    DELETE /api/library/reports/:id +
     POST /api/mcp *
     DELETE /api/mcp
     POST /api/management/connections/:id/activate *
@@ -207,17 +209,17 @@ const ROUTES = {
     POST /api/management/findings/:id/close *
   `,
   manageSettings: `
-    GET /api/aws/profiles
-    POST /api/aws/setup
-    POST /api/servicenow/settings *
-    POST /api/semgrep/settings *
-    DELETE /api/issue-trackers/:id/settings
-    POST /api/scanners/:tool/settings *
+    GET /api/aws/profiles +
+    POST /api/aws/setup +
+    POST /api/servicenow/settings * +
+    POST /api/semgrep/settings * +
+    DELETE /api/issue-trackers/:id/settings +
+    POST /api/scanners/:tool/settings * +
     POST /api/management/connections *
     POST /api/management/connections/connect *
     POST /api/management/connections/import/:source *
     POST /api/management/connections/:id/default
-    DELETE /api/management/connections/:id
+    DELETE /api/management/connections/:id +
     POST /api/management/connections/:id/test *
   `,
   manageMembers: `
@@ -331,8 +333,9 @@ const listed = routes =>
       .trim()
       .split('\n')
       .map(line => {
-        const [method, route, credential] = line.trim().split(' ');
-        return { method, route, permission, credential: credential === '*' };
+        const [method, route, ...marks] = line.trim().split(' ');
+        const [credential, goesOn] = ['*', '+'].map(mark => marks.includes(mark));
+        return { method, route, permission, credential, goesOn };
       }),
   );
 const LISTED = listed(ROUTES);
@@ -344,7 +347,7 @@ describe('Feature: one permission table for the desktop and the web', () => {
     assert.deepEqual(
       [...registered(workbench.app.router.stack)].toSorted(),
       LISTED.map(key).toSorted(),
-      'a new route needs a line in ROUTES: its permission, and whether it uses a credential',
+      'a new route needs a line in ROUTES: its permission, whether it uses a credential, and whether it goes on in a suspended organization',
     );
     for (const entry of LISTED)
       for (const route of [entry.route, `${entry.route.toUpperCase()}/`])
@@ -367,6 +370,61 @@ describe('Feature: one permission table for the desktop and the web', () => {
       assert.ok(mounted.includes(key(entry)), key(entry));
       assert.equal(permissions.requiredPermission(entry.method, entry.route), entry.permission);
     }
+  });
+
+  for (const role of permissions.ROLES)
+    it(`Scenario: Given ${role === 'viewer' ? 'a viewer' : `an ${role} of a suspended organization`}, when the web gateway decides about every listed route, then the role comes first, and of what it may do only the marked ones and reads go on`, () => {
+      const { requestRefusal, PERMISSIONS, ...said } = permissions;
+      const plain = { role, permissions: PERMISSIONS[role] };
+      const now =
+        role === 'viewer'
+          ? plain
+          : { role, permissions: PERMISSIONS.viewer, suspended: { name: 'Acme' } };
+      const forRole = { status: 403, body: said.roleRefusal(role) };
+      for (const entry of [...LISTED, ...listed(ORGANIZATION_ROUTES)])
+        for (const route of [entry.route, `${entry.route.toUpperCase()}/`]) {
+          const mayDo = PERMISSIONS[role][entry.permission];
+          const text = entry.route.startsWith('/api/management/connections')
+            ? said.suspendedConnectionsText('Acme')
+            : said.suspendedText('Acme');
+          const stopped = { status: 409, body: { error: text, code: 'suspended' } };
+          const goesOn = entry.permission === 'read' || entry.goesOn;
+          const what = `${entry.method} ${route}`;
+          assert.deepEqual(
+            requestRefusal(now, entry.method, route),
+            mayDo ? (goesOn ? null : stopped) : forRole,
+            what,
+          );
+          assert.deepEqual(
+            requestRefusal(plain, entry.method, route),
+            mayDo ? null : forRole,
+            what,
+          );
+        }
+    });
+
+  it('Scenario: Given a suspended organization, when a request only looks like one that goes on, then it is refused', () => {
+    const now = {
+      ...{ role: 'administrator', permissions: permissions.PERMISSIONS.viewer },
+      suspended: { name: 'Acme' },
+    };
+    for (const [method, route] of [
+      ['HEAD', '/api/scm/connections'],
+      ['PUT', '/api/scm/connections'],
+      ['post', '/api/scm/connections'],
+      ['POST', '/api/scan-import/x/%63ancel'],
+      ['POST', '/api/scan-import/x/y/cancel'],
+      ['POST', '/api/scan-import//cancel'],
+      ['POST', '/api/scan-import/x/cancel/y'],
+      ['POST', '/x/api/scan-import/x/cancel'],
+      ['DELETE', '/api/management/connections'],
+      ['POST', '/api/new-route'],
+    ])
+      assert.equal(
+        permissions.requestRefusal(now, method, route)?.status,
+        409,
+        `${method} ${route}`,
+      );
   });
 
   it('Scenario: Given the routes for the connections of an organization in the web app, when compared with the OpenAPI document, then each is described, a member may read and only an administrator may change', () => {

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { PERMISSIONS } = require('../lib/permissions.cjs');
 
 const bootstrap = new vm.Script(
   fs.readFileSync(path.join(__dirname, '../public/web-profile.js'), 'utf8'),
@@ -968,8 +969,21 @@ describe('Feature: a page of the web app follows its session to the shared organ
         assert.deepEqual(client.posted, []);
       });
 
+  const suspension = 'Acme is suspended by the library owner.';
+  for (const [who, role, explanation, why] of [
+    ['an analyst', 'analyst', undefined, ''],
+    ['an analyst of a suspended organization', 'analyst', suspension, suspension],
+    ['a viewer, whatever the server explains', 'viewer', suspension, 'Viewer access'],
+  ])
+    it(`Scenario: Given ${who}, when the page asks why it has no connection, then the answer is ${why ? `"${why}"` : 'empty'}`, async () => {
+      const permissions = PERMISSIONS[role];
+      const { client } = await open(session(ACME, { role, permissions, explanation }));
+      assert.equal(client.profile.noConnection(), why);
+      assert.deepEqual({ ...client.profile.permissions }, { ...permissions });
+    });
+
   it('Scenario: Given a suspension that keeps the role, when the page checks, then it loads again, and not while the reason stays the same', async () => {
-    const suspended = session(ACME, { explanation: 'Your access to Acme is suspended.' });
+    const suspended = session(ACME, { explanation: suspension });
     const { client, answer } = await open(session(ACME));
     assert.equal(await client.profile.check(), true);
     answer.next = suspended;

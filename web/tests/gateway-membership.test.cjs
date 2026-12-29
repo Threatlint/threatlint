@@ -9,7 +9,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { createMembership } = require('../lib/gateway/membership.cjs');
 const { createGithubFreshness } = require('../lib/gateway/github-freshness.cjs');
-const { PERMISSIONS } = require('../lib/permissions.cjs');
+const { PERMISSIONS, suspendedText } = require('../lib/permissions.cjs');
 const { SupabaseError } = require('../lib/shared-library/client.cjs');
 
 const ISSUER = 'https://tenant.example/';
@@ -163,20 +163,27 @@ describe('Feature: what is no answer', () => {
 });
 
 describe('Feature: what an answer means', () => {
-  for (const { answer, permissions, refusal } of [
+  for (const { answer, permissions, refusal, isStopped = false } of [
     { answer: { ...MEMBER, role: 'administrator' }, permissions: PERMISSIONS.administrator },
-    { answer: { ...MEMBER, suspended: true }, permissions: PERMISSIONS.viewer },
+    { answer: { ...MEMBER, suspended: true }, permissions: PERMISSIONS.viewer, isStopped: true },
+    {
+      answer: { ...MEMBER, role: 'viewer', suspended: true },
+      permissions: PERMISSIONS.viewer,
+    },
     { answer: { access: 'paused' }, refusal: { status: 409, code: 'paused' } },
     { answer: { access: 'not_accepted' }, refusal: { status: 403 } },
     { answer: LOST, refusal: { status: 403 } },
   ])
-    it(`Scenario: Given ${answer.access}${answer.suspended ? ', suspended' : ''}, when permissions are read, then ${refusal ? `it is ${refusal.status}` : 'they are those of the role'}`, async () => {
+    it(`Scenario: Given ${[answer.access, answer.role, answer.suspended ? 'suspended' : ''].filter(Boolean).join(', ')}, when permissions are read, then ${refusal ? `it is ${refusal.status}` : isStopped ? 'they are those of a viewer, and say why' : 'they are those of the role'}`, async () => {
       const { membership } = gateway({ answer });
       await membership.ask('alice', ACME);
       if (refusal) return assert.throws(() => membership.permissionsFor(alice), refusal);
-      const { explanation, ...given } = membership.permissionsFor(alice);
-      assert.deepEqual(given, { role: answer.role, permissions });
-      assert.equal(/suspended by the library owner/.test(explanation ?? ''), answer.suspended);
+      assert.deepEqual(membership.permissionsFor(alice), {
+        ...{ role: answer.role, permissions },
+        ...(isStopped
+          ? { explanation: suspendedText(answer.name), suspended: { name: answer.name } }
+          : {}),
+      });
     });
 
   it('Scenario: Given an organization with another name now, when its company is read, then it has the new one, cut to what a session keeps', async () => {

@@ -7,7 +7,7 @@ const { sessionCookie, clearCookie } = require('../web-auth.cjs');
 const { signInClaimsAccepted } = require('../auth0-config.cjs');
 const { PROFILE_WORKER } = require('../capabilities.cjs');
 const { ROLE_CLAIM } = require('../rbac.cjs');
-const { viewerText } = require('../permissions.cjs');
+const { PERMISSIONS, viewerText } = require('../permissions.cjs');
 const { unavailable } = require('../auth0-management.cjs');
 const { accessEndedText } = require('./organization-routes.cjs');
 
@@ -92,7 +92,8 @@ function registerAccountRoutes(
         user: session.user,
         web: true,
         role: current.role,
-        permissions: current.permissions,
+        // Those of the role, as on the desktop: explanation says that nothing starts there now.
+        permissions: PERMISSIONS[current.role],
         capabilities: PROFILE_WORKER.capabilities,
         ...(current.permissions.review
           ? {}

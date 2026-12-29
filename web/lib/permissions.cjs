@@ -8,6 +8,10 @@
  * A `read` route never uses a credential: what a viewer sees is what is stored. A GET that calls a
  * service live therefore needs `review`. tests/permission-routes.test.cjs lists every route of the
  * Workbench with its permission and fails for a new one.
+ *
+ * In a suspended organization an administrator or analyst keeps the role, and starts nothing. On the web the
+ * gateway sees only the request, so WHILE_SUSPENDED names what goes on there, and everything else that
+ * needs more than `read` is refused (requestRefusal). On the desktop whatever starts something asks itself.
  */
 const ROLES = Object.freeze(['administrator', 'analyst', 'viewer']);
 const PERMISSIONS = Object.freeze({
@@ -121,9 +125,80 @@ function allowedSignedOut(method, pathname) {
   return verb === 'POST' && ['/api/metrics/query', '/api/aws/setup'].includes(pathname);
 }
 
+/**
+ * What a member of a suspended organization may still do on the web besides reading, if their role allows it:
+ * exactly what the desktop does not refuse there. A new route is refused until it is named here.
+ * tests/permission-routes.test.cjs has the same decision for every route.
+ */
+const WHILE_SUSPENDED = [
+  // Ending work.
+  'POST /api/scan-import/:id/cancel',
+  'POST /api/security-scanner/scans/:id/cancel',
+  'POST /api/detect-xshell/scans/:id/cancel',
+  'POST /api/detect-2shell/scans/:id/cancel',
+  'POST /api/runtime/scans/:id/cancel',
+  'POST /api/sidekick/jobs/:id/cancel',
+  // Removing.
+  'DELETE /api/management/connections/:id',
+  'DELETE /api/scm/connections/:id',
+  'DELETE /api/session/:id/reports/:reportId',
+  'DELETE /api/library/reports/:id',
+  'DELETE /api/design-inputs/:id',
+  'DELETE /api/sidekick/loadouts/:name',
+  'DELETE /api/sidekick/runs/:id',
+  'DELETE /api/issue-trackers/:id/settings',
+  'DELETE /api/codex/login',
+  'POST /api/sidekick/actions/purge',
+  'POST /api/sidekick/owner-cache/clear',
+  // The person's own settings and sign-ins.
+  'POST /api/servicenow/settings',
+  'POST /api/semgrep/settings',
+  'POST /api/scanners/:tool/settings',
+  'POST /api/codex/login',
+  'POST /api/runtime/auth/browser/start',
+  'POST /api/runtime/auth/browser/:id/finish',
+  'GET /api/aws/login',
+  'POST /api/aws/login',
+  'DELETE /api/aws/login',
+  'GET /api/aws/profiles',
+  'POST /api/aws/setup',
+  // The person's own sources, and workspaces.
+  'POST /api/session/local',
+  'POST /api/session/clone',
+  'GET /api/scm/connections',
+  'POST /api/scm/connections',
+  'GET /api/scm/connections/:id/repositories',
+  'GET /api/scm/connections/:id/branches',
+  'POST /api/scm/checkout',
+  'POST /api/scm/reconnect',
+  // Asking a service with the person's own credentials.
+  'GET /api/lmstudio/models',
+  'POST /api/models',
+  'GET /api/trackers/servicenow-avit/context-values',
+  'POST /api/trackers/servicenow-avit/items',
+  'POST /api/sidekick/avit/search',
+  'POST /api/semgrep/false-positive/matches',
+  // Records that stay in the workspace.
+  'POST /api/design-inputs',
+  'POST /api/sidekick/loadouts',
+  'POST /api/sidekick/import',
+  'POST /api/intelligence/sync',
+  'POST /api/intelligence/ingestions',
+  'POST /api/intelligence/composites',
+  'POST /api/intelligence/composites/:id/servicenow-preview',
+  'POST /api/intelligence/developer-risk-preview',
+].map(route => new RegExp(`^${route.replace(/:\w+/g, '[^/]+')}$`));
+
 /** What a viewer of the organization `name` is told: the one wording for every answer and page. */
 const viewerText = name =>
   `You are a viewer in ${name}: you can look at everything, but not start or change anything. Ask an administrator of ${name} if you need to.`;
+
+/** What an administrator or analyst of the suspended organization `name` is told, in both apps. */
+const suspendedText = name =>
+  `${name} is suspended by the library owner. You can read its reports, but you cannot start anything new there until that ends.`;
+/** The same about its connections. */
+const suspendedConnectionsText = name =>
+  `${name} is suspended by the library owner. Its connections can be read and removed.`;
 
 /** What the web gateway answers, with 403, a member whose role does not allow a request. */
 const roleRefusal = role => ({
@@ -131,11 +206,31 @@ const roleRefusal = role => ({
   code: 'role_forbidden',
 });
 
+/**
+ * Why the web gateway refuses a request, { status, body }, or null when it may go on.
+ * current is what permissionsFor() says of the person now (rbac.cjs, gateway/membership.cjs): its
+ * permissions leave out everything a suspension could stop, and suspended is { name } of the organization.
+ */
+function requestRefusal({ role, permissions, suspended }, method, pathname) {
+  const permission = requiredPermission(method, pathname);
+  if (permissions[permission]) return null;
+  if (!suspended || !PERMISSIONS[role][permission]) return { status: 403, body: roleRefusal(role) };
+  const route = routeOf(pathname);
+  if (WHILE_SUSPENDED.some(named => named.test(`${method} ${route}`))) return null;
+  const textOf = /^\/api\/management\/connections(?:\/|$)/.test(route)
+    ? suspendedConnectionsText
+    : suspendedText;
+  return { status: 409, body: { error: textOf(suspended.name), code: 'suspended' } };
+}
+
 module.exports = {
   ROLES,
   PERMISSIONS,
   requiredPermission,
   allowedSignedOut,
   viewerText,
+  suspendedText,
+  suspendedConnectionsText,
   roleRefusal,
+  requestRefusal,
 };

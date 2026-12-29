@@ -2,7 +2,7 @@
 
 const http = require('node:http');
 const { pipeline } = require('node:stream');
-const { requiredPermission } = require('../rbac.cjs');
+const { requestRefusal } = require('../permissions.cjs');
 const { requestPath } = require('./request-path.cjs');
 
 /**
@@ -169,15 +169,12 @@ function createWorkerProxy({
           .status(401)
           .json({ error: 'Sign in to continue' });
       }
-      if (
-        !access.permissionsFor(currentSession.user).permissions[
-          requiredPermission(req.method, target.pathname)
-        ]
-      ) {
+      const current = access.permissionsFor(currentSession.user);
+      const refused = requestRefusal(current, req.method, target.pathname);
+      if (refused) {
         lease.release();
-        return res
-          .status(403)
-          .json({ error: 'Your role changed. Reload this page.', code: 'role_forbidden' });
+        const changed = { error: 'Your role changed. Reload this page.', code: 'role_forbidden' };
+        return res.status(refused.status).json(refused.status === 403 ? changed : refused.body);
       }
       const unavailable = () =>
         res.status(502).json({ error: 'Your Workbench is unavailable. Try again.' });
