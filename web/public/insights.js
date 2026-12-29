@@ -142,16 +142,6 @@
 
   // ── Tooltips ───────────────────────────────────────────────────────────────
   function installTips(tooltips) {
-    if (window.ThreatlintProfile?.web)
-      tooltips = {
-        ...tooltips,
-        'open-repo':
-          'Open a folder inside your personal profile runtime, or check out code from Connect source. This browser cannot browse folders on your laptop.',
-        provider:
-          'Choose a model provider reachable from your profile runtime on the server. Model API keys entered here stay in memory for the session.',
-        'dashboard-builder':
-          'Add widgets, pick a metric, a dimension, and a chart. Dashboards are saved to your profile on the server.',
-      };
     const popover = $('tip-popover');
     for (const anchor of document.querySelectorAll('[data-tip]')) {
       const text = tooltips[anchor.dataset.tip];

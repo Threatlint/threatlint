@@ -1152,7 +1152,6 @@ const WORKER_QUESTIONS = Object.freeze([
     reason: `${GUARD}a worker imports no settings of the command line`,
   },
   { file: 'lib/capabilities.cjs', count: 1, reason: 'server.js asks it once what this app can do' },
-  { file: 'lib/codex.cjs', count: 1, reason: `${CHOICE}where to sign in to Codex` },
   { file: 'lib/concurrency.cjs', count: 1, reason: `${CHOICE}the number of review slots` },
   { file: 'lib/review-set-registry.cjs', count: 1, reason: `${CHOICE}the number of review sets` },
 ]);

@@ -629,18 +629,15 @@ describe('Feature: an expired web session sends the user back to sign in', () =>
   );
 
   it(
-    'Scenario: Given a 401 without the auth header, or the desktop build, when it arrives, ' +
+    'Scenario: Given a 401 without the auth header, which only the web gateway sends, when it arrives, ' +
       'then the page stays and shows the server error',
     async () => {
-      const withoutHeader = await bootShell({ profile: {}, route: expired({}) });
-      const desktop = await bootShell({ route: expired({ 'x-threatlint-auth': 'required' }) });
-      for (const f of [withoutHeader, desktop]) {
-        assert.deepEqual(
-          f.replaced.filter(url => !url.startsWith('#')),
-          [],
-        );
-        assert.equal(f.toast(), 'Saved model preferences could not be restored: Sign in required');
-      }
+      const f = await bootShell({ profile: {}, route: expired({}) });
+      assert.deepEqual(
+        f.replaced.filter(url => !url.startsWith('#')),
+        [],
+      );
+      assert.equal(f.toast(), 'Saved model preferences could not be restored: Sign in required');
     },
   );
 

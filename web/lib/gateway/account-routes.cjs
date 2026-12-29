@@ -5,6 +5,7 @@ const path = require('node:path');
 const { requiresAuth } = require('@auth0/auth0-express-api');
 const { sessionCookie, clearCookie } = require('../web-auth.cjs');
 const { signInClaimsAccepted } = require('../auth0-config.cjs');
+const { PROFILE_WORKER } = require('../capabilities.cjs');
 const { ROLE_CLAIM } = require('../rbac.cjs');
 const { viewerText } = require('../permissions.cjs');
 const { unavailable } = require('../auth0-management.cjs');
@@ -92,6 +93,7 @@ function registerAccountRoutes(
         web: true,
         role: current.role,
         permissions: current.permissions,
+        capabilities: PROFILE_WORKER.capabilities,
         ...(current.permissions.review
           ? {}
           : { explanation: current.explanation ?? viewerText(session.user.company.name) }),

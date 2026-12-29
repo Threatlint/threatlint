@@ -8,9 +8,9 @@
 // - Reads at load: window.ThreatlintKernel (el, button) and window.ThreatlintOperationsShared
 //   (InputError, status); without the shared helpers it defines nothing, and operations.js names
 //   the script that did not load. configureWebAuthentication reads window.ThreatlintProfile
-//   (whether the page is hosted) when it is called. $ is this file's own getElementById alias. Its
-//   threatlint:context listener is registered when the script is evaluated, as it was in
-//   operations.js.
+//   (whether a browser window can open for the person) when it is called. $ is this file's own
+//   getElementById alias. Its threatlint:context listener is registered when the script is
+//   evaluated, as it was in operations.js.
 // - Exposes window.ThreatlintRuntimeRequest, frozen { create }. operations.js calls create once,
 //   with what this file borrows from the Runtime page, and gets the frozen renderAuthFields,
 //   configureWebAuthentication, clearAuthInputs, authorization, browserScope, scanRequest, addRole
@@ -285,7 +285,7 @@
     changed();
   }
   function configureWebAuthentication() {
-    if (!window.ThreatlintProfile?.web) return;
+    if (window.ThreatlintProfile?.capabilities?.manualBrowser === true) return;
     const picker = $('runtime-auth-type');
     const manual = picker.querySelector('option[value="browser-session"]');
     if (manual) {

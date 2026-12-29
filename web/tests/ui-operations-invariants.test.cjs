@@ -17,6 +17,7 @@ const {
   response,
   settle,
 } = require('./helpers/dom.cjs');
+const { PROFILE_WORKER, hostCapabilities } = require('../lib/capabilities.cjs');
 const { router } = require('./helpers/ui-router.cjs');
 const { rowsFor } = require('./helpers/hostile-urls.cjs');
 const { loadOperations } = require('./helpers/operations-scripts.cjs');
@@ -41,17 +42,20 @@ function deferred() {
   return { promise, resolve };
 }
 
+/** The profile of a page on the person's own computer. */
+const OWN_COMPUTER = { capabilities: hostCapabilities({}).capabilities };
+
 /**
  * Loads the Operations scripts on a page built from index.html's ids. `transport: 'profile'`
- * installs a profile-bound fetch and makes the global fetch throw. `before` runs before the
- * scripts load.
+ * installs a profile-bound fetch and makes the global fetch throw. `profile` replaces that of the
+ * person's own computer. `before` runs before the scripts load.
  * `ids` replaces the page's ids, `readyState` the document's, `twice` evaluates the scripts a
  * second time, and `resizeObserver` installs a ResizeObserver. The page records each
  * MutationObserver (`observers`), each requested animation frame (`frames`) and each element a
  * ResizeObserver observes (`resized`).
  */
 function operationsPage(options = {}) {
-  const { route = router([]), transport = 'global', profile = {} } = options;
+  const { route = router([]), transport = 'global', profile = OWN_COMPUTER } = options;
   const sourcesVisible = options.sourcesVisible ?? false;
   const document = createDocument({ ids: options.ids ?? IDS, readyState: options.readyState });
   const node = id => document.getElementById(id);
@@ -71,7 +75,7 @@ function operationsPage(options = {}) {
   };
   const window = new EventTarget();
   if (transport === 'profile') window.ThreatlintProfile = { ...profile, fetch: recorder };
-  else if (Object.keys(profile).length) window.ThreatlintProfile = { ...profile };
+  else window.ThreatlintProfile = { ...profile };
   const timers = new Map();
   let nextTimer = 1;
   const emitted = [];
@@ -1628,10 +1632,11 @@ describe('Feature: web and source-mode limits on the runtime form', () => {
   }
 
   it(
-    'Scenario: Given the web app profile, when it is ready, then manual browser sign-in is ' +
-      'disabled and the picker moves to imported browser state',
+    'Scenario: Given a page whose server can open no browser window, as on the web, when the profile ' +
+      'is ready, then manual browser sign-in is disabled and the picker moves to imported browser state',
     async () => {
-      const profile = { web: true, ready: Promise.resolve() };
+      const { capabilities } = PROFILE_WORKER;
+      const profile = { capabilities, ready: Promise.resolve() };
       const page = operationsPage({ profile, before: withPicker });
       await settle(2);
       const picker = page.node('runtime-auth-type');
@@ -1649,10 +1654,10 @@ describe('Feature: web and source-mode limits on the runtime form', () => {
   );
 
   it(
-    'Scenario: Given the desktop app, when the profile is ready, ' +
+    "Scenario: Given the person's own computer, when the profile is ready, " +
       'then manual browser sign-in stays available',
     async () => {
-      const page = operationsPage({ profile: { ready: Promise.resolve() }, before: withPicker });
+      const page = operationsPage({ before: withPicker });
       await settle(2);
       const picker = page.node('runtime-auth-type');
       assert.equal(picker.querySelector('option[value="browser-session"]').disabled, false);

@@ -30,6 +30,7 @@
  * takes none: it never changes a session under a step that runs, and it acts only on what a sync found.
  */
 const express = require('express');
+const { PROFILE_WORKER } = require('../capabilities.cjs');
 const { HttpError } = require('../http.cjs');
 const { sessionCookie } = require('../web-auth.cjs');
 const { signInClaimsAccepted } = require('../auth0-config.cjs');
@@ -338,7 +339,12 @@ function registerOrganizationRoutes(
 }
 
 function registerOrganizationAccess(app, { access, models, log }) {
-  app.get('/api/access', (req, res) => res.json(access.access(req.threatlintSession.user)));
+  app.get('/api/access', (req, res) =>
+    res.json({
+      ...access.access(req.threatlintSession.user),
+      capabilities: PROFILE_WORKER.capabilities,
+    }),
+  );
   const status = routeSteps(
     () => models,
     log,

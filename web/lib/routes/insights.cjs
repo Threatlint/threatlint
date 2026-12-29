@@ -4,16 +4,16 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { HELP_TOPICS, TOOLTIPS, VIDEOS } = require('../help.cjs');
+const { HELP_TOPICS, VIDEOS, tooltipsFor } = require('../help.cjs');
 const { handle } = require('../http.cjs');
 
 const MEDIA = path.join(__dirname, '../../public/media');
 
-function registerInsightRoutes(app, { conversations }) {
+function registerInsightRoutes(app, { conversations, loopbackModels }) {
   app.get('/api/help', (_req, res) =>
     res.json({
       topics: HELP_TOPICS,
-      tooltips: TOOLTIPS,
+      tooltips: tooltipsFor({ loopbackModels }),
       videos: VIDEOS.map(video => ({
         ...video,
         available: fs.existsSync(path.join(MEDIA, video.file)),

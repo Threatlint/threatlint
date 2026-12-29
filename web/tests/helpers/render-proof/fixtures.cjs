@@ -21,6 +21,7 @@
  * (all under /proof-, which compare.invariantProblems reports when requested).
  */
 
+const { PROFILE_WORKER, hostCapabilities } = require('../../../lib/capabilities.cjs');
 const { sweepMarkup } = require('../markdown-sanitizer.cjs');
 
 const PAYLOAD =
@@ -690,6 +691,7 @@ const ACCESS = {
   members: [],
   explanation: null,
   local: true,
+  capabilities: hostCapabilities({}).capabilities,
 };
 
 /** GET /api/library/facets for a library holding `reports` and `findings` (all the viewer's own). */
@@ -1021,6 +1023,7 @@ function forProfile(name) {
     'GET /auth/session': { $status: 401, body: { error: 'Sign in to continue' } },
   };
   if (name === 'hosted') {
+    const { capabilities } = PROFILE_WORKER;
     auth['GET /auth/session'] = {
       user: HOSTED_USER,
       web: true,
@@ -1032,8 +1035,9 @@ function forProfile(name) {
         manageSettings: false,
         manageMembers: false,
       },
+      capabilities,
     };
-    api['GET /api/access'] = { ...ACCESS, role: 'analyst', local: false };
+    api['GET /api/access'] = { ...ACCESS, role: 'analyst', local: false, capabilities };
   }
   if (name === 'login-company') auth['GET /auth/config'] = companyConfig;
   if (name === 'login-chooser') {

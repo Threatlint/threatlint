@@ -141,9 +141,14 @@ the tests list each one that does not, and the lists only get shorter.
 
 The Workbench server asks its host once, when it is made
 ([capabilities.cjs](../web/lib/capabilities.cjs)): is it on the person's own computer or a profile
-worker of the web gateway, and what can the person do there (`terminal`: install the command line
-tools and sign in to them). It gives each service the one answer that it needs, and a service that
-is told nothing takes it for no. Only a worker has the gateway's routes below `/internal`
+worker of the web gateway, and what can the person do there: `terminal` (install the command line
+tools and sign in to them), `loopbackModels` (run a model on this computer), `manualBrowser` (sign in
+to the target of a scan in a browser window) and `parameterStore` (read a key from AWS Parameter
+Store). It gives each service the one answer that it needs, and a service that is told nothing takes
+it for no. The page gets all four with `GET /api/access`, on the web from the gateway with
+`GET /auth/session`, keeps them in `profile.capabilities`, and chooses its offers and texts by them.
+When that answer fails, the page offers what the web app offers until it is loaded again. Only a
+worker has the gateway's routes below `/internal`
 ([routes/worker.cjs](../web/lib/routes/worker.cjs)) and holds the connections that the gateway hands
 over, in memory ([gateway-rows.cjs](../web/lib/gateway-rows.cjs)). Everywhere else `/internal` and
 all below it is 404. The checks that protect the process still read its environment themselves

@@ -10,7 +10,7 @@ const { PassThrough } = require('node:stream');
 const { runCodex, status, executable, childEnv, command } = require('../lib/codex.cjs');
 const { registerWorkspaceRoutes } = require('../lib/routes/workspace.cjs');
 
-function fakeProcess(events, { exitCode = 0, chunks, noFinalNewline = false } = {}) {
+function fakeProcess(events, { exitCode = 0, chunks, noFinalNewline = false, stderr = '' } = {}) {
   const child = new EventEmitter();
   child.stdin = new PassThrough();
   child.stdout = new PassThrough();
@@ -35,7 +35,7 @@ function fakeProcess(events, { exitCode = 0, chunks, noFinalNewline = false } = 
         if (!covered.has(index)) child.stdout.write(bytes.subarray(index, index + 1));
     }
     child.stdout.end();
-    child.stderr.end();
+    child.stderr.end(stderr);
     child.emit('close', exitCode);
   });
   return child;
@@ -231,6 +231,25 @@ test('Codex provider rejects invalid JSONL and terminates the child', async () =
     /invalid event stream/,
   );
   assert.equal(child.killed, true);
+});
+
+test('A Codex run that failed names the sign-in in Settings only when Codex says that it is the login', async () => {
+  for (const [stderr, message] of [
+    ['401: login required', 'Codex run did not complete. Sign in to Codex again in Settings.'],
+    ['disk full', 'Codex run did not complete.'],
+  ])
+    await assert.rejects(
+      runCodex({
+        ...{
+          repoPath: '/repo',
+          systemPrompt: 'Role',
+          model: 'gpt-6-sol',
+          codexPath: '/fake/codex',
+        },
+        spawnImpl: () => fakeProcess([], { exitCode: 1, stderr }),
+      }),
+      { message },
+    );
 });
 
 test('Codex model route reports login status without returning a key or querying models', async () => {

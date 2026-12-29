@@ -411,13 +411,12 @@
     return control;
   }
   /**
-   * Asks which CLI settings can be imported, on a local Workbench only (a hosted workspace has no
-   * CLI settings to read), and shows Import on the rows that have some. A failed or empty answer
-   * offers nothing.
+   * Asks which CLI settings can be imported, and shows Import on the rows that have some. A failed or
+   * empty answer offers nothing; on the web, where there are none to read, the server says 404.
    */
   async function loadImports() {
     importable.clear();
-    if (profile?.web || state.organization || !can('manageSettings')) return;
+    if (state.organization || !can('manageSettings')) return;
     await Promise.all(
       [...IMPORTS.values()].map(async source => {
         try {
@@ -507,12 +506,12 @@
     }
   }
   /**
-   * Wires one Secret source control: hidden in a hosted workspace, which has no AWS session on its
-   * server (the server refuses Parameter Store), and shown for its current choice. The connection
-   * dialog calls it for each secret it builds after this part was created.
+   * Wires one Secret source control: hidden where the server cannot read AWS Parameter Store, and
+   * refuses it, and shown for its current choice. The connection dialog calls it for each secret it
+   * builds after this part was created.
    */
   function wireSecretSource(select) {
-    if (profile?.web) select.hidden = true;
+    if (profile?.capabilities?.parameterStore !== true) select.hidden = true;
     select.addEventListener('change', () => showSecretSource(select));
     showSecretSource(select);
   }

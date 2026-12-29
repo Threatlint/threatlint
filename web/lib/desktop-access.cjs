@@ -18,6 +18,9 @@
  * start`): while it answers false, nothing is started or changed and no saved credential is used, over
  * HTTP, the socket or MCP. The page's login page is what a person sees of this; here it holds for
  * every other caller too.
+ *
+ * `capabilities` is what the person can do in this app (capabilities.cjs), for the page alone: it is part
+ * of the answer to GET /api/access, the same for every role and signed out, and refuses nothing.
  */
 const {
   ROLES,
@@ -36,7 +39,12 @@ const SIGN_IN_FIRST = Object.freeze({
   code: 'sign_in_required',
 });
 
-function createDesktopAccess({ organization, scopeKnown = () => true, signedIn = null }) {
+function createDesktopAccess({
+  organization,
+  scopeKnown = () => true,
+  signedIn = null,
+  capabilities = {},
+}) {
   const roleIn = open => (open ? open.role : 'administrator');
   const signedOut = () => signedIn !== null && signedIn() !== true;
 
@@ -98,6 +106,7 @@ function createDesktopAccess({ organization, scopeKnown = () => true, signedIn =
       members: [],
       explanation: refusal('review')?.error ?? null,
       local: true,
+      capabilities,
     });
   }
 

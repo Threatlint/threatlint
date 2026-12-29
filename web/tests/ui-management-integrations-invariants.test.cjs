@@ -19,6 +19,8 @@ const {
   loadManagementPage,
 } = require('./helpers/management.cjs');
 
+const { PROFILE_WORKER, hostCapabilities } = require('../lib/capabilities.cjs');
+
 const DOCS = path.join(__dirname, '..', '..', 'docs');
 const ADMIN = { manageFindings: true, manageSettings: true, review: true, manageMembers: true };
 const ANALYST = { review: true, manageFindings: true, manageSettings: false };
@@ -57,7 +59,7 @@ function secretField(document, parent, id) {
  * The Settings page with the Management scripts loaded and waiting for the profile. routes maps a
  * URL to ({ body }) => response; ready() releases the profile and waits for the boot to finish.
  */
-function page({ permissions = ADMIN, web = false, routes = {} } = {}) {
+function page({ permissions = ADMIN, host = hostCapabilities({}), routes = {} } = {}) {
   const requests = [];
   const events = [];
   const document = createDocument({ autoCreate: true, Element: FormAwareElement });
@@ -104,7 +106,7 @@ function page({ permissions = ADMIN, web = false, routes = {} } = {}) {
     return response({});
   };
   const profile = {
-    web,
+    capabilities: host.capabilities,
     user: null,
     ready: new Promise(resolve => {
       ready = resolve;
@@ -434,11 +436,10 @@ describe('Feature: a secret can come from AWS Parameter Store, and only its name
   );
 
   it(
-    'Scenario: Given a hosted workspace, when the page loads and the GitHub App dialog builds ' +
-      'its private key, then no Secret source control is offered, since its server refuses ' +
-      'Parameter Store',
+    'Scenario: Given a server that cannot read Parameter Store, as on the web, when the page loads ' +
+      'and the GitHub App dialog builds its private key, then no Secret source control is offered',
     async () => {
-      const hosted = page({ web: true });
+      const hosted = page({ host: PROFILE_WORKER });
       await hosted.ready();
       const local = page();
       await local.ready();
@@ -714,7 +715,7 @@ describe('Feature: settings the CLI saved are imported only when asked, on a loc
     it(
       `Scenario: Given ${source} settings the CLI saved, when Integrations loads locally and ` +
         'Import is chosen, then the row offers Import, which posts once, reloads the ' +
-        'connections, toasts the result and is gone; a hosted workspace is never asked',
+        'connections, toasts the result and is gone; a server that has none, as on the web, gets no Import',
       async () => {
         const url = `/api/management/connections/import/${source}`;
         let done = false;
@@ -725,15 +726,13 @@ describe('Feature: settings the CLI saved are imported only when asked, on a loc
             return response({ imported });
           },
         };
-        const hosted = page({ web: true, routes });
+        const none = () => response({ error: 'Not found' }, { status: 404 });
+        const hosted = page({ host: PROFILE_WORKER, routes: { [url]: none } });
         await hosted.ready();
+        await until(() => hosted.requests.some(request => request.url === url));
         await settle(5);
-        assert.equal(
-          hosted.requests.some(request =>
-            request.url.startsWith('/api/management/connections/import'),
-          ),
-          false,
-        );
+        assert.equal(hosted.row(row).querySelector('.integration-import'), null);
+        assert.deepEqual(hosted.toasts(), []);
         const f = page({ routes });
         await f.ready();
         const offered = () => f.row(row).querySelector('.integration-import');
