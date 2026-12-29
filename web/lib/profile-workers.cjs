@@ -12,7 +12,7 @@ const { withProgramSearch } = require('./program-search.cjs');
 const { createLimiter, environmentLimit, mapBounded } = require('./concurrency.cjs');
 const { createProfileNetworks } = require('./profile-networks.cjs');
 const { createTurns } = require('./turns.cjs');
-const exec = promisify(execFile);
+const execFileAsync = promisify(execFile);
 const ENTRY = path.join(__dirname, '../profile-worker.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const IDLE_TIMEOUT_MS = 15 * 60_000;
@@ -66,7 +66,7 @@ const pendingCleanup = (error, cleanup) => Object.assign(error, { cleanup });
 const notStarted = (code, message, extra) =>
   Object.assign(new Error(message), { status: 503, code, ...extra });
 
-async function removeContainer(name, run = exec) {
+async function removeContainer(name, run = execFileAsync) {
   try {
     await run('docker', ['rm', '--force', name], { windowsHide: true, timeout: DOCKER_MS });
   } catch {
@@ -84,7 +84,7 @@ async function removeContainer(name, run = exec) {
  * Removes the containers and networks that a gateway which ended without a stop left behind, however many. Each
  * command has its own time limit, and the first that fails ends the recovery: the next request tries again.
  */
-async function recoverNamespace(namespace, run = exec) {
+async function recoverNamespace(namespace, run = execFileAsync) {
   if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(namespace)) throw new Error('Invalid profile namespace');
   const boundedRun = (command, args) =>
     run(command, args, { windowsHide: true, timeout: DOCKER_MS, maxBuffer: 16 * 1024 * 1024 });
@@ -421,12 +421,12 @@ function createProfileWorkers({
     );
 
   /**
-   * exec() for the commands of a start, which Docker answers at once. One that is given up is an outage, and the
+   * execFile() for the commands of a start, which Docker answers at once. One that is given up is an outage, and the
    * starts in line fail with it. Not for the end of a container: that may take its time while Docker is well.
    */
   async function docker(command, args, options) {
     try {
-      return await exec(command, args, options);
+      return await execFileAsync(command, args, options);
     } catch (error) {
       if (!error?.killed) throw error;
       const outage = notStarted(
