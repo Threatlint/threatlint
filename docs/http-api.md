@@ -2118,7 +2118,7 @@ Writes to ServiceNow. An AVIT whose findings are all false positives is closed, 
 | `avit[].findingId` | body | string | No | — |
 | `avit[].id` | body | string | No | — |
 | `avit[].avit` | body | string | **Yes** | — |
-| `servicenow` | body | object | No | ServiceNow connection. Each field left out is taken from the saved ServiceNow settings. |
+| `servicenow` | body | object | No | ServiceNow connection. Each field left out is taken from the saved ServiceNow settings; the saved client ID and secret are used only with the instance that they were saved for. |
 | `servicenow.instance` | body | string | No | HTTPS URL of the instance, such as `https://INSTANCE.service-now.com`. |
 | `servicenow.clientId` | body | string | No | OAuth client ID. Limits: at most 500 characters. |
 | `servicenow.clientSecret` | body | string | No | OAuth client secret. Limits: at most 2000 characters. |
@@ -2463,7 +2463,7 @@ Writes to ServiceNow: earlier ThreatLint report files on the record are deleted 
 | `confirm` | body | boolean | **Yes** | Must be `true` to attach the report. Nothing is attached without it. |
 | `reportId` | body | string | **Yes** | Id of a Finding Review report. |
 | `number` | body | string | **Yes** | AVIT or ISST plus 7 to 15 digits, or SCTASK plus 7 to 10 digits. |
-| `servicenow` | body | object | No | ServiceNow connection. Each field left out is taken from the saved ServiceNow settings. |
+| `servicenow` | body | object | No | ServiceNow connection. Each field left out is taken from the saved ServiceNow settings; the saved client ID and secret are used only with the instance that they were saved for. |
 | `servicenow.instance` | body | string | No | HTTPS URL of the instance, such as `https://INSTANCE.service-now.com`. |
 | `servicenow.clientId` | body | string | No | OAuth client ID. Limits: at most 500 characters. |
 | `servicenow.clientSecret` | body | string | No | OAuth client secret. Limits: at most 2000 characters. |
@@ -2481,7 +2481,7 @@ Writes to ServiceNow: earlier ThreatLint report files on the record are deleted 
 | 200 | `ok` and `actions`, with one entry holding `number`, `action`, `url`, `attachments`, `removed` and `detail`. |
 | 400 | The attachment is not confirmed, the number is not valid, the report is not a Finding Review, or there are no ServiceNow credentials. |
 | 404 | The report is unknown. `review_ticket_unreadable`: the record cannot be read in ServiceNow. |
-| 409 | The same report is being attached, no copy of the report can be attached, or the ISST table is not clear. `record_in_review_set`: a running review set holds the record. |
+| 409 | The same report is being attached, no copy of the report can be attached, or the ISST table is not clear. `record_in_review_set`: a running review set holds the record. `instance_mismatch`: the saved credentials are for another instance than the request or the server names, and the request does not bring both the client ID and the secret. |
 | 500 | The one-page summary could not be generated. Nothing was posted. |
 | 502 | ServiceNow refused the request or failed. `step` names the step. |
 | 504 | ServiceNow took too long. |
@@ -2500,7 +2500,7 @@ Writes to ServiceNow at once: this route has no `confirm` field, so ask the user
 | --- | --- | --- | --- | --- |
 | `reportId` | body | string | **Yes** | Id of a Finding Review report. |
 | `findingId` | body | string | **Yes** | Id of a finding in that report with the verdict FALSE POSITIVE. |
-| `servicenow` | body | object | No | ServiceNow connection. Each field left out is taken from the saved ServiceNow settings. |
+| `servicenow` | body | object | No | ServiceNow connection. Each field left out is taken from the saved ServiceNow settings; the saved client ID and secret are used only with the instance that they were saved for. |
 | `servicenow.instance` | body | string | No | HTTPS URL of the instance, such as `https://INSTANCE.service-now.com`. |
 | `servicenow.clientId` | body | string | No | OAuth client ID. Limits: at most 500 characters. |
 | `servicenow.clientSecret` | body | string | No | OAuth client secret. Limits: at most 2000 characters. |
@@ -2525,7 +2525,7 @@ Writes to ServiceNow at once: this route has no `confirm` field, so ask the user
 | 200 | `avit`, `disposition`, `action` (`closed`, or `close not applied` when ServiceNow kept it open, or `skipped` when it was already closed, with the reason in `detail`), `closed` and `attachments`; usually also `url`, `state` and `substate`. A code-scanner AVIT returns `detail` and `tuned` instead of those. |
 | 400 | The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question, or it does not name exactly one AVIT. Also when there are no ServiceNow credentials or a model setting is not valid. |
 | 404 | The report or finding is unknown. `avit_unreadable`: the AVIT cannot be read in ServiceNow. |
-| 409 | The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. The PDF report is missing, or the report has no finding to summarize. `record_in_review_set`: a running review set holds the AVIT. `avit_review_blocked`: the code-scanner review was blocked. Also when the AVIT changed during that review. |
+| 409 | The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. The PDF report is missing, or the report has no finding to summarize. `record_in_review_set`: a running review set holds the AVIT. `avit_review_blocked`: the code-scanner review was blocked. Also when the AVIT changed during that review. `instance_mismatch`: the saved credentials are for another instance than the request or the server names, and the request does not bring both the client ID and the secret. |
 | 412 | A code-scanner AVIT has no supported provider. |
 | 500 | The one-page summary could not be generated. Nothing was posted. |
 | 502 | ServiceNow or the code-scanner review refused or failed. `step` names the ServiceNow step. |

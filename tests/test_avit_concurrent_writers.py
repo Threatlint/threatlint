@@ -69,7 +69,7 @@ def servicenow(monkeypatch):
     def install(*rows):
         fake = ChangingServiceNow(*rows)
         monkeypatch.setattr(sn, "_request_json", fake)
-        monkeypatch.setattr(sn, "resolve_credentials", lambda _profile: ("id", "secret"))
+        monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
         monkeypatch.setattr(
             ar, "semgrep_token", lambda _p: pytest.fail("a skipped close never reaches Semgrep")
         )

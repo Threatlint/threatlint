@@ -9,7 +9,12 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-home-'));
 process.env.THREATLINT_HOME = home;
 const { createWorkbench } = require('../server.js');
 const { validateCredentials } = require('../lib/servicenow.cjs');
-const { readServiceNow } = require('../lib/threatlint-config.cjs');
+const {
+  readServiceNow,
+  writeServiceNow,
+  publicServiceNow,
+} = require('../lib/threatlint-config.cjs');
+const { withEnvironment } = require('./helpers/fs-env.cjs');
 
 describe('Saved ServiceNow settings', () => {
   let instance, base;
@@ -234,6 +239,44 @@ describe('Saved ServiceNow settings', () => {
       delete process.env.THREATLINT_SNOW_CLIENT_SECRET;
     }
   });
+  for (const { when, environment, instance, belongsTo } of [
+    { when: 'the request names another instance', instance: 'other-fixture' },
+    { when: 'the environment names another instance', environment: { INSTANCE: 'other-fixture' } },
+    {
+      when: 'the request names another than the environment, whose secret it is',
+      environment: { INSTANCE: 'corp-fixture', CLIENT_SECRET: 'fixture-environment-secret' },
+      instance: 'other-fixture',
+      belongsTo: 'corp-fixture',
+    },
+  ])
+    it(`Scenario: Given a saved connection, when ${when} without its client, then the secret is refused to it`, t => {
+      withEnvironment(t, {
+        THREATLINT_SNOW_INSTANCE:
+          environment?.INSTANCE && `https://${environment.INSTANCE}.service-now.com`,
+        THREATLINT_SNOW_CLIENT_SECRET: environment?.CLIENT_SECRET,
+      });
+      writeServiceNow({
+        instance: 'https://saved-fixture.service-now.com',
+        clientId: 'client-id',
+        clientSecret: 'fixture-file-secret',
+      });
+      const own = belongsTo || 'saved-fixture';
+      const named = instance && `https://${instance}.service-now.com`;
+      for (const blank of [undefined, '', []])
+        assert.throws(() => validateCredentials({ instance: named, clientSecret: blank }), {
+          status: 409,
+          code: 'instance_mismatch',
+          message: new RegExp(`are for ${own}\\.service-now\\.com, not other-fixture`),
+        });
+      const typed = { clientId: 'typed-id', clientSecret: 'typed-value' };
+      assert.deepEqual(validateCredentials({ instance: named, ...typed }), {
+        instance: 'https://other-fixture.service-now.com',
+        ...typed,
+      });
+      const usable = !environment || !!environment.CLIENT_SECRET;
+      assert.equal(publicServiceNow().hasSecret, usable);
+      assert.equal(!!readServiceNow().clientSecret, usable);
+    });
   it('Scenario: Given the removed Parameter Store read, when the page asks for it, then the route is gone', async () => {
     const response = await fetch(`${base}/api/servicenow/parameter-store`, {
       method: 'POST',

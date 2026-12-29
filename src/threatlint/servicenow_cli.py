@@ -73,7 +73,7 @@ def collect_avits(
         raise error_type(f"Set the ServiceNow instance with --snow-instance or {instance_env}")
     instance = validate_instance(args.snow_instance)
     try:
-        client_id, client_secret = resolve_credentials(args.aws_profile)
+        client_id, client_secret = resolve_credentials(instance, args.aws_profile)
     except error_type as exc:
         client_id, client_secret = prompt_credentials(exc)
     print(

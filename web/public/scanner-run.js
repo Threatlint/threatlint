@@ -42,6 +42,7 @@
     skipped: 'seg-skipped',
   };
   const RUN_STATUS = {
+    waiting: 'Waiting for another review set to finish',
     searching: 'Searching',
     running: 'Reviewing',
     complete: 'Complete',
@@ -129,6 +130,7 @@
       stored = [],
       replaying = false,
       stopping = false,
+      waiting = false,
       discarded = false;
     const container = root || el('div', 'fp-run-view');
 
@@ -337,7 +339,8 @@
       const active = [...run.items.values()].filter(item => item.active).length;
       const queued = Math.max(0, total - done - active);
       const live = running();
-      const indeterminate = live && (run.status === 'searching' || !total);
+      const waits = live && waiting && !stopping;
+      const indeterminate = live && !waits && (run.status === 'searching' || !total);
       bar.classList.toggle('indeterminate', indeterminate);
       bar.setAttribute('aria-valuemax', String(total));
       if (indeterminate) {
@@ -364,13 +367,15 @@
       status.textContent =
         live && stopping
           ? `Stopping · ${done} of ${total} reviewed`
-          : run.status === 'running' && total
-            ? `${done} of ${total} reviewed · ${active} active`
-            : run.status === 'error' && !run.progressed
-              ? // As fpreview-run.js says of a set that failed before any record got under way.
-                'Did not start'
-              : RUN_STATUS[run.status] || '';
-      status.className = `avit-stage stage-${STATUS_STAGE[run.status] || 'queued'}`;
+          : waits
+            ? RUN_STATUS.waiting
+            : run.status === 'running' && total
+              ? `${done} of ${total} reviewed · ${active} active`
+              : run.status === 'error' && !run.progressed
+                ? // As fpreview-run.js says of a set that failed before any record got under way.
+                  'Did not start'
+                : RUN_STATUS[run.status] || '';
+      status.className = `avit-stage stage-${(!waits && STATUS_STAGE[run.status]) || 'queued'}`;
       if (stop) {
         // Stopping… is aria-disabled, not disabled, so a keyboard user's focus stays on it; once the
         // set ends and Stop hides, focus goes to the set's heading instead of the page.
@@ -384,7 +389,7 @@
         }
         stop.hidden = !live;
       }
-      section.classList.toggle('active', live);
+      section.classList.toggle('active', live && !waits);
       section.setAttribute('aria-busy', String(live));
       if (run.startedAt) {
         started.textContent = `Started ${clock(run.startedAt)}`;
@@ -398,7 +403,11 @@
         : `${plural(entered, 'finding')} entered`;
       source.textContent = `${label} · ${chosen}${run.model ? ` · ${run.model}` : ''}. Nothing is posted to ${label} until you confirm each finding.`;
       const notes = [];
-      if (live)
+      if (waits)
+        notes.push(
+          'This set begins when one of the running sets ends, after those that were started before it. Stop takes it out of the queue.',
+        );
+      else if (live)
         notes.push(
           `Up to ${plural(run.maxConcurrency, 'review')} at once in this set, in the review slots all sets share.`,
         );
@@ -408,7 +417,7 @@
     }
     /** Nothing is still in progress once the set ends: stop every spinner. */
     function settle() {
-      stopping = false;
+      stopping = waiting = false;
       for (const item of run.items.values()) {
         item.active = false;
         item.node.classList.remove('active');
@@ -575,6 +584,11 @@
       /** A stop was asked for (or refused: false); the header says so until the set ends. */
       setStopping(flag) {
         stopping = !!flag && running();
+        if (run.status !== 'idle') summarize();
+      },
+      /** The Workbench took the set in, and it waits for one of the running sets to end. */
+      setWaiting(flag) {
+        waiting = !!flag;
         if (run.status !== 'idle') summarize();
       },
       /** The set as this view has it, for a list row when the Workbench has no summary of it. */

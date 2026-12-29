@@ -10417,7 +10417,7 @@
                         "description": "OAuth client secret."
                       }
                     },
-                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings."
+                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings; the saved client ID and secret are used only with the instance that they were saved for."
                   },
                   "provider": {
                     "type": "string",
@@ -11882,7 +11882,7 @@
                         "description": "OAuth client secret."
                       }
                     },
-                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings."
+                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings; the saved client ID and secret are used only with the instance that they were saved for."
                   }
                 }
               },
@@ -11954,7 +11954,7 @@
             "description": "The report is unknown. `review_ticket_unreadable`: the record cannot be read in ServiceNow."
           },
           "409": {
-            "description": "The same report is being attached, no copy of the report can be attached, or the ISST table is not clear. `record_in_review_set`: a running review set holds the record."
+            "description": "The same report is being attached, no copy of the report can be attached, or the ISST table is not clear. `record_in_review_set`: a running review set holds the record. `instance_mismatch`: the saved credentials are for another instance than the request or the server names, and the request does not bring both the client ID and the secret."
           },
           "500": {
             "description": "The one-page summary could not be generated. Nothing was posted."
@@ -12016,7 +12016,7 @@
                         "description": "OAuth client secret."
                       }
                     },
-                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings."
+                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings; the saved client ID and secret are used only with the instance that they were saved for."
                   },
                   "provider": {
                     "type": "string",
@@ -12147,7 +12147,7 @@
             "description": "The report or finding is unknown. `avit_unreadable`: the AVIT cannot be read in ServiceNow."
           },
           "409": {
-            "description": "The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. The PDF report is missing, or the report has no finding to summarize. `record_in_review_set`: a running review set holds the AVIT. `avit_review_blocked`: the code-scanner review was blocked. Also when the AVIT changed during that review."
+            "description": "The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. The PDF report is missing, or the report has no finding to summarize. `record_in_review_set`: a running review set holds the AVIT. `avit_review_blocked`: the code-scanner review was blocked. Also when the AVIT changed during that review. `instance_mismatch`: the saved credentials are for another instance than the request or the server names, and the request does not bring both the client ID and the secret."
           },
           "412": {
             "description": "A code-scanner AVIT has no supported provider."

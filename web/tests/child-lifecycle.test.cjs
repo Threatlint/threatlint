@@ -107,6 +107,75 @@ test('Python subprocess output is told as it is printed, all of it so far each t
   assert.deepEqual(told, ['  Revie', '  Reviewing SAST\n']);
 });
 
+/** A command run with a turn: it reads, and `take()` gives it its turn; written() is what it got on standard input. */
+function readingCommand(t, options = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.method(avit, 'python', () => '/fake/python');
+  const process = child(),
+    stop = new AbortController(),
+    turns = [];
+  const ended = avit.runCli(['sctask', 'close'], {
+    signal: stop.signal,
+    timeoutMs: 1000,
+    spawnImpl: () => process,
+    turn: update => new Promise((resolve, reject) => turns.push({ update, resolve, reject })),
+    ...options,
+  });
+  const print = async text => {
+    process.stdout.write(text);
+    await tick();
+  };
+  return { process, stop, turns, ended, print, written: () => process.stdin.read()?.toString() };
+}
+
+test('Given a command that reads and then waits, when its turn comes, then only then it is told to go on, the wait is not counted, and Stop no longer ends it', async t => {
+  const { process, stop, turns, ended, print, written } = readingCommand(t);
+  await print(`${avit.TURN_LINE} soon\nAVIT1\n${avit.TURN_LINE.slice(0, 20)}`);
+  assert.equal(turns.length, 0);
+  await print(`${avit.TURN_LINE.slice(20)}\r\n`);
+  assert.equal(turns.length, 1);
+  awake(t, 60_000, 100);
+  assert.deepEqual([process.signals, written()], [[], undefined]);
+  let held = true;
+  const update = turns[0].update().then(() => (held = false));
+  assert.equal(written(), '\n');
+  stop.abort();
+  awake(t, 900, 100);
+  await tick();
+  assert.deepEqual([process.signals, held], [[], true]);
+  process.emit('close', 0);
+  assert.equal((await ended).code, 0);
+  await update;
+  assert.equal(turns.length, 1);
+});
+
+for (const { when, act, error } of [
+  { when: 'it is stopped while it waits', act: ({ stop }) => stop.abort(), error: /cancelled/ },
+  {
+    when: 'its turn is refused',
+    act: ({ turns }) => turns[0].reject(new Error('no lane')),
+    error: /no lane/,
+  },
+  {
+    when: 'its update takes longer than the limit',
+    act: ({ turns }, t) => {
+      void turns[0].update();
+      awake(t, 1000, 100);
+    },
+    error: /exceeded its time limit/,
+  },
+])
+  test(`Given a command that waits for its turn, when ${when}, then it is ended`, async t => {
+    const command = readingCommand(t);
+    await command.print(`${avit.TURN_LINE}\n`);
+    const checked = assert.rejects(command.ended, error);
+    act(command, t);
+    await tick();
+    assert.deepEqual(command.process.signals, ['SIGTERM']);
+    command.process.emit('close', null);
+    await checked;
+  });
+
 test('timeout escalates TERM to KILL but does not claim exit until close', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const process = child();

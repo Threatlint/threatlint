@@ -13,6 +13,7 @@ import json
 import sys
 
 from threatlint import servicenow as sn
+from threatlint.avit_cli import add_turn_argument, write_turn
 from threatlint.avit_report import ResolveError
 
 _ISST_HELP = "ServiceNow ISST number (ISST followed by 7 to 15 digits, e.g. ISST0012345)"
@@ -36,6 +37,7 @@ def add_isst_parser(sub) -> None:
         sn.add_avit_arguments(action)
         if name == "summarize":
             action.add_argument("--yes", action="store_true", help="Apply without prompting")
+            add_turn_argument(action)
 
 
 def cmd_isst(args) -> int:
@@ -51,7 +53,7 @@ def cmd_isst(args) -> int:
                 print(avit)
             print(json.dumps({"isst": record["number"], "avits": avits}))
             return 0 if avits else 1
-        isst.summarize_number(instance, token, number, args.yes)
+        isst.summarize_number(instance, token, number, args.yes, turn=write_turn(args))
         return 0
     except (ResolveError, sn.ServiceNowError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

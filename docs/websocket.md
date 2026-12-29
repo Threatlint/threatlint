@@ -106,8 +106,8 @@ Reviews a list of ServiceNow records and writes each verdict back to ServiceNow.
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `avits` | string or array of string | **Yes** | AVIT, SCTASK and ISST numbers in any mix, separated by spaces, commas, semicolons or new lines; at most 15,000 different ones. An SCTASK or ISST stands for all its AVITs. RITM numbers are refused. |
-| `servicenow` | object | No | `{ instance, clientId, clientSecret }` for this set. Default: the saved settings. `clientId` and `clientSecret` count only together. |
+| `avits` | string or array of string | **Yes** | AVIT, SCTASK and ISST numbers in any mix, separated by spaces, commas, semicolons or new lines. There is no limit on how many: a message of 7 MB holds about 367,000 AVIT numbers, and more go in another set. An SCTASK or ISST stands for all its AVITs. RITM numbers are refused. |
+| `servicenow` | object | No | `{ instance, clientId, clientSecret }` for this set. Default: the saved settings. A client ID or secret left out comes from the saved settings, and then `instance` must be the one these are for. |
 | `awsProfile` | string | No | AWS profile for the command line; letters, digits and `_ . @ + -`, at most 128 characters. An invalid name is ignored. |
 | `createFixPr` | boolean | No | Whether a pull request with the proposed fix may be opened, for code on Azure DevOps or GitHub. Default: allowed. Send false to prevent it. |
 | `execution` | object | No | `mode` (`auto`, the default, or `sequential`) and `maxConcurrency` (1 to 8, default 3). The default of 3 can be changed on the server. `maxModelRuns` is refused. |
@@ -124,9 +124,9 @@ Reviews a list of ServiceNow records and writes each verdict back to ServiceNow.
 
 **Returns:** `avit_run_created` with `requestId` and `runId`. Then the events of the set: `fp_run_start`, `avit_batch_start`, `avit_item` (`avit`, `stage`, `detail`; `done` and `result` at the end), `sctask_item`, and `avit_batch_complete` or `avit_batch_error`. `avit_batch_complete` has `cancelled`.
 
-**Errors:** `avit_batch_error` with the `requestId` when it cannot start: an invalid number, code `set_limit` when the most sets already run (4 by default), or `organization_changed`. A set that has started ends with code `setup_incomplete` when settings are missing. A viewer gets code `role_forbidden`.
+**Errors:** `avit_batch_error` with the `requestId` when it cannot start: an invalid number, or `organization_changed`. A set that has started ends with code `setup_incomplete` when settings are missing, or `instance_mismatch` when the saved credentials are for another instance or the instance changed while the set waited. A viewer gets code `role_forbidden`.
 
-**Note:** Writes to ServiceNow without a further confirmation: it attaches reports, adds notes, closes false positives, and closes an SCTASK when all its AVITs are decided. An ISST is never closed. It can also open pull requests. Sends source code to the model provider.
+**Note:** When the most sets already run (4 by default), the set waits and begins when one of them ends; `avit_run_update` then has the status `waiting`. Writes to ServiceNow without a further confirmation: it attaches reports, adds notes, closes false positives, and closes an SCTASK when all its AVITs are decided. An ISST is never closed. It can also open pull requests. Sends source code to the model provider.
 
 ## `avit_batch_attach`
 
@@ -142,7 +142,7 @@ Replays the events of one ServiceNow review set and follows it while it runs.
 
 ## `avit_batch_cancel`
 
-Stops a running ServiceNow review set.
+Stops a running ServiceNow review set, or one that waits for its turn.
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -242,9 +242,9 @@ Reviews findings of DefectDojo or SonarQube and saves a report for each. The set
 
 **Returns:** `scanner_run_created` with `requestId`, `tool` and `runId`. Then the events of the set: `scanner_run_start`, `scanner_batch_start`, `scanner_item` (`reference`, `stage`, `detail`; at the end `done`, `disposition`, `findingId` and `report`), and `scanner_batch_complete` or `scanner_batch_error`.
 
-**Errors:** `scanner_batch_error` with the `requestId` when it cannot start: the tool is not connected, a reference or filter is not valid, code `set_limit` when the most sets already run, or `organization_changed`. A search that finds nothing, or more than `maxModelRuns`, ends the started set with `scanner_batch_error`. A viewer gets code `role_forbidden`.
+**Errors:** `scanner_batch_error` with the `requestId` when it cannot start: the tool is not connected, a reference or filter is not valid, or `organization_changed`. A search that finds nothing, or more than `maxModelRuns`, ends the started set with `scanner_batch_error`, as does another server saved while the set waited (code `instance_mismatch`). A viewer gets code `role_forbidden`.
 
-**Note:** Reads from the scanner and sends source code to the model provider. It posts nothing to the scanner: use POST /api/scanners/:tool/resolve for that.
+**Note:** When the most sets already run, the set waits, as a ServiceNow set does; `scanner_run_update` then has the status `waiting`. Reads from the scanner and sends source code to the model provider. It posts nothing to the scanner: use POST /api/scanners/:tool/resolve for that.
 
 ## `scanner_batch_attach`
 

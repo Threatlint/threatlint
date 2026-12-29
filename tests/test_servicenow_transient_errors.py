@@ -19,8 +19,8 @@ from pathlib import Path
 import pytest
 from helpers.servicenow import Response
 
+from threatlint import sctask, tls
 from threatlint import servicenow as sn
-from threatlint import tls
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -94,6 +94,15 @@ def test_given_a_connection_that_times_out_once_when_requesting_then_the_retry_a
         "ServiceNow at example.service-now.com: the connection timed out; retrying in 5 s (attempt 2 of 3)"
         in capsys.readouterr().err
     )
+
+
+def test_given_a_report_that_cannot_be_downloaded_at_first_then_it_is_asked_for_again_as_any_read(
+    monkeypatch, sleeps
+):
+    cut_off = CutOffResponse(b"")
+    methods = serve(monkeypatch, connect_timeout(), cut_off, Response(b"%PDF-1.4"))
+    assert sctask._download(INSTANCE, "token", "a" * 32) == b"%PDF-1.4"
+    assert (methods, sleeps) == (["GET"] * 3, [5, 15])
 
 
 def test_given_servicenow_unreachable_on_every_attempt_then_the_error_says_it_never_received_the_request(
@@ -476,3 +485,81 @@ def test_given_a_reply_that_is_not_json_then_a_sign_in_page_is_suggested(monkeyp
     serve(monkeypatch, Response(b"<html>Sign in</html>"))
     with pytest.raises(sn.ServiceNowError, match="not JSON, such as a sign-in or maintenance page"):
         request()
+
+
+# ── An expired access token: ServiceNow turned the request away, so it is sent again with a new one ───────────────
+
+
+class ExpiringTokens:
+    """An instance whose tokens each serve `lifetime` requests; None issues the same token for ever and refuses it."""
+
+    def __init__(self, monkeypatch, lifetime: int | None):
+        self.lifetime = lifetime
+        self.issued = self.left = 0
+        self.log: list[str] = []
+        self.token_failure: BaseException | None = None
+        monkeypatch.setattr(sn, "_sessions", {})
+        monkeypatch.setattr(sn, "_OPENER", types.SimpleNamespace(open=self.open))
+
+    def open(self, request, timeout):
+        if request.full_url.endswith("/oauth_token.do"):
+            if self.issued and self.token_failure:
+                raise self.token_failure
+            self.issued += 1
+            self.left = self.lifetime or 0
+            name = f"token-{self.issued}" if self.lifetime else "token-same"
+            return Response(b'{"access_token": "%s"}' % name.encode())
+        current = request.get_header("Authorization") == f"Bearer token-{self.issued}"
+        if not current or not self.left:
+            self.log.append(f"{request.get_method()} refused")
+            raise http_error(401)
+        self.left -= 1
+        self.log.append(request.get_method())
+        return Response(b'{"result": []}')
+
+
+def authorized(token: str, method: str = "GET") -> dict:
+    data = None if method == "GET" else b"{}"
+    headers = {"Authorization": f"Bearer {token}"}
+    return sn._request_json(URL, data=data, headers=headers, method=method)
+
+
+def test_given_a_command_that_outlasts_its_token_then_every_request_of_it_is_answered_once(
+    monkeypatch, sleeps
+):
+    server = ExpiringTokens(monkeypatch, lifetime=2)
+    token = sn.access_token(INSTANCE, "client-id", SECRET)
+    for method in ("GET", "PATCH", "PATCH", "GET", "POST"):
+        assert authorized(token, method) == {"result": []}
+    assert sctask._download(INSTANCE, token, "a" * 32) == b'{"result": []}'
+    assert sctask._download(INSTANCE, token, "a" * 32) == b'{"result": []}'
+    assert [line for line in server.log if "refused" not in line] == [
+        *("GET", "PATCH", "PATCH", "GET", "POST"),
+        *("GET", "GET"),
+    ]
+    assert server.log.count("PATCH refused") == 1, "a write that was turned away is sent again"
+    assert server.issued == 4 and sleeps == []
+
+
+def test_given_a_client_that_servicenow_refuses_then_its_request_is_not_repeated(
+    monkeypatch, sleeps
+):
+    server = ExpiringTokens(monkeypatch, lifetime=None)
+    token = sn.access_token(INSTANCE, "client-id", SECRET)
+    with pytest.raises(sn.ServiceNowError, match=r"^ServiceNow returned HTTP 401\."):
+        authorized(token)
+    assert server.log == ["GET refused"]
+
+
+def test_given_a_new_token_that_cannot_be_fetched_then_the_write_is_known_not_to_be_applied(
+    monkeypatch, sleeps
+):
+    server = ExpiringTokens(monkeypatch, lifetime=1)
+    token = sn.access_token(INSTANCE, "client-id", SECRET)
+    authorized(token)
+    server.token_failure = TimeoutError("timed out")
+    with pytest.raises(sn.ServiceNowUnreachable) as error:
+        authorized(token, "PATCH")
+    assert error.value.received is False
+    assert OUTCOME_UNKNOWN not in str(error.value) and SECRET not in str(error.value)
+    assert server.log == ["GET", "PATCH refused"]

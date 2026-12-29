@@ -3177,12 +3177,13 @@
                     once. There is no limit on how many AVITs a set reviews. Findings are reviewed
                     concurrently up to the limit below, and each result appears as soon as it is
                     ready. Each list becomes its own review set, and you can start another while
-                    sets run. A set keeps going if you leave this page, reload it, or lose the
-                    connection: come back to see it exactly where it is. Quitting the Workbench
-                    stops every set. A SCTASK gets every AVIT report attached and is closed once all
-                    its AVITs are decided; an ISST gets only its true-positive reports attached and
-                    a comment, and is left open for remediation (Threatlint never closes an ISST).
-                    One record failing does not stop the others.
+                    sets run: when the most sets already run, it waits for its turn. A set keeps
+                    going if you leave this page, reload it, or lose the connection: come back to
+                    see it exactly where it is. Quitting the Workbench stops every set. A SCTASK
+                    gets every AVIT report attached and is closed once all its AVITs are decided; an
+                    ISST gets only its true-positive reports attached and a comment, and is left
+                    open for remediation (Threatlint never closes an ISST). One record failing does
+                    not stop the others.
                   </p>
                   <label for="fpreview-label">Set name (optional)</label
                   ><input

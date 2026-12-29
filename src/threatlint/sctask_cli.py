@@ -6,6 +6,7 @@ import json
 import sys
 
 from threatlint import servicenow as sn
+from threatlint.avit_cli import add_turn_argument, write_turn
 from threatlint.avit_report import ResolveError
 
 
@@ -28,6 +29,7 @@ def add_sctask_parser(sub) -> None:
                 action="store_true",
                 help="Attach the reports and comment that the task can be closed, but do not close it",
             )
+            add_turn_argument(action)
 
 
 def cmd_sctask(args, *, session, parse_numbers, fetch, avits_in, close) -> int:
@@ -47,7 +49,14 @@ def cmd_sctask(args, *, session, parse_numbers, fetch, avits_in, close) -> int:
                 json.dumps({"sctask": numbers[0], "state": task.get("state", ""), "avits": avits})
             )
             return 0 if avits else 1
-        close(instance, token, numbers[0], args.yes, leave_open=args.leave_open)
+        close(
+            instance,
+            token,
+            numbers[0],
+            args.yes,
+            leave_open=args.leave_open,
+            turn=write_turn(args),
+        )
         return 0
     except (ResolveError, sn.ServiceNowError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

@@ -46,22 +46,32 @@ class AVITOrchestrator:
 
     def add_avit(self, number: str) -> AVITQueueItem:
         """Add an item unless that number already has an unfinished entry."""
-        with self._lock:
-            for item in self._state.queue:
-                if item.number == number and item.status != AVITStatus.COMPLETED:
-                    self.log.info(
-                        "AVIT %s already in queue with status %s", number, item.status.value
-                    )
-                    return item
-            item = AVITQueueItem(number=number)
-            self._state.queue.append(item)
-            self._save_state()
-            self.log.info("Added %s to queue", number)
-            return item
+        return self.add_avits([number])[0]
 
     def add_avits(self, numbers: list[str]) -> list[AVITQueueItem]:
-        """Add multiple AVITs to the queue."""
-        return [self.add_avit(number) for number in numbers]
+        """Add any number of AVITs as add_avit does, with one pass over the queue and one save."""
+        with self._lock:
+            unfinished: dict[str, AVITQueueItem] = {}
+            for item in self._state.queue:
+                if item.status != AVITStatus.COMPLETED:
+                    unfinished.setdefault(item.number, item)
+            added = []
+            for number in numbers:
+                if number in unfinished:
+                    self.log.info(
+                        "AVIT %s already in queue with status %s",
+                        number,
+                        unfinished[number].status.value,
+                    )
+                    continue
+                unfinished[number] = AVITQueueItem(number=number)
+                added.append(unfinished[number])
+            if added:
+                self._state.queue.extend(added)
+                self._save_state()
+                for item in added:
+                    self.log.info("Added %s to queue", item.number)
+            return [unfinished[number] for number in numbers]
 
     def get_next_pending(self) -> AVITQueueItem | None:
         """Peek at the next eligible item without claiming it."""

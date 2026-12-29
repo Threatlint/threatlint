@@ -128,6 +128,8 @@ const EXPORTS = {
     ['parseAvitNumbers', 'function'],
     ['parseReviewTicket', 'function'],
     ['validateInstanceUrl', 'function'],
+    ['instanceMismatch', 'function'],
+    ['clientFor', 'function'],
     ['validateCredentials', 'function'],
     ['attachReview', 'function'],
     ['readParameters', 'function'],

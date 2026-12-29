@@ -390,10 +390,11 @@ function createScannerBatch({
   /**
    * Checks a review before any network, CLI or model work: the tool and its saved connection, the model settings,
    * the AWS profile, explicit references and the filter, and, when no search adds references, the model-run budget.
-   * A review set calls it to refuse a bad start before the set exists; run() calls it again. organization is what
-   * the reports are for (report-writer.cjs startWork()); message.organization is the one the starting page names.
+   * A review set calls it to refuse a bad start before the set exists; run() calls it again, for the organization
+   * the set already has. organization is what the reports are for (report-writer.cjs startWork());
+   * message.organization is the one the starting page names.
    */
-  function plan(message) {
+  function plan(message, started) {
     let execution;
     try {
       execution = batchExecution(message.execution);
@@ -415,24 +416,28 @@ function createScannerBatch({
       : [];
     const filter = filterArgs(toolId, message.filter);
     if (!filter.length) execution = budgeted(execution, references.length, false, spec.label);
-    const organization = reports.startWork?.(message.organization) ?? null;
+    const organization =
+      started === undefined ? (reports.startWork?.(message.organization) ?? null) : started;
     requireOrganization(message, organization, organizationModel);
     return { toolId, spec, settings, url, profile, references, filter, execution, organization };
   }
 
   /**
    * Runs one review. A long one keeps the Mac from idle-sleeping until it ends, as ServiceNow sets do. `context`
-   * ({ runId, name }) is how other sets name this one when they share a finding with it. Its reports are for the
-   * organization open now (report-writer.cjs startWork()), so it shares a finding only with sets that are for the
-   * same person and organization, or, like this one, for none.
+   * ({ runId, name }) is how other sets name this one when they share a finding with it. Its reports are for
+   * `organization`, what the set was started for, or else the organization open now (report-writer.cjs startWork()),
+   * so it shares a finding only with sets that are for the same person and organization, or, like this one, for none.
+   * `turn` (review-set-registry.cjs) is when the set may begin; its claims, its organization and its server count
+   * from now, as a ServiceNow set's do.
    */
   async function run(message, rawSend, controller, context = {}) {
-    const planned = plan(message);
+    const { organization, turn = begin => begin(), ...named } = context;
+    const planned = plan(message, organization);
     const release = (integrations.keepAwake || require('./keep-awake.cjs').keepAwake)();
-    const member = claims.join({ ...context, scope: scopeKey(planned.organization) });
+    const member = claims.join({ ...named, scope: scopeKey(planned.organization) });
     const ended = work.track(planned.organization, () => controller.abort());
     try {
-      return await runQueue(planned, message, rawSend, controller, member);
+      return await turn(() => runQueue(planned, message, rawSend, controller, member));
     } finally {
       // However the run ended, whatever it still holds is released, so a set waiting on it takes over.
       ended();
@@ -457,6 +462,16 @@ function createScannerBatch({
       if (stamped.type === 'scanner_item' && stamped.done) finals.set(stamped.reference, stamped);
     };
     const { toolId, spec, url, profile, filter, organization } = planned;
+    // The CLI reads the saved connection, which may have changed while the set waited for its turn.
+    const current = scanners.connection(toolId).url;
+    if (current !== url)
+      throw Object.assign(
+        new HttpError(
+          `This set was started for ${url}, but ${spec.label} is now set to ${current}. Nothing was reviewed. Set ${spec.label} back to ${url}, or start the set again.`,
+          409,
+        ),
+        { code: 'instance_mismatch' },
+      );
     let { execution } = planned;
     let found = [];
     // A Stop before or during the search ends the run as stopped, as a Stop during its reviews does, not as failed:

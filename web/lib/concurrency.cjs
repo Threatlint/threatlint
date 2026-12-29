@@ -88,7 +88,8 @@ async function mapBounded(items, mapper, { concurrency = 4, signal } = {}) {
 }
 
 /**
- * FIFO, process-local admission for whole model runs across sockets and workflow types. The returned function also
+ * FIFO, process-local admission: whole model runs across sockets and workflow types by default, and with a `maxQueue`
+ * of Infinity work that may wait in any number (review slots, updates, review sets). The returned function also
  * reports `active` (admitted work still running) and `queued` (work waiting for admission), so a caller can tell
  * the user why something is waiting before it queues.
  */
@@ -153,7 +154,8 @@ function createLimiter(
 /**
  * The review slots every review set shares, FIFO: a limiter that also says its `limit`. `slots` defaults to
  * THREATLINT_REVIEW_SLOTS (8, or 4 in a hosted per-user worker). A Workbench creates one and hands it to each batch
- * runner, so ServiceNow, DefectDojo and SonarQube reviews (MCP scanner jobs included) are bounded together.
+ * runner, so ServiceNow, DefectDojo and SonarQube reviews (MCP scanner jobs included) are bounded together. Any
+ * number of reviews may wait: a review is never refused because many do.
  */
 function createReviewSlots(slots) {
   const limit = positiveLimit(
@@ -165,21 +167,17 @@ function createReviewSlots(slots) {
     ),
     16,
   );
-  const admit = createLimiter(limit, 4096, {
-    fullMessage: 'Too many reviews are waiting; retry after active review sets finish',
-  });
+  const admit = createLimiter(limit, Infinity);
   return Object.defineProperty(admit, 'limit', { value: limit });
 }
 
 /**
  * The Workbench's one lane for external updates: ServiceNow, Semgrep and fix-PR writes from every review set
  * (avit-batch.cjs), and the writes a person makes outside the sets (manual-writes.cjs), run one at a time, FIFO.
- * Up to 512 wait; one more is refused.
+ * Any number may wait: a finished review never loses its update because many do.
  */
 function createUpdateLane() {
-  return createLimiter(1, 512, {
-    fullMessage: 'Too many service updates are waiting; retry after the updates in progress finish',
-  });
+  return createLimiter(1, Infinity);
 }
 
 module.exports = {

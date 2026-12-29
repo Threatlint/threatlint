@@ -270,15 +270,57 @@ def _note_retry(host: str, reason: str, wait: float, attempt: int, attempts: int
     )
 
 
-def _request_json(
+class _Session:
+    """The client an access token was issued to, and the token that client uses now."""
+
+    def __init__(self, instance: str, client_id: str, client_secret: str, token: str) -> None:
+        self.client = (instance, client_id, client_secret)
+        self.token = token
+
+
+# By token, as the callers keep the one they were given: a command over thousands of records outlasts it.
+_sessions: dict[str, _Session] = {}
+
+
+def open_request(request: urllib.request.Request):
+    """Sends one request with the token its client uses now.
+
+    ServiceNow answers an expired token with HTTP 401 and does nothing else, so the request, a write too, is then
+    sent once more with a new token.
+    """
+    session = _sessions.get((request.get_header("Authorization") or "").removeprefix("Bearer "))
+    if session is None:
+        return _OPENER.open(request, timeout=_HTTP_TIMEOUT_S)  # noqa: S310 - HTTPS origin validated
+    used = session.token
+    request.add_header("Authorization", f"Bearer {used}")
+    try:
+        return _OPENER.open(request, timeout=_HTTP_TIMEOUT_S)  # noqa: S310 - HTTPS origin validated
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
+            raise
+        try:
+            fresh = access_token(*session.client)
+        except ServiceNowUnreachable as failure:
+            # Only the token request may have gone unanswered: the request itself was turned away.
+            raise ServiceNowUnreachable(str(failure), received=False) from failure
+        if fresh == used:  # Not expired: this client is refused.
+            raise
+        exc.close()
+    session.token = fresh
+    _sessions[fresh] = session
+    request.add_header("Authorization", f"Bearer {fresh}")
+    return _OPENER.open(request, timeout=_HTTP_TIMEOUT_S)  # noqa: S310 - HTTPS origin validated
+
+
+def request_body(
     url: str,
     *,
     data: bytes | None = None,
     headers: dict[str, str],
     method: str | None = None,
     idempotent: bool | None = None,
-) -> dict:
-    """The JSON reply to one ServiceNow request, retried through transient failures where that is safe.
+) -> bytes:
+    """The reply to one ServiceNow request, retried through transient failures where that is safe.
 
     `idempotent` says whether the request may be sent again after its reply was lost or a gateway failed it; None
     decides by the method (the OAuth token request counts as safe, because it changes no record).
@@ -296,10 +338,10 @@ def _request_json(
         pause = 0 if last else _RETRY_DELAYS_S[attempt - 1]
         tries = f" (after {attempt} attempts)" if attempt > 1 else ""
         try:
-            with _OPENER.open(request, timeout=_HTTP_TIMEOUT_S) as response:  # noqa: S310 - HTTPS origin validated
+            with open_request(request) as response:
                 if method == "DELETE" and response.status == 204:
-                    return {}
-                body = response.read()
+                    return b"{}"  # ServiceNow has nothing to say about what it deleted.
+                return response.read()
         except urllib.error.HTTPError as exc:
             gateway = exc.code in _GATEWAY_STATUSES
             if not last and (exc.code in _REFUSED_STATUSES or (gateway and repeatable)):
@@ -351,19 +393,31 @@ def _request_json(
             ) from exc
         except (ValueError, http.client.HTTPException) as exc:
             raise ServiceNowError(f"ServiceNow request failed: {exc}") from exc
-        try:
-            return json.loads(body.decode("utf-8"))
-        except ValueError as exc:
-            raise ServiceNowError(
-                "ServiceNow returned a reply that is not JSON, such as a sign-in or maintenance page. "
-                "Use the instance's direct URL, or retry later."
-            ) from exc
     # Unreachable: the last attempt returns or raises.
     raise ServiceNowError("ServiceNow request failed")
 
 
+def _request_json(
+    url: str,
+    *,
+    data: bytes | None = None,
+    headers: dict[str, str],
+    method: str | None = None,
+    idempotent: bool | None = None,
+) -> dict:
+    """The JSON reply to one ServiceNow request, sent as request_body sends it."""
+    body = request_body(url, data=data, headers=headers, method=method, idempotent=idempotent)
+    try:
+        return json.loads(body.decode("utf-8"))
+    except ValueError as exc:
+        raise ServiceNowError(
+            "ServiceNow returned a reply that is not JSON, such as a sign-in or maintenance page. "
+            "Use the instance's direct URL, or retry later."
+        ) from exc
+
+
 def access_token(instance: str, client_id: str, client_secret: str) -> str:
-    """OAuth 2.0 client-credentials token for the instance."""
+    """OAuth 2.0 client-credentials token for the instance; requests sent with it outlast it (open_request)."""
     body = urllib.parse.urlencode(
         {"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret}
     ).encode()
@@ -378,6 +432,7 @@ def access_token(instance: str, client_id: str, client_secret: str) -> str:
         raise ServiceNowError(
             "ServiceNow did not issue an access token (client-credentials grant may be disabled)"
         )
+    _sessions[token] = _Session(instance, client_id, client_secret, token)
     return token
 
 
@@ -674,8 +729,19 @@ def checkout_repository(target: dict[str, str], directory: str, file_path: str =
     )
 
 
-def resolve_credentials(profile: str | None = None) -> tuple[str, str]:
-    """Environment overrides first, then the saved Threatlint config, then Parameter Store."""
+def same_instance(first: str, second: str) -> bool:
+    """Whether two instance URLs name one instance; one that is missing or not valid names none."""
+    try:
+        return validate_instance_url(first) == validate_instance_url(second)
+    except ServiceNowError:
+        return False
+
+
+def resolve_credentials(instance: str, profile: str | None = None) -> tuple[str, str]:
+    """The OAuth client for one instance: the environment's first, then the saved Threatlint config, then Parameter Store.
+
+    A saved client goes only to the instance it was saved with, whoever names another one.
+    """
     client_id, client_secret = (
         os.environ.get(CLIENT_ID_ENV, ""),
         os.environ.get(CLIENT_SECRET_ENV, ""),
@@ -687,6 +753,12 @@ def resolve_credentials(profile: str | None = None) -> tuple[str, str]:
     except secret_box.SecretBoxError as exc:
         raise ServiceNowError(str(exc)) from None
     if saved.get("clientId") and saved.get("clientSecret"):
+        if not same_instance(saved["instance"], instance):
+            raise ServiceNowError(
+                f"The saved ServiceNow credentials are for {saved['instance'] or 'no instance'}, not {instance}. "
+                f"Set {CLIENT_ID_ENV} and {CLIENT_SECRET_ENV} for {instance}, or save its connection with "
+                "`threatlint setup` or in the Workbench's Settings."
+            )
         return saved["clientId"], saved["clientSecret"]
     return read_parameter_store(profile)
 

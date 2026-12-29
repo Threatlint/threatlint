@@ -274,6 +274,24 @@ describe('Feature: the kept reviews panel lists what the Workbench keeps', () =>
     },
   );
 
+  it('Scenario: Given thousands of kept reviews, when rendered, then the count names all, 100 show, and Show more adds the next', () => {
+    const f = panel();
+    const kept = Array.from({ length: 3000 }, (_, index) => ({
+      ...KEPT,
+      id: KEPT.id.replace(/^.{8}/, String(index).padStart(8, '0')),
+      avit: `AVIT${String(index).padStart(7, '0')}`,
+    }));
+    f.view.render(kept);
+    const list = f.root.querySelector('.fp-pending-list');
+    assert.equal(list.children.length, 100);
+    assert.match(f.root.textContent, /3000/);
+    const more = f.root.children.at(-1);
+    assert.equal(more.textContent, 'Show 100 more of 3000');
+    more.click();
+    assert.equal(list.children.length, 200);
+    assert.match(list.children[199].textContent, /AVIT0000199/);
+  });
+
   it('Scenario: Given malformed entries, when rendered, then only usable ones are listed', () => {
     const f = panel();
     f.view.render([null, { avit: 'AVIT1' }, { id: 7, avit: 'AVIT2' }, KEPT], null);

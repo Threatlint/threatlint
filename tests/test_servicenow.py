@@ -58,6 +58,57 @@ def test_long_avit_lists_are_fetched_in_chunks(monkeypatch):
     assert [item["fields"]["number"] for item in items] == numbers and missing == []
 
 
+@pytest.fixture
+def client_for(monkeypatch, tmp_path):
+    """The client one instance gets: client_for(instance, saved with, environment) -> (client ID, secret)."""
+
+    def client(instance, saved=None, environment=False):
+        monkeypatch.setenv("THREATLINT_HOME", str(tmp_path))
+        for name in (servicenow.CLIENT_ID_ENV, servicenow.CLIENT_SECRET_ENV):
+            monkeypatch.delenv(name, raising=False)
+            if environment:
+                monkeypatch.setenv(name, "from-environment")
+        if saved is not None:
+            record = {"instance": saved, "clientId": "saved-id", "clientSecret": "saved-value"}
+            (tmp_path / "servicenow.json").write_text(json.dumps(record), encoding="utf-8")
+        monkeypatch.setattr(servicenow, "read_parameter_store", lambda _profile: ("store", "store"))
+        return servicenow.resolve_credentials(instance)
+
+    return client
+
+
+@pytest.mark.parametrize(
+    ("saved", "environment", "used"),
+    [
+        (INSTANCE, False, "saved-id"),
+        ("https://EXAMPLE.service-now.com/", False, "saved-id"),
+        ("https://other.service-now.com", True, "from-environment"),
+        (None, False, "store"),
+    ],
+    ids=["same", "same, written differently", "environment first", "nothing saved"],
+)
+def test_the_client_of_an_instance_is_found_as_documented(client_for, saved, environment, used):
+    assert client_for(INSTANCE, saved, environment)[0] == used
+
+
+@pytest.mark.parametrize("saved", ["https://other.service-now.com", ""])
+def test_a_saved_client_is_refused_to_every_instance_but_its_own(client_for, saved):
+    with pytest.raises(ServiceNowError) as error:
+        client_for(INSTANCE, saved)
+    assert f"are for {saved or 'no instance'}, not {INSTANCE}" in str(error.value)
+    assert "saved-value" not in str(error.value)
+
+
+def test_a_command_for_another_instance_ends_before_it_asks_for_a_token(client_for, monkeypatch):
+    from threatlint import avit_cli
+
+    client_for(INSTANCE, INSTANCE)
+    monkeypatch.setattr(servicenow, "access_token", lambda *_: pytest.fail("no token request"))
+    args = argparse.Namespace(snow_instance="https://other.service-now.com", aws_profile=None)
+    with pytest.raises(ServiceNowError, match="saved ServiceNow credentials are for"):
+        avit_cli.session(args)
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -329,7 +380,7 @@ def test_fp_review_requires_semgrep_before_any_model_request(monkeypatch, tmp_pa
 def test_fp_review_with_avits_sends_one_artifact(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_lmstudio_models", lambda _url: ["m"])
     monkeypatch.setattr(cli, "_semgrep_version", lambda: "1.99.0")
-    monkeypatch.setattr(servicenow, "resolve_credentials", lambda _profile: ("id", "secret"))
+    monkeypatch.setattr(servicenow, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(
         servicenow,
         "load_avits",
@@ -361,7 +412,7 @@ def test_avits_are_rejected_for_other_modes(tmp_path):
 
 
 def test_avit_fetch_writes_a_findings_file(monkeypatch, tmp_path):
-    monkeypatch.setattr(servicenow, "resolve_credentials", lambda _profile: ("id", "secret"))
+    monkeypatch.setattr(servicenow, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(
         servicenow, "load_avits", lambda instance, numbers, *_: ("# AVITs\n", 1, [], [])
     )

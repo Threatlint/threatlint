@@ -80,6 +80,17 @@ def test_check_passes_and_never_prints_values(monkeypatch, tmp_path, capsys):
     assert "s3cret" not in out and "p" * 52 not in out and "t" * 64 not in out
 
 
+@pytest.mark.parametrize(("named", "found"), [("x", True), ("y", False)])
+def test_check_counts_a_saved_client_only_for_the_instance_it_was_saved_with(
+    monkeypatch, tmp_path, named, found
+):
+    saved = {"instance": "https://x.service-now.com", "clientId": "id", "clientSecret": "value"}
+    (tmp_path / "servicenow.json").write_text(json.dumps(saved), encoding="utf-8")
+    monkeypatch.setenv("THREATLINT_SNOW_INSTANCE", f"https://{named}.service-now.com")
+    [(name, source, _fix), *_] = setup_wizard.check()
+    assert (name, bool(source)) == ("ServiceNow OAuth client", found)
+
+
 def test_failed_aws_signin_stops_before_any_integration_prompts(monkeypatch, capsys):
     monkeypatch.setattr(setup_wizard.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(aws_login, "existing_profile", lambda _profile: None)

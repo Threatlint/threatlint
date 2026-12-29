@@ -38,6 +38,7 @@ function client(entries = new Map()) {
     document,
     window,
     URL,
+    TextEncoder,
     Event,
     CustomEvent: DetailEvent,
     sessionStorage: unscoped,
@@ -463,4 +464,113 @@ test("keeps the form's parallel-reviews value for the next set: a running set's 
   });
   assert.equal(f.node('fpreview-concurrency').value, '3');
   assert.equal(f.node('fpreview-concurrency').disabled, false);
+});
+
+test('a set of 50,000 AVITs is counted in full, with cards for the first 500, those under way and those asked for', () => {
+  const f = client();
+  const many = Array.from({ length: 50_000 }, (_, i) => `AVIT${String(i + 1).padStart(10, '0')}`);
+  const cards = () => f.node('fpreview-avit-cards').children;
+  const log = [
+    { type: 'fp_run_start', avits: many, sctasks: [] },
+    { type: 'avit_batch_start', avits: many },
+  ];
+  f.run.replay(log);
+  assert.equal(cards().length, 500);
+  const more = f.root.querySelector('.fp-more');
+  assert.match(more.textContent, /500 of 50,000 AVITs have a card here/);
+
+  // One far down the list gets its card, with its whole history, when its review begins.
+  const far = many[40_000];
+  item(f.run, far, 'triage');
+  assert.equal(cards().length, 501);
+  assert.match(f.node(`avit-${far}`).querySelector('.fp-history').textContent, /Queued/);
+
+  // The set ended while this page was away: the Workbench sends its whole log.
+  f.run.replay([
+    ...log,
+    ...many.map(avit => ({
+      type: 'avit_item',
+      avit,
+      stage: 'done',
+      done: true,
+      result: 'closed',
+    })),
+    { type: 'avit_batch_complete' },
+  ]);
+  assert.match(f.node('fpreview-counts').textContent, /50000 \/ 50000 .*50000 closed/);
+  assert.equal(cards().length, 500);
+  assert.ok(
+    f.root.querySelector('.fp-run-log').querySelector('.fp-history-list').children.length <= 3000,
+  );
+
+  // Cards asked for come in review order and show how their reviews ended.
+  more.querySelector('button').click();
+  assert.equal(cards()[500].id, `avit-${many[500]}`);
+  assert.equal(cards()[999].dataset.result, 'closed');
+});
+
+test('an SCTASK of 50,000 AVITs shows its progress in one entry, and the AVITs that failed keep their cards', () => {
+  const f = client();
+  const task = 'SCTASK0000001';
+  const many = Array.from({ length: 50_000 }, (_, i) => `AVIT${String(i + 1).padStart(10, '0')}`);
+  const failed = new Set(many.slice(40_000, 40_600));
+  f.run.replay([
+    { type: 'fp_run_start', avits: [], sctasks: [task] },
+    { type: 'sctask_item', sctask: task, stage: 'reviewing', avits: many },
+    { type: 'avit_batch_start', avits: many, sctasks: [task] },
+    ...many.flatMap((avit, index) => [
+      {
+        type: 'avit_item',
+        avit,
+        done: true,
+        ...(failed.has(avit)
+          ? { stage: 'error', result: 'error' }
+          : { stage: 'done', result: 'closed' }),
+      },
+      {
+        type: 'sctask_item',
+        sctask: task,
+        stage: 'reviewing',
+        progress: { reviewed: index + 1, total: many.length },
+        detail: `${avit} reviewed · ${index + 1} of ${many.length} AVITs done`,
+      },
+    ]),
+  ]);
+  const history = f.node(`sctask-${task}`).querySelector('.fp-history-list').children;
+  assert.equal(history.length, 2);
+  assert.match(history[1].textContent, /50000 of 50000 AVITs done/);
+
+  const cards = f.node('fpreview-avit-cards').children;
+  const more = f.root.querySelector('.fp-more');
+  assert.equal(cards.length, 1000);
+  assert.equal(cards[500].id, `avit-${many[40_000]}`);
+  assert.equal(cards[500].dataset.result, 'error');
+  assert.match(more.textContent, /100 more that ended with an error or blocked have no card yet/);
+
+  // A retry that updated ServiceNow makes room for the next one.
+  const retried = many[40_000];
+  item(f.run, many[45_000], 'error', { done: true, writeback: { id: 'kept' } });
+  assert.match(more.textContent, /101 more/);
+  item(f.run, many[45_000], 'done', { done: true, result: 'closed', writebackRetry: 'kept' });
+  assert.match(more.textContent, /100 more/);
+  item(f.run, retried, 'done', { done: true, result: 'closed' });
+  assert.match(more.textContent, /99 more/);
+  assert.equal(f.node(`avit-${many[40_500]}`).dataset.result, 'error');
+});
+
+test('a list too long for one message is not sent: the form says how many numbers fit', async () => {
+  const f = await appClient('3');
+  const many = Array.from({ length: 500_000 }, (_, i) => `AVIT${String(i + 1).padStart(10, '0')}`);
+  f.node('fpreview-avits').value = many.join('\n');
+  await f.app.startAvitBatch({ preventDefault() {} });
+  assert.equal(f.sent.length, 0);
+  const refusal = f.node('fpreview-error').textContent;
+  assert.match(refusal, /of these 500,000 numbers/);
+  assert.equal(f.node('fpreview-start').disabled, false, 'the form is free for the shorter list');
+
+  const fit = Number(refusal.match(/first ([\d,]+)/)[1].replaceAll(',', ''));
+  f.node('fpreview-avits').value = many.slice(0, fit).join('\n');
+  await f.app.startAvitBatch({ preventDefault() {} });
+  assert.equal(f.sent[0].avits.split(' ').length, fit, 'the number it names does fit');
+  assert.ok(Buffer.byteLength(JSON.stringify(f.sent[0])) <= 7 * 1024 * 1024);
 });
