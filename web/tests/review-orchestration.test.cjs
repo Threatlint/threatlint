@@ -507,6 +507,10 @@ test('repository aliases and an external scan/fix lock exclude concurrent review
   await tick();
   assert.equal(h.pipeline.isSessionBusy('alias'), true);
   await assert.rejects(h.run({ sessionId: 'alias' }), /active review/);
+  // Also when the folder is gone meanwhile.
+  fs.renameSync(h.repoPath, `${h.repoPath}-away`);
+  assert.equal(h.pipeline.isSessionBusy('alias'), true);
+  fs.renameSync(`${h.repoPath}-away`, h.repoPath);
   gate.resolve();
   await running;
   const locked = harness(t, async () => 'No findings.', { isSessionBusy: () => true });
