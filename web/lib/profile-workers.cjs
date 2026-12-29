@@ -17,9 +17,14 @@ const IDLE_TIMEOUT_MS = 15 * 60_000;
 const BEFORE_RETIRE_TIMEOUT_MS = 30_000;
 const PROFILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // Operator limits a worker reads when it starts, with the largest value it accepts for each: review sets at once
-// (ServiceNow, DefectDojo and SonarQube together) and the review slots they share. Plain integers, never credentials.
+// (ServiceNow, DefectDojo and SonarQube together), the review slots they share, and the GB of disk a profile may use
+// (disk-limits.cjs). Plain integers, never credentials.
 // A worker refuses to start with a value out of range, so the gateway checks them itself when it starts.
-const WORKER_TUNING = Object.freeze({ THREATLINT_REVIEW_SETS: 8, THREATLINT_REVIEW_SLOTS: 16 });
+const WORKER_TUNING = Object.freeze({
+  THREATLINT_REVIEW_SETS: 8,
+  THREATLINT_REVIEW_SLOTS: 16,
+  THREATLINT_PROFILE_DISK_GB: 1000,
+});
 
 /**
  * The operator limits every worker gets, checked by the rule a worker applies: a value it would refuse throws here,

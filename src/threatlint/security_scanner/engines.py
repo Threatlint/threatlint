@@ -581,7 +581,8 @@ def external_scans(
         elif engine in requested:
             try:
                 # Engines see only the bounded captured text snapshot, never repository hooks/config outside it.
-                with tempfile.TemporaryDirectory(prefix="threatlint-security-scan-") as directory:
+                # The short name leaves room for long paths on Windows: the Workbench gives each command a folder.
+                with tempfile.TemporaryDirectory(prefix="src-") as directory:
                     for name, data in files.items():
                         target = Path(directory) / name
                         target.parent.mkdir(parents=True, exist_ok=True)

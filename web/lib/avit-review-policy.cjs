@@ -150,6 +150,15 @@ function checkoutOutcome(checkout) {
   };
 }
 
+/** The repository and branch that a finished `avit checkout` says it cloned, or null when it says nothing readable. */
+function checkoutTarget(checkout) {
+  try {
+    return JSON.parse(lastLine(checkout.stdout));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Which Semgrep tuning and fix work a checked-out target allows, and the Semgrep project path for the rule base.
  * A SAST or Secrets finding under Code Security is a tuning candidate; a deleted branch is preflighted too.
@@ -296,7 +305,6 @@ function resolveArgs({
     '--attachment-name',
     attachmentName,
     ...(unlessNewerReport ? ['--unless-newer-report'] : []),
-    // A write-back retry has no checkout: resolve then clones the AVIT branch itself where Semgrep needs it.
     ...(repo ? ['--checkout', repo] : []),
     ...(missingSemgrepToken
       ? ['--skip-semgrep']
@@ -304,6 +312,8 @@ function resolveArgs({
         ? ['--skip-rule-tuning', '--tuning-reason', tuningReason.slice(0, 1500)]
         : []),
     ...(createFixPr ? ['--keep-checkout'] : []),
+    // The disk limits would not see a clone of its own (avit-review.cjs).
+    '--no-clone',
     '--yes',
     ...profile,
   ];
@@ -462,6 +472,7 @@ module.exports = {
   readPreparation,
   nextPreparationAction,
   checkoutOutcome,
+  checkoutTarget,
   tuningAndFixPlan,
   reviewGuidance,
   SECRETS_EVIDENCE,

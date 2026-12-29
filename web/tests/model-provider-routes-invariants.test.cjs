@@ -1070,7 +1070,9 @@ describe('Feature: the Semgrep false-positive bridge passes only its own provide
     clientId: 'snow-client-id',
     clientSecret: 'snow-client-secret-fixture',
   };
+  // And the folder it clones into (disk-limits.cjs).
   const SNOW = [
+    'THREATLINT_REPO_STORE',
     'THREATLINT_SNOW_INSTANCE',
     'THREATLINT_SNOW_CLIENT_ID',
     'THREATLINT_SNOW_CLIENT_SECRET',

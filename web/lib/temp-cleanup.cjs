@@ -4,9 +4,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { writeFileAtomic } = require('./atomic-file.cjs');
+const { removeFolder } = require('./remove-folder.cjs');
 
 /** Only app-created AVIT temp roots can enter this durable retry queue. Never follow arbitrary stored paths. */
-function createTempCleanup({ directory, remove = fs.promises.rm, tempRoot = os.tmpdir() } = {}) {
+function createTempCleanup({ directory, remove = removeFolder, tempRoot = os.tmpdir() } = {}) {
   const file = directory && path.join(directory, 'pending-avit-cleanup.json');
   const allowed = value =>
     typeof value === 'string' &&

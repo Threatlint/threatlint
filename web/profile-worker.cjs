@@ -44,7 +44,18 @@ async function main() {
   require('./lib/system-env.cjs').extendPath(process.env, process.platform, {
     loginShell: false,
   });
+  // Read before anything here can make a folder of its own.
+  const leftovers = require('./lib/leftovers.cjs');
+  const left = leftovers.leftoverFolders(temporary);
   const workbench = require('./server.js');
+  // Only a container starts with every earlier process of its profile gone; a worker of process mode, which is for
+  // development, may follow one that is still running. Many files take long, so after a while it goes on beside the
+  // work: the folders are those that were there before.
+  if (process.env.THREATLINT_WORKER_STDIN === '1')
+    await Promise.race([
+      leftovers.removeLeftovers(left, workbench.store),
+      new Promise(resolve => setTimeout(resolve, 10_000)),
+    ]);
   await new Promise(resolve =>
     workbench.server.listen(
       Number(process.env.PORT || 0),

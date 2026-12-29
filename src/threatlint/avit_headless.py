@@ -372,6 +372,7 @@ def _investigate(
 
 def _draft(plan: ReviewPlan, call: ModelCall) -> ReviewState:
     """The first model draft, sanitized, investigated when a fix PR is possible, and its verdict."""
+    # The Workbench watches the disk until this line (CLONED in web/lib/scan-import/write-back.cjs).
     print(f"  Reviewing {plan.kind.upper()} with {call.provider}", flush=True)
     state = ReviewState()
     state.output = _ask(call, plan.prompt, plan.repo)
@@ -425,6 +426,7 @@ def _resolve_request(
         report=str(markdown),
         document=str(document),
         checkout=str(plan.repo) if plan.target else None,
+        no_clone=True,  # The checkout is the branch: another clone would hold the same files.
         attachment_name=fp_review_name(plan.avit, "pdf", now),
         snow_instance=args.snow_instance,
         aws_profile=args.aws_profile,

@@ -330,7 +330,11 @@ triage but skips rule replacement. Neither option prevents ServiceNow write-back
 
 `resolve --checkout DIR` and the standalone `semgrep --checkout` command clean up
 checkouts marked as created by Threatlint, including after an error; `--keep-checkout`
-retains them. Existing unmarked user repositories and report files are preserved.
+retains them. With `resolve --no-clone`, `resolve` uses only that checkout: when it is
+missing or lacks the flagged file, the AVIT is still closed and its Semgrep step is
+[logged for repair later](#semgrep-follow-ups-logged-for-repair-later). The Workbench passes
+this flag, because its [disk limits](architecture.md#execution-controls) must see every
+clone. Existing unmarked user repositories and report files are preserved.
 If storage disappears or cleanup is blocked, Threatlint reports the remaining cleanup
 work without changing a completed triage result. See [Repository storage](setup.md#where-scanned-repositories-are-cloned).
 
@@ -684,9 +688,11 @@ says so.
 Retry or discard a kept review under **ServiceNow updates to retry**, above the review
 sets on the Finding triage page; each item shows the instance it was kept for. A retry
 runs `avit resolve` again with the kept report, the attachment name chosen when it was
-kept, `--unless-newer-report`, and no checkout (Semgrep steps for a false positive clone
-the AVIT branch themselves). It never opens a fix PR. A retry runs beside the review
-sets, so sets can start while it runs and it can start while they run, but one retry
+kept and `--unless-newer-report`. For the Semgrep steps of a false positive it first clones
+the AVIT branch again, and removes that checkout afterwards. When the disk has no room for
+it, ServiceNow is not changed and the review stays kept; when the branch no longer exists
+or cannot be cloned for another reason, the AVIT is closed and its Semgrep step is logged
+for repair later. It never opens a fix PR. A retry runs beside the review sets, so sets can start while it runs and it can start while they run, but one retry
 runs at a time in the Workbench. It claims the AVIT as a set does (see
 [Records in more than one set](#records-in-more-than-one-set)):
 

@@ -5,10 +5,18 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const fs = require('node:fs');
 const os = require('node:os');
-const { superviseChild, awakeTimer, withTreeKill } = require('../lib/child-lifecycle.cjs');
+const path = require('node:path');
+const childProcess = require('node:child_process');
+const {
+  superviseChild,
+  awakeTimer,
+  withTreeKill,
+  execFileTree,
+} = require('../lib/child-lifecycle.cjs');
 const { runCodex } = require('../lib/codex.cjs');
 const { runClaudeCode } = require('../lib/claude-code.cjs');
 const avit = require('../lib/python-cli.cjs');
+const { temporaryDirectory, withEnvironment } = require('./helpers/fs-env.cjs');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function child() {
@@ -80,6 +88,23 @@ test('Python scanner subprocess cancellation waits for close before cleanup can 
   assert.equal(settled, false);
   process.emit('close', null);
   await checked;
+});
+
+test('Python subprocess output is told as it is printed, all of it so far each time', async t => {
+  t.mock.method(avit, 'python', () => '/fake/python');
+  const process = child(),
+    told = [];
+  const pending = avit.runCli(['run'], {
+    onStdout: printed => told.push(printed),
+    spawnImpl: () => process,
+  });
+  for (const part of ['  Revie', 'wing SAST\n']) {
+    process.stdout.write(part);
+    await tick();
+  }
+  process.emit('close', 0);
+  assert.equal((await pending).stdout, '  Reviewing SAST\n');
+  assert.deepEqual(told, ['  Revie', '  Reviewing SAST\n']);
 });
 
 test('timeout escalates TERM to KILL but does not claim exit until close', async t => {
@@ -210,6 +235,115 @@ test('Given a POSIX child with a tree kill, when it is killed, then its process 
   onPlatform('linux', () => process_.kill('SIGKILL'));
   assert.deepEqual(process_.signals, ['SIGKILL']);
 });
+
+/** python-cli.cjs and child-lifecycle.cjs loaded anew over a spawn that starts nothing; starts lists its calls. */
+function overFakeSpawn(t) {
+  const files = ['../lib/child-lifecycle.cjs', '../lib/python-cli.cjs'].map(file =>
+    require.resolve(file),
+  );
+  const loaded = files.map(file => require.cache[file]);
+  const forget = () => files.forEach(file => delete require.cache[file]);
+  t.after(() => files.forEach((file, index) => (require.cache[file] = loaded[index])));
+  const starts = [];
+  t.mock.method(childProcess, 'spawn', (file, args, options) => {
+    const started = child();
+    starts.push({ file, args, options, child: started });
+    return started;
+  });
+  forget();
+  return { starts, ...require('../lib/child-lifecycle.cjs'), ...require('../lib/python-cli.cjs') };
+}
+
+for (const platform of ['linux', 'win32'])
+  for (const name of ['runCli', 'execFileTree'])
+    test(`Given ${name} on ${platform}, when it is stopped, then all that the program started ends with it, also what ignored the first signal, and only then does it reject`, async t => {
+      withEnvironment(t, { THREATLINT_PYTHON: '/fake/python', SystemRoot: 'C:\\Windows' });
+      const { starts, runCli, execFileTree } = overFakeSpawn(t);
+      const kill = t.mock.method(process, 'kill', () => true);
+      const stop = new AbortController();
+      let settled = false;
+      const ended = onPlatform(platform, () =>
+        name === 'runCli'
+          ? runCli(['avit', 'checkout'], { signal: stop.signal })
+          : execFileTree('git', ['clone'], { signal: stop.signal, timeout: 1000, maxBuffer: 10 }),
+      );
+      const checked = assert.rejects(ended, { name: 'AbortError' }).then(() => (settled = true));
+      assert.equal(starts[0].options.detached, platform !== 'win32');
+      onPlatform(platform, () => stop.abort());
+      await tick();
+      assert.equal(settled, false);
+      onPlatform(platform, () => starts[0].child.emit('close', null));
+      await checked;
+      const signals = kill.mock.calls.map(call => call.arguments);
+      if (platform === 'win32') {
+        assert.deepEqual(signals, []);
+        assert.match(starts[1].file, /System32\\taskkill\.exe$/);
+        assert.deepEqual(starts[1].args, ['/PID', '12345', '/T', '/F']);
+      } else
+        assert.deepEqual(signals, [
+          [-12345, 'SIGTERM'],
+          [-12345, 0],
+          [-12345, 'SIGKILL'],
+        ]);
+    });
+
+test('Given a program that ends by itself, when execFileTree runs it, then its output, exit code and limits are as execFile has them, and nothing is signalled', async t => {
+  const kill = t.mock.method(process, 'kill', () => assert.fail('a normal end was signalled'));
+  const run = (code, options) =>
+    execFileTree(process.execPath, ['-e', code], {
+      ...{ env: process.env, windowsHide: true, timeout: 30_000, maxBuffer: 1000, ...options },
+    });
+  assert.deepEqual(await run('console.log("out"); console.error("err")'), {
+    stdout: 'out\n',
+    stderr: 'err\n',
+  });
+  await assert.rejects(run('console.error("fatal: no"); process.exit(128)'), {
+    code: 128,
+    stderr: 'fatal: no\n',
+  });
+  assert.equal(kill.mock.callCount(), 0);
+});
+
+test(
+  'Given a real program that started another, when it is stopped, then both are gone',
+  {
+    skip:
+      process.platform === 'win32' &&
+      'ending a tree on Windows takes taskkill, which tests never run',
+  },
+  async t => {
+    const folder = temporaryDirectory(t, 'threatlint-tree-');
+    const file = path.join(folder, 'pid');
+    const inner = `require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid)); setInterval(() => {}, 1000)`;
+    const outer = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(inner)}], { stdio: 'ignore' }); setInterval(() => {}, 1000)`;
+    const stop = new AbortController();
+    const running = execFileTree(process.execPath, ['-e', outer], {
+      ...{ env: process.env, signal: stop.signal, timeout: 30_000, maxBuffer: 1000 },
+    });
+    const checked = assert.rejects(running, { name: 'AbortError' });
+    const wait = async check => {
+      for (let tries = 0; !check(); tries++) {
+        assert.ok(tries < 1000, 'the programs did not reach the expected state');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
+    await wait(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8'));
+    const pid = Number(fs.readFileSync(file, 'utf8'));
+    stop.abort();
+    await checked;
+    await wait(() => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    // The second look at the group may come before the system has taken the ended program away: the guard of the
+    // tests refuses that SIGKILL, since the group's leader has exited.
+    globalThis[Symbol.for('threatlint.tests.no-child-process')]?.takeRefusals();
+  },
+);
 
 test('Given a child with no process id, when its tree kill runs, then only its own kill is used', t => {
   const process_ = child();

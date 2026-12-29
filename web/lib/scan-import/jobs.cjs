@@ -222,7 +222,8 @@ const PROVIDER_FIELDS = [
  * Upload jobs. options.override replaces model calls (tests); integrations.fetchImpl is the ServiceNow transport;
  * manualWrites (manual-writes.cjs) is the Workbench's, so posts respect review sets and take the update lane.
  * organizationModel (organization-model.cjs) answers provider 'organization'; the job then only says that its model
- * is the organization's, and a later post asks for it again.
+ * is the organization's, and a later post asks for it again. diskLimits (disk-limits.cjs) decides whether the clone
+ * of a post's code-scanner review has room.
  * Job summaries (never the upload or provider credentials) persist in <store>/scan-imports.json.
  */
 function createScanImports({
@@ -233,6 +234,7 @@ function createScanImports({
   manualWrites,
   work = OWN_WORK,
   organizationModel = NO_ORGANIZATION_MODEL,
+  diskLimits,
   indexLimit,
 }) {
   const index = store.directory ? path.join(store.directory, 'scan-imports.json') : null;
@@ -862,6 +864,7 @@ function createScanImports({
       integrations,
       manualWrites,
       organizationModel,
+      diskLimits,
     }));
 
   /**

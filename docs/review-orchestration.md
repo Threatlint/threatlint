@@ -333,11 +333,12 @@ Workbench-wide controls:
 | --- | --- | --- |
 | `THREATLINT_REVIEW_SETS` | `4` | Integer `1–8`; ServiceNow, DefectDojo, and SonarQube sets active at once, counted together. A further start of any of them is refused with code `set_limit` until a set finishes or is stopped |
 | `THREATLINT_REVIEW_SLOTS` | `8`, or `4` in a hosted per-user worker | Integer `1–16`; AVIT reviews and DefectDojo/SonarQube finding reviews in progress across all sets, and across `start_scanner_review` MCP jobs, admitted first come, first served. Each set also stays within its own **Parallel reviews** or **Parallel reviewers** |
+| Disk space | see [Architecture](architecture.md) | Every checkout of a review needs free disk space, and on a shared server room in the person's storage. Without it that review ends with the reason; the others of the set go on |
 | External update lane | `1`, fixed | ServiceNow resolution and removed-repository closure, fix PRs, Semgrep tuning, SCTASK closure, and ISST summaries from every ServiceNow set, the update of a kept review's retry, and every write made outside the sets (see [Writes outside review sets](#writes-outside-review-sets)); up to 512 updates wait. DefectDojo and SonarQube sets write nothing while they run; posting their results takes the lane |
 
 The limits are read when the Workbench starts, and a value out of range stops it with an
 error naming the variable. A hosted gateway passes its own `THREATLINT_REVIEW_SETS` and
-`THREATLINT_REVIEW_SLOTS` to every per-user worker it starts, so one setting applies to each
+`THREATLINT_REVIEW_SLOTS` (and `THREATLINT_PROFILE_DISK_GB`) to every per-user worker it starts, so one setting applies to each
 user's Workbench; it checks them by the same rule when it starts and refuses to start with a
 value a worker would refuse. The lower number of slots in a hosted worker is a gap, not the
 aim: it stays until the memory that eight reviews need has been measured there (see

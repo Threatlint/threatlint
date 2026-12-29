@@ -109,21 +109,24 @@ it('gives process workers isolated homes and CLI stores without inheriting gatew
   assert.equal(parent.HOME, '/operator');
 });
 
-it('passes the operator review-set limits to process and container workers, and nothing when they are unset', () => {
+it('passes the operator limits to process and container workers, and nothing when they are unset', () => {
   const home = '/profiles/profile-a';
   const parent = {
     PATH: '/trusted/bin',
     THREATLINT_REVIEW_SETS: '3',
     THREATLINT_REVIEW_SLOTS: '6',
+    THREATLINT_PROFILE_DISK_GB: '25',
     THREATLINT_BATCH_CONCURRENCY: '5',
   };
   const env = profileEnvironment(home, parent);
   assert.equal(env.THREATLINT_REVIEW_SETS, '3');
   assert.equal(env.THREATLINT_REVIEW_SLOTS, '6');
+  assert.equal(env.THREATLINT_PROFILE_DISK_GB, '25');
   assert.equal(Object.hasOwn(env, 'THREATLINT_BATCH_CONCURRENCY'), false);
   const unset = profileEnvironment(home, { PATH: '/trusted/bin' });
   assert.equal(Object.hasOwn(unset, 'THREATLINT_REVIEW_SETS'), false);
   assert.equal(Object.hasOwn(unset, 'THREATLINT_REVIEW_SLOTS'), false);
+  assert.equal(Object.hasOwn(unset, 'THREATLINT_PROFILE_DISK_GB'), false);
 
   const names = {
     name: 'p',
@@ -135,12 +138,16 @@ it('passes the operator review-set limits to process and container workers, and 
   const values = args.filter((_, index) => args[index - 1] === '--env');
   assert.ok(values.includes('THREATLINT_REVIEW_SETS=3'));
   assert.ok(values.includes('THREATLINT_REVIEW_SLOTS=6'));
+  assert.ok(values.includes('THREATLINT_PROFILE_DISK_GB=25'));
   assert.equal(
     values.some(value => value.startsWith('THREATLINT_BATCH_CONCURRENCY')),
     false,
   );
   assert.equal(args.at(-1), 'threatlint-profile:local');
-  assert.doesNotMatch(containerArguments(names, {}).join(' '), /THREATLINT_REVIEW_/);
+  assert.doesNotMatch(
+    containerArguments(names, {}).join(' '),
+    /THREATLINT_(?:REVIEW_|PROFILE_DISK)/,
+  );
 });
 
 it('passes the permission to reach private networks to a worker only as the value that grants it', () => {
@@ -159,10 +166,16 @@ it('passes the permission to reach private networks to a worker only as the valu
   }
 });
 
-it('accepts exactly the review-set limits a worker accepts, and refuses the others when the gateway starts', async t => {
+it('accepts exactly the limits a worker accepts, and refuses the others when the gateway starts', async t => {
   const { createReviewSetRegistry } = require('../lib/review-set-registry.cjs');
   const { createReviewSlots } = require('../lib/concurrency.cjs');
-  const keys = ['THREATLINT_REVIEW_SETS', 'THREATLINT_REVIEW_SLOTS', 'THREATLINT_PROFILE_WORKER'];
+  const { profileBudget } = require('../lib/disk-limits.cjs');
+  const keys = [
+    'THREATLINT_REVIEW_SETS',
+    'THREATLINT_REVIEW_SLOTS',
+    'THREATLINT_PROFILE_DISK_GB',
+    'THREATLINT_PROFILE_WORKER',
+  ];
   const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   t.after(() => {
     for (const key of keys)
@@ -173,10 +186,25 @@ it('accepts exactly the review-set limits a worker accepts, and refuses the othe
   const worker = {
     THREATLINT_REVIEW_SETS: () => createReviewSetRegistry().limits.sets,
     THREATLINT_REVIEW_SLOTS: () => createReviewSlots().limit,
+    THREATLINT_PROFILE_DISK_GB: () => profileBudget() / 1024 ** 3,
   };
   process.env.THREATLINT_PROFILE_WORKER = '1';
   for (const key of Object.keys(worker))
-    for (const value of ['0', '1', '3', ' 3 ', '8', '9', '16', '17', 'abc', '3.5', '-2']) {
+    for (const value of [
+      '0',
+      '1',
+      '3',
+      ' 3 ',
+      '8',
+      '9',
+      '16',
+      '17',
+      '1000',
+      '1001',
+      'abc',
+      '3.5',
+      '-2',
+    ]) {
       for (const other of Object.keys(worker)) delete process.env[other];
       let accepted;
       try {
@@ -189,7 +217,7 @@ it('accepts exactly the review-set limits a worker accepts, and refuses the othe
       const gateway = () =>
         createProfileWorkers({ directory: '/unused', mode: 'process', sweepIntervalMs: 0 });
       if (accepted === null) {
-        const named = { message: new RegExp(`^${key} must be an integer from 1 to (8|16)$`) };
+        const named = { message: new RegExp(`^${key} must be an integer from 1 to (8|16|1000)$`) };
         assert.throws(() => profileEnvironment('/profiles/p', parent), named, `${key}=${value}`);
         assert.throws(() => containerArguments({ image: 'i' }, parent), named);
         // The gateway itself does not start, so no user's Workbench is left failing to.

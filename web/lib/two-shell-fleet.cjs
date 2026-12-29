@@ -26,8 +26,9 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { HttpError } = require('./http.cjs');
 const { SESSION_KEY_FIELDS } = require('./model-providers.cjs');
-const { superviseChild } = require('./child-lifecycle.cjs');
+const { superviseChild, withTreeKill } = require('./child-lifecycle.cjs');
 const { createRepositoryDirectory } = require('./repo-store.cjs');
+const { createDiskLimits } = require('./disk-limits.cjs');
 const { redactor } = require('./redaction.cjs');
 const { OWN_WORK, sameScope } = require('./work-scope.cjs');
 const { HANDOFF_PROVIDER } = require('./scm-handoff.cjs');
@@ -196,8 +197,11 @@ function spawnCli(args, { env, signal, onStderrLine, command, spawnImpl = spawn 
     const child = spawnImpl(executable, [...prefix, ...args], {
       env: { ...process.env, PYTHONPATH: pythonpath, PYTHONIOENCODING: 'utf-8', ...env },
       windowsHide: true,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    // As runCli does (python-cli.cjs): a stop also ends what the command started.
+    if (spawnImpl === spawn) withTreeKill(child);
     let stdout = '',
       buffered = '',
       tail = '';
@@ -253,6 +257,7 @@ function createTwoShellFleet({
   integrations = {},
   work = OWN_WORK,
   organizationModel = NO_ORGANIZATION_MODEL,
+  diskLimits = createDiskLimits(),
 } = {}) {
   const jobs = new Map();
   const controllers = new Map();
@@ -416,7 +421,7 @@ function createTwoShellFleet({
     return index;
   }
 
-  async function collect(job, settings, controller, inputs) {
+  async function collect(job, settings, signal, inputs) {
     const tokens = [];
     const tokenEmailPairs = [];
     let redact = redactor(tokens);
@@ -454,8 +459,7 @@ function createTwoShellFleet({
       }
       redact = redactor(tokens, tokenEmailPairs);
       job.redact = redact;
-      if (controller.signal.aborted)
-        throw Object.assign(new Error('Run cancelled'), { name: 'AbortError' });
+      if (signal.aborted) throw Object.assign(new Error('Run cancelled'), { name: 'AbortError' });
       const targetsFile = path.join(scratch, 'targets.json');
       const indexFile = path.join(scratch, 'index.json');
       fs.writeFileSync(
@@ -490,7 +494,7 @@ function createTwoShellFleet({
         ],
         {
           env: { THREATLINT_XSHELL_CREDENTIALS: JSON.stringify({ connections }) },
-          signal: controller.signal,
+          signal,
           onStderrLine: line => onProgress(job, redact, line),
         },
       );
@@ -586,7 +590,11 @@ function createTwoShellFleet({
       directory = makeDirectory();
       const inputs = path.join(directory, 'inputs');
       fs.mkdirSync(inputs);
-      const index = await collect(job, settings, controller, inputs);
+      const index = await diskLimits.within(
+        directory,
+        signal => collect(job, settings, signal, inputs),
+        { signal: controller.signal },
+      );
       job.collection = {
         summary: copy(index.summary),
         notes: (index.notes || []).map(note => job.redact(note).slice(0, 300)).slice(0, 50),
@@ -629,6 +637,7 @@ function createTwoShellFleet({
       job.finishedAt = Date.now();
       controllers.delete(job.id);
       delete job.redact;
+      // Before anyone can see that the job has ended. The collector wrote it by whole paths, so none is too long here.
       if (directory && !keep) fs.rmSync(directory, { recursive: true, force: true });
     }
   }

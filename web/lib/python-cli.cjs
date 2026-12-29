@@ -10,7 +10,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { superviseChild } = require('./child-lifecycle.cjs');
+const { superviseChild, withTreeKill } = require('./child-lifecycle.cjs');
 const programSearch = require('./program-search.cjs');
 
 const CLI_TIMEOUT_MS = 20 * 60_000;
@@ -119,7 +119,12 @@ function linkEntry(file) {
   }
 }
 
-function runCli(args, { env = {}, signal, input, spawnImpl = spawn } = {}) {
+/**
+ * Runs one CLI command. A stop, by signal or time limit, ends the git, Semgrep and other programs the command started
+ * with it: on POSIX they are one process group, which is why the command starts detached. onStdout gets all that the
+ * command has printed so far, each time it prints more.
+ */
+function runCli(args, { env = {}, signal, input, onStdout, spawnImpl = spawn } = {}) {
   if (signal?.aborted)
     return Promise.reject(Object.assign(new Error('Run cancelled'), { name: 'AbortError' }));
   let python;
@@ -148,8 +153,11 @@ function runCli(args, { env = {}, signal, input, spawnImpl = spawn } = {}) {
             ...env,
           },
           windowsHide: true,
+          detached: process.platform !== 'win32',
         },
       );
+      // An injected spawnImpl is a stand-in, ended through its own kill() (see withTreeKill).
+      if (spawnImpl === spawn) withTreeKill(child);
     } catch (error) {
       // spawn refused before creating a process (an invalid argument, E2BIG): the command never ran.
       if (error && typeof error === 'object') error.notStarted = true;
@@ -172,6 +180,7 @@ function runCli(args, { env = {}, signal, input, spawnImpl = spawn } = {}) {
     if (!child.stdout || !child.stderr || !child.stdin) return;
     child.stdout.on('data', chunk => {
       stdout += chunk;
+      onStdout?.(stdout);
     });
     child.stderr.on('data', chunk => {
       stderr += chunk;

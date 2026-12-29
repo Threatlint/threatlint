@@ -44,6 +44,8 @@ const { runCli } = require('./python-cli.cjs');
 const { NO_HANDOFF } = require('./scm-handoff.cjs');
 const { privateHostsAllowed } = require('./pinned-https.cjs');
 const { redactSecrets } = require('./checkout-redaction.cjs');
+const { createDiskLimits } = require('./disk-limits.cjs');
+const { removeFolder } = require('./remove-folder.cjs');
 const { OWN_WORK, sameScope, scopeKey } = require('./work-scope.cjs');
 const {
   mapBounded,
@@ -185,7 +187,8 @@ function budgeted(execution, count, searched, label) {
  * (concurrency.cjs createUpdateLane) are the Workbench's, shared with every other kind of set; posts take the lane.
  * Without them (tests, older callers) the runner makes its own: `slots` review slots (default
  * THREATLINT_REVIEW_SLOTS), claims among its own runs and a lane of its own. `allowPrivate` is the private-network
- * decision every CLI child is handed (default privateHostsAllowed()).
+ * decision every CLI child is handed (default privateHostsAllowed()). `diskLimits` (disk-limits.cjs) decides whether
+ * a checkout has room.
  */
 function createScannerBatch({
   store,
@@ -199,6 +202,7 @@ function createScannerBatch({
   allowPrivate = privateHostsAllowed(),
   work = OWN_WORK,
   organizationModel,
+  diskLimits = createDiskLimits(),
 }) {
   const runner = integrations.threatlintCli || runCli;
   const privateHosts = { THREATLINT_INTEGRATIONS_ALLOW_PRIVATE_HOSTS: allowPrivate ? '1' : '0' };
@@ -252,10 +256,15 @@ function createScannerBatch({
       );
       if (fetched.code !== 0) return step('error', errorOf(fetched), { done: true });
       step('checkout', 'Cloning the repository and branch the finding names');
-      const checkout = await cli([toolId, 'checkout', reference, ...profile, '--dir', repo], {
-        env: scm.env,
-        signal,
-      });
+      const checkout = await diskLimits.within(
+        folder,
+        stopped =>
+          cli([toolId, 'checkout', reference, ...profile, '--dir', repo], {
+            env: scm.env,
+            signal: stopped,
+          }),
+        { signal },
+      );
       const noRepository =
         checkout.code !== 0 &&
         /names no usable repository/.test(`${checkout.stdout}${checkout.stderr}`);
@@ -374,7 +383,7 @@ function createScannerBatch({
         store.sessions.delete(sessionId);
         store.save();
       }
-      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+      await removeFolder(folder);
     }
   }
 
@@ -602,9 +611,12 @@ function createScannerBatch({
           work = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-tuning-'));
           const repo = path.join(work, 'repo');
           const scm = await scmCredentials({ work: organization });
-          const checkout = await cli(['dojo', 'checkout', reference, '--dir', repo], {
-            env: scm.env,
-          });
+          const checkout = await diskLimits.within(work, stopped =>
+            cli(['dojo', 'checkout', reference, '--dir', repo], {
+              env: scm.env,
+              signal: stopped,
+            }),
+          );
           if (checkout.code !== 0)
             throw new HttpError(
               `Semgrep tuning needs the exact finding checkout: ${scm.redact(errorOf(checkout))}`,
@@ -614,7 +626,7 @@ function createScannerBatch({
         }
         return await cli(args, {});
       } finally {
-        if (work) fs.rmSync(work, { recursive: true, force: true });
+        if (work) await removeFolder(work);
       }
     });
     const output = `${result.stdout}\n${result.stderr}`;

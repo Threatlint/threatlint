@@ -12,7 +12,10 @@
  * - publishResolution: the only tracker and provider writes (resolve the AVIT, open the fix PR), run after the
  *   PDF exists. When ServiceNow does not complete the update, the finished review is kept (pending-writebacks.cjs),
  *   replacing any earlier kept review of the AVIT.
- * - retryWriteback: the ServiceNow update of a kept review again, without a new review or a checkout.
+ * - retryWriteback: the ServiceNow update of a kept review again, without a new review.
+ *
+ * resolve never clones: disk-limits.cjs watches every clone, and resolve cannot be stopped once ServiceNow writes
+ * start. It gets the reviewed checkout, or on a retry one made just before it.
  *
  * scmEnv is the Workbench's source-control hand-off (scm-handoff.cjs: THREATLINT_SCM_CREDENTIALS). Only the
  * commands that reach a repository get it: `avit checkout`, `avit close-removed` and `avit fix-pr`. `avit fetch`,
@@ -28,11 +31,13 @@ const { normalizeReviewMarkdown } = require('./finding-disposition.cjs');
 const { lastLine, errorOf } = require('./python-cli.cjs');
 const { redactSecrets } = require('./checkout-redaction.cjs');
 const { OUTCOME_UNKNOWN } = require('./pending-writebacks.cjs');
+const { createDiskLimits } = require('./disk-limits.cjs');
 const {
   STALLED,
   reportDisposition,
   OVERTURNED_NOTE,
   checkoutOutcome,
+  checkoutTarget,
   tuningAndFixPlan,
   readPreparation,
   nextPreparationAction,
@@ -142,7 +147,15 @@ function skippedEnding(result) {
   return { closed, stage: closed ? 'skipped' : 'error', detail: skipped };
 }
 
-function createAvitReview({ cli, store, reports, override, cleanup, pending = null }) {
+function createAvitReview({
+  cli,
+  store,
+  reports,
+  override,
+  cleanup,
+  pending = null,
+  diskLimits = createDiskLimits(),
+}) {
   /**
    * The model review and its follow-ups: evidence and patch checks (prepare-fix), then the Semgrep tuning check
    * (prepare-tuning) and its repairs. Returns the final redacted draft, the last preparation and tuning (an invalid
@@ -300,6 +313,21 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
   }
 
   /**
+   * Clones the AVIT's branch into work for a retry, and answers its folder, or null when that branch cannot be cloned:
+   * resolve then closes the AVIT and logs its Semgrep step for repair. For a branch that was deleted the CLI clones the
+   * default branch, whose code and lines say nothing about this finding, so that is null too. A clone that is refused
+   * or stopped rejects: the review stays kept, to be retried when there is room.
+   */
+  async function checkoutAgain(avit, work, { env, profile }) {
+    const repo = path.join(work, 'repo');
+    const checkout = await diskLimits.within(work, stopped =>
+      cli(['avit', 'checkout', avit, ...profile, '--dir', repo], { env, signal: stopped }),
+    );
+    const target = checkout.code === 0 ? checkoutTarget(checkout) : null;
+    return target && !target.branch_deleted ? repo : null;
+  }
+
+  /**
    * The write-back of one reviewed AVIT, run in the Workbench's single update lane (shared by every review set and
    * by kept-review retries) and without a signal: once ServiceNow writes start they finish, so an AVIT is never left
    * half-updated. Resolves the AVIT, records each action, then opens the fix PR for a ready true positive. Returns
@@ -310,7 +338,8 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
    * limit, was killed, or crashed: see interruption), keepForRetry(reason, { fixPr, attachmentName }) keeps the
    * finished review and the final error says so.
    *
-   * A retry of a kept review (retryWriteback) passes no checkout and `retry` ({ fixPrNotOpened, attachmentName }),
+   * A retry of a kept review (retryWriteback) passes no checkout, because the reviewed one is gone (checkoutAgain
+   * makes another where Semgrep needs it), and `retry` ({ fixPrNotOpened, attachmentName }),
    * never opens a fix PR, and asks resolve to change nothing when a newer Threatlint report is on the AVIT. It sets
    * retry.updated to whether ServiceNow was updated (see wasUpdated) or the AVIT was already closed, which leaves
    * nothing to retry; any other outcome is kept again.
@@ -365,8 +394,21 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
         done: true,
       });
     };
-    let resolved;
+    let resolved,
+      again = null,
+      resolving = false;
     try {
+      // For the Semgrep steps of a false positive.
+      if (
+        !repo &&
+        disposition === 'FALSE POSITIVE' &&
+        !missingSemgrepToken &&
+        target.code_security !== false
+      ) {
+        again = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-avit-'));
+        repo = await checkoutAgain(avit, again, { env, profile });
+      }
+      resolving = true;
       resolved = await cli(
         resolveArgs({
           avit,
@@ -385,9 +427,13 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
       // resolve could not start, or was stopped at its time limit: ServiceNow may be partly updated. Running it
       // again with the same report converges, since it replaces earlier Threatlint reports first. Once it ran, its
       // output is gone, so the work note or closure may already be there.
-      const started = !error?.notStarted && error?.code !== 'THREATLINT_PYTHON_NOT_FOUND';
+      const started =
+        resolving && !error?.notStarted && error?.code !== 'THREATLINT_PYTHON_NOT_FOUND';
       const reason = `The ServiceNow update did not complete: ${error.message}`;
       return incomplete(started ? mayBeApplied(reason) : reason);
+    } finally {
+      // One that cannot be removed now is queued.
+      if (again) await cleanup.cleanup(again);
     }
     const outcome = resolveOutcome(`${resolved.stdout}\n${resolved.stderr}`);
     // Only a close is ever skipped; a true positive's note always goes in.
@@ -600,10 +646,15 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
       }
       url = avitRecordUrl(instance, avit, fs.readFileSync(path.join(work, 'avit.md'), 'utf8'));
       step('checkout', 'Cloning the AVIT repository and branch');
-      const checkout = await cli(['avit', 'checkout', avit, ...profile, '--dir', repo], {
-        env: { ...env, ...scmEnv },
-        signal,
-      });
+      const checkout = await diskLimits.within(
+        work,
+        stopped =>
+          cli(['avit', 'checkout', avit, ...profile, '--dir', repo], {
+            env: { ...env, ...scmEnv },
+            signal: stopped,
+          }),
+        { signal },
+      );
       const cloned = checkoutOutcome(checkout);
       // AVITs from other tools often name no repository; review them from the AVIT evidence alone.
       const noRepository = cloned.kind === 'no-repository';
@@ -631,12 +682,8 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
       }
       if (cloned.kind === 'failed') return step('error', cloned.reason, { done: true });
       if (noRepository) fs.mkdirSync(repo, { recursive: true });
-      let target = {};
-      try {
-        target = JSON.parse(lastLine(checkout.stdout));
-      } catch {
-        /* the review still runs; context is in avit.md */
-      }
+      // Without it the review still runs; context is in avit.md.
+      const target = checkoutTarget(checkout) ?? {};
       if (noRepository)
         step('triage', 'No repository on this AVIT; validating from its own evidence');
       else
@@ -909,8 +956,8 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
 
   /**
    * Retries only the ServiceNow update of a kept review (an entry from pending-writebacks.cjs get()): `avit resolve`
-   * with the kept report and PDF, the attachment name and flags of the first attempt and --unless-newer-report,
-   * without a checkout, so no fix PR is opened and Semgrep clones the AVIT branch itself. Events go to `send` as
+   * with the kept report and PDF, the attachment name and flags of the first attempt and --unless-newer-report. No
+   * fix PR is opened: the reviewed checkout is gone. Events go to `send` as
    * avit_item steps marked with writebackRetry.
    * Returns { kept, updated, stage, result, detail }, from the final step. updated is true only when ServiceNow was
    * updated (wasUpdated) or the AVIT was already closed, which leaves nothing to retry; the caller then removes the

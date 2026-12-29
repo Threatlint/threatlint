@@ -4,7 +4,7 @@
  * Feature: the Workbench page lists, retries and discards kept reviews over the WebSocket (lib/socket.cjs).
  *
  * Each scenario starts a Workbench on a loopback port (helpers/workbench.cjs) whose only CLI is a scripted
- * `avit resolve` (and `setup --check` where a run is started), and keeps one review in the Workbench storage
+ * `avit resolve`, with an `avit checkout` that finds no repository (and `setup --check` where a run is started), and keeps one review in the Workbench storage
  * with pending-writebacks.cjs before the page connects. A retry reaches the page that asked for it and every
  * page that watches the ServiceNow review sets (avit_runs_attach), and runs beside a set in progress.
  */
@@ -62,6 +62,7 @@ async function keptOnWorkbench(t, cli = {}) {
         calls.push({ command, args, options });
         if (cli[command]) return cli[command](args, options);
         if (command === 'resolve') return { code: 0, stdout: FP_RESOLVED, stderr: '' };
+        if (command === 'checkout') return { code: 1, stdout: '', stderr: '' };
         throw new Error(`Unexpected fixture command ${args.join(' ')}`);
       },
     },
@@ -146,9 +147,9 @@ describe('Feature: the page retries a kept review’s ServiceNow update', () => 
       assert.equal(steps.at(-1).stage, 'done');
       assert.deepEqual(
         calls.map(call => call.command),
-        ['resolve'],
+        ['checkout', 'resolve'],
       );
-      const { args, options } = calls[0];
+      const { args, options } = calls[1];
       assert.equal(args.includes('--checkout'), false);
       assert.equal(args[args.indexOf('--report') + 1], path.join(folder, 'report.md'));
       assert.equal(args[args.indexOf('--pdf') + 1], path.join(folder, 'report.pdf'));
@@ -338,7 +339,7 @@ describe('Feature: the page retries a kept review’s ServiceNow update', () => 
       assert.equal(events.at(-1).updated, true);
       assert.deepEqual(
         calls.map(call => call.command),
-        ['setup', 'resolve'],
+        ['setup', 'checkout', 'resolve'],
       );
       const listed = await harness.run(other, { action: 'avit_writeback_list' }, LIST);
       assert.deepEqual(listed, [{ type: 'avit_writeback_pending', items: [], retrying: null }]);

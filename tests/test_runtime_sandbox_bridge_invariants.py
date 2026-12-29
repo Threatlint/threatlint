@@ -20,6 +20,9 @@ class EchoProvider:
     def __init__(self, echo):
         self.echo = echo
 
+    def available(self):
+        pass
+
     def provision(self, state, plan):
         pass
 

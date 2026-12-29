@@ -160,6 +160,8 @@ function avitReviewFixture(t, options = {}) {
     updateLane: options.updateLane,
     // Whose work it is (work-scope.cjs), when a scenario switches that.
     work: options.work,
+    // Whether a checkout has room (disk-limits.cjs), when a scenario refuses one.
+    diskLimits: options.diskLimits,
     integrations: {
       threatlintCli,
       // The Workbench's source-control hand-off for the set (scm-handoff.cjs), when a scenario gives one.

@@ -403,6 +403,12 @@ describe('Feature: the worker token never appears in command arguments or saved 
 describe('Feature: cancelling AWS sign-in stops the whole process tree', () => {
   const PID = 424242;
 
+  /** Asked to end, then, once the child has closed, whoever is left in its group (child-lifecycle.cjs). */
+  const GROUP_ENDED = [
+    [-PID, 'SIGTERM'],
+    [-PID, 0],
+    [-PID, 'SIGKILL'],
+  ];
   /**
    * Starts a sign-in as if on `platform` and ends it with `end` ('cancel' or 'close'). The module's
    * own spawn and process.kill are recording fakes, so nothing real is started or signalled. By
@@ -479,7 +485,7 @@ describe('Feature: cancelling AWS sign-in stops the whole process tree', () => {
       const result = await endSignIn(t, 'linux');
       assert.equal(result.spawned[0].options.detached, true);
       assert.equal(result.spawned[0].options.windowsHide, true);
-      assert.deepEqual(result.signals, [[-PID, 'SIGTERM']]);
+      assert.deepEqual(result.signals, GROUP_ENDED);
       assert.deepEqual(result.treeKills, []);
       assert.deepEqual(result.originalKills, []);
     },
@@ -509,7 +515,7 @@ describe('Feature: cancelling AWS sign-in stops the whole process tree', () => {
       'group signal or taskkill ends the tree',
     async t => {
       const posix = await endSignIn(t, 'linux', { end: 'close' });
-      assert.deepEqual(posix.signals, [[-PID, 'SIGTERM']]);
+      assert.deepEqual(posix.signals, GROUP_ENDED);
       assert.deepEqual(posix.treeKills, []);
       assert.deepEqual(posix.originalKills, []);
       const windows = await endSignIn(t, 'win32', { end: 'close' });
@@ -527,7 +533,7 @@ describe('Feature: cancelling AWS sign-in stops the whole process tree', () => {
       "sign-in is cancelled, then the child's own kill is the fallback",
     async t => {
       const posix = await endSignIn(t, 'linux', { groupSignalFails: true });
-      assert.deepEqual(posix.signals, [[-PID, 'SIGTERM']]);
+      assert.deepEqual(posix.signals, GROUP_ENDED.slice(0, 2));
       assert.deepEqual(posix.originalKills, ['SIGTERM']);
       const windows = await endSignIn(t, 'win32', { taskkillFails: true });
       assert.equal(windows.treeKills.length, 1);

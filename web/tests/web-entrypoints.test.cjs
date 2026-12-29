@@ -97,7 +97,7 @@ async function startWorker(home, token) {
   return { stop, call, output: () => output };
 }
 
-it('boots a profile from stdin, gates its port, and restores durable state with a rotated gateway secret', async t => {
+it('boots a profile from stdin, gates its port, and restores durable state with a rotated gateway secret, without what a killed container left', async t => {
   const { root, workers } = fixture(t),
     firstToken = crypto.randomBytes(32).toString('hex');
   const first = await startWorker(root, firstToken);
@@ -131,9 +131,13 @@ it('boots a profile from stdin, gates its port, and restores durable state with 
   await first.stop();
   assert.equal(first.output().includes(firstToken), false);
   assert.doesNotMatch(first.output(), /Secrets at rest/);
+  // What a review leaves when its container is killed (lib/leftovers.cjs).
+  const leftover = path.join(temporary, 'threatlint-avit-Ab12Cd');
+  fs.mkdirSync(leftover);
   const secondToken = crypto.randomBytes(32).toString('hex'),
     second = await startWorker(root, secondToken);
   workers.push(second);
+  assert.equal(fs.existsSync(leftover), false);
   assert.equal((await second.call('/api/agents', { secret: firstToken })).status, 403);
   assert.equal((await second.call('/api/agents')).status, 200);
   assert.deepEqual((await second.call('/api/model-preferences')).body.preferences, preferences);
