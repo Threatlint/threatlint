@@ -446,13 +446,13 @@ describe('Feature: Sources page error catalogue and checkout handoff', () => {
       'then exactly the listed codes are left out and the client invents none',
     () => {
       const web = path.join(__dirname, '..');
-      const routes = fs.readFileSync(path.join(web, 'lib', 'routes', 'sources.cjs'), 'utf8');
-      const raised = [...routes.matchAll(/code: '(SCM_[A-Z_]+)'/g)].map(match => match[1]);
+      const service = fs.readFileSync(path.join(web, 'lib', 'source-service.cjs'), 'utf8');
+      const raised = [...service.matchAll(/code: '(SCM_[A-Z_]+)'/g)].map(match => match[1]);
       const server = new Set([...Object.keys(SCM_ERRORS), ...raised]);
       const source = fs.readFileSync(path.join(web, 'public', 'operations-shared.js'), 'utf8');
       const block = /const SOURCE_ERRORS = \{([\s\S]*?)\n {2}\};/.exec(source)[1];
       const client = [...block.matchAll(/^ {4}(SCM_[A-Z_]+):/gm)].map(match => match[1]);
-      assert.equal(server.size, 26, 'the 24 catalogue codes and the 2 raised by the routes');
+      assert.equal(server.size, 26, 'the 24 catalogue codes and the 2 raised by the service');
       assert.deepEqual(
         client.filter(code => !server.has(code)),
         [],

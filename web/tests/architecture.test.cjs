@@ -1107,11 +1107,6 @@ const ALLOWED_ANSWERS = Object.freeze([
     count: 1,
     reason: 'counts its running jobs, which the shutdown asks for; the jobs become a service',
   },
-  {
-    file: 'lib/routes/sources.cjs',
-    count: 1,
-    reason: 'answers the source manager that MCP and the X-Shell fleet use; it becomes a service',
-  },
 ]);
 
 /** Requires in a route module of what SERVICE_WORK names (R7). */
@@ -1155,11 +1150,6 @@ const ALLOWED_SERVICE_WORK = Object.freeze([
     from: 'lib/routes/sidekick.cjs',
     target: 'lib/python-cli.cjs',
     reason: 'starts its jobs with the Python of the install; the jobs become a service',
-  },
-  {
-    from: 'lib/routes/sources.cjs',
-    target: 'lib/python-cli.cjs',
-    reason: 'asks the command line for its sign-ins; the source manager becomes a service',
   },
   {
     from: 'lib/routes/triage.cjs',

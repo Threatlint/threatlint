@@ -38,8 +38,10 @@ const {
   registerModelQuestionRoutes,
 } = require('./lib/routes/organization-model.cjs');
 const { registerUiPreferenceRoutes } = require('./lib/routes/ui-preferences.cjs');
+const { createSourceService } = require('./lib/source-service.cjs');
 const { registerSourceRoutes } = require('./lib/routes/sources.cjs');
-const { registerRuntimeRoutes, createRuntimeHistory } = require('./lib/routes/runtime.cjs');
+const { createRuntimeHistory } = require('./lib/runtime-history.cjs');
+const { registerRuntimeRoutes } = require('./lib/routes/runtime.cjs');
 const { registerInsightRoutes } = require('./lib/routes/insights.cjs');
 const {
   registerMetricsRoutes,
@@ -505,15 +507,15 @@ function createWorkbench(options = {}) {
   registerModelPreferenceRoutes(app, { store });
   registerOrganizationModelRoutes(app, { organizationModel });
   registerUiPreferenceRoutes(app, { store });
-  // The local Integrations rows the source routes connect from, or null while they are unknown: the registry
+  // The local Integrations rows the source service connects from, or null while they are unknown: the registry
   // loads on its first request, and a profile worker's rows stay with the gateway. Only an array lets the
-  // source routes disconnect the session of a row that is gone.
+  // source service disconnect the session of a row that is gone.
   const managedSources = () => {
     if (gateway || !management) return null;
     void management.storeFor({}).catch(() => {});
     return management.stores.get(store.directory || 'memory')?.liveConnections() || null;
   };
-  const sources = registerSourceRoutes(app, {
+  const sources = createSourceService({
     store: shownStore,
     scm,
     activateSavedSource,
@@ -533,6 +535,7 @@ function createWorkbench(options = {}) {
     organizationName: id =>
       shared?.status().organization?.list.find(item => item.id === id)?.name ?? null,
   });
+  registerSourceRoutes(app, { sources });
   registerRuntimeRoutes(app, { runtime, history });
   // Ticket triage and Metrics use the encrypted Integrations connections (routes/management.cjs,
   // registered below). A profile worker cannot read its organization's registry, which the gateway

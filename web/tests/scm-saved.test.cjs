@@ -3,7 +3,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { savedTokenRoutes } = require('./helpers/saved-token-routes.cjs');
+const { savedTokenRoutes, noOrganization } = require('./helpers/saved-token-routes.cjs');
 
 // Connections, organizations and tokens below are synthetic.
 const row = (organization, overrides = {}) => ({
@@ -145,5 +145,15 @@ describe('Feature: nothing saved on this computer connects while an organization
       state.own = false;
     });
     assert.deepEqual(await accounts(), ['typed']);
+  });
+});
+
+describe('Feature: a source service is told what it may use', () => {
+  it('Scenario: Given an app that forgets one thing the service must know, when it makes the service, then a TypeError names it', t => {
+    for (const name of Object.keys(noOrganization()))
+      assert.throws(() => savedTokenRoutes(t, { [name]: undefined }), {
+        name: 'TypeError',
+        message: `The source service needs ${name}()`,
+      });
   });
 });
