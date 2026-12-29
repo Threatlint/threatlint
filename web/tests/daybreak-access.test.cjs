@@ -183,7 +183,7 @@ test('Daybreak credential discovery reports Codex login without asserting progra
   );
 });
 
-async function modelRoute(integrations, body = { provider: 'daybreak' }) {
+async function modelRoute(integrations, { provider = 'daybreak', terminal } = {}) {
   const routes = new Map();
   registerWorkspaceRoutes(
     {
@@ -193,11 +193,11 @@ async function modelRoute(integrations, body = { provider: 'daybreak' }) {
         routes.set(route, handler);
       },
     },
-    { store: { sessions: new Map() }, reports: {}, integrations },
+    { store: { sessions: new Map() }, reports: {}, integrations, terminal },
   );
   let status, payload;
   await routes.get('/api/models')(
-    { body },
+    { body: { provider } },
     {
       headersSent: false,
       status(code) {
@@ -242,10 +242,13 @@ test('Daybreak model route preserves API-key priority without checking Codex', a
 
 for (const installed of [true, false])
   test(`Daybreak model route explains missing Codex ${installed ? 'login' : 'installation'}`, async () => {
-    const result = await modelRoute({
-      resolveKey: async () => ({ key: '', source: null }),
-      codexStatus: async () => ({ installed, loggedIn: false, source: null }),
-    });
+    const result = await modelRoute(
+      {
+        resolveKey: async () => ({ key: '', source: null }),
+        codexStatus: async () => ({ installed, loggedIn: false, source: null }),
+      },
+      { terminal: true },
+    );
     assert.equal(result.status, 401);
     assert.match(result.payload.error, installed ? /codex login/ : /Install Codex/);
     assert.match(result.payload.error, /API key/);
@@ -253,10 +256,9 @@ for (const installed of [true, false])
 
 for (const provider of ['codex', 'daybreak'])
   for (const installed of [true, false])
-    test(`Given the web version and ${installed ? 'a signed-out' : 'no'} Codex, when ${provider} models are loaded, then the error points to Settings and not to a terminal`, async () => {
+    test(`Given no word of a terminal and ${installed ? 'a signed-out' : 'no'} Codex, when ${provider} models are loaded, then the error points to Settings and not to a terminal`, async () => {
       const result = await modelRoute(
         {
-          env: { THREATLINT_PROFILE_WORKER: '1' },
           resolveKey: async () => ({ key: '', source: null }),
           codexStatus: async () => ({ installed, loggedIn: false, source: null }),
         },

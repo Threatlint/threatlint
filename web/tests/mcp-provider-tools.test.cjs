@@ -10,11 +10,12 @@ const { registerProviderTools } = require('../lib/mcp-provider-tools.cjs');
 const { resolveKey } = require('../lib/model-catalog.cjs');
 const { bedrockCredential, daybreakBedrockCredential } = require('../lib/bedrock.cjs');
 
-async function fixture(t, integrations) {
+async function fixture(t, integrations, { terminal } = {}) {
   const server = new McpServer({ name: 'provider-test', version: '1' });
   registerProviderTools({
     z,
     integrations,
+    terminal,
     tool: (name, description, inputSchema, action, options = {}) =>
       server.registerTool(
         name,
@@ -161,18 +162,26 @@ it('MCP CLI models enforce login and retain API-key priority and Daybreak accoun
     claudeCodeStatus: async () => ({ installed: true, loggedIn: false }),
     fetchImpl: noFetch,
   });
-  const webSignedOut = await fixture(t, {
-    env: { THREATLINT_PROFILE_WORKER: '1' },
-    codexStatus: async () => ({ installed: true, loggedIn: false }),
-    resolveKey: async () => ({ key: '', source: null }),
-    fetchImpl: noFetch,
-  });
-  for (const provider of ['codex', 'daybreak'])
-    assert.match(
-      (await webSignedOut.call('list_models', { provider })).content[0].text,
-      /Sign in to Codex in Settings/,
-      provider,
+  for (const [host, says] of [
+    [{ terminal: true }, /`codex login`/],
+    [{}, /Sign in to Codex in Settings/],
+  ]) {
+    const codexSignedOut = await fixture(
+      t,
+      {
+        codexStatus: async () => ({ installed: true, loggedIn: false }),
+        resolveKey: async () => ({ key: '', source: null }),
+        fetchImpl: noFetch,
+      },
+      host,
     );
+    for (const provider of ['codex', 'daybreak'])
+      assert.match(
+        (await codexSignedOut.call('list_models', { provider })).content[0].text,
+        says,
+        provider,
+      );
+  }
   assert.match(
     (await signedOut.call('list_models', { provider: 'claude-code' })).content[0].text,
     /not signed in/,
