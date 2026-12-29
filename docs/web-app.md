@@ -353,9 +353,9 @@ The gateway accepts 100 sign-in attempts per client address in 15 minutes. Behin
 
 Two ServiceNow settings belong to the server and apply to every profile. `THREATLINT_SNOW_ISST_TABLE` names the concrete table of the Information Security tasks (ISST) that reports are uploaded to, such as `u_example_infosec_task`, for an instance on which Threatlint cannot find it by itself. `THREATLINT_SNOW_ALLOWED_HOSTS` lists, comma separated, the host names of ServiceNow instances outside `service-now.com`, such as `snow.contoso.example`. Set them in the gateway's environment: the gateway passes them on to every profile worker, in process and Docker mode alike. It passes a table name only when a worker accepts it (lowercase letters, digits and underscores, starting with a letter, and never `task`), and of the host list only the entries that are plain host names (at most 100); anything else is dropped. No ServiceNow credential is passed on: each profile keeps its own. A worker reads them when it starts, so restart the gateway after changing them.
 
-`THREATLINT_MAX_PROFILES` limits active profile workers and defaults to `8`. Workers without connected clients or background jobs are reclaimed after 15 minutes; when capacity is needed, the oldest safe idle worker can be reclaimed sooner. Named volumes and saved settings remain intact. Signing out closes that session's connections while detached jobs continue. If every slot is starting, connected, busy or cannot be checked safely, a new profile receives HTTP 503 with a 30-second retry hint. Size the limit for host resources; personal and company profiles each use their own worker.
+`THREATLINT_MAX_PROFILES` limits active profile workers and defaults to `8`. Workers without connected clients or background jobs are reclaimed after 15 minutes; when capacity is needed, the oldest safe idle worker can be reclaimed sooner. Named volumes and saved settings remain intact. Signing out closes that session's connections while detached jobs continue. If every slot is starting, connected, busy or cannot be checked safely, a new profile receives HTTP 503 with a 30-second retry hint. Size the limit for the server's memory (see [Profiles, memory and the size of the server](#profiles-memory-and-the-size-of-the-server)); personal and company profiles each use their own worker.
 
-Each worker runs up to **2** ServiceNow, DefectDojo, or SonarQube review sets at once, in any mix, sharing **4** review slots. Set `THREATLINT_REVIEW_SETS` (1–8) and `THREATLINT_REVIEW_SLOTS` (1–16) in the gateway's environment to change that for every worker it starts; the gateway refuses to start, naming the variable, when either is out of range. See [Review sets and shared limits](review-orchestration.md#review-sets-and-shared-limits).
+Each worker runs up to **4** ServiceNow, DefectDojo, or SonarQube review sets at once, in any mix, sharing **4** review slots. The desktop app has 8 slots. That is a gap, not the aim: the number stays lower here until the memory that eight reviews need has been measured. Set `THREATLINT_REVIEW_SETS` (1–8) and `THREATLINT_REVIEW_SLOTS` (1–16) in the gateway's environment to change that for every worker it starts; the gateway refuses to start, naming the variable, when either is out of range. See [Review sets and shared limits](review-orchestration.md#review-sets-and-shared-limits).
 
 An nginx location, inside the HTTPS server block for `app.threatlint.dev`:
 
@@ -370,6 +370,26 @@ location / {
     proxy_read_timeout 3600s;
 }
 ```
+
+### Profiles, memory and the size of the server
+
+In Docker mode each running profile may use a fixed amount of memory, and the server needs enough for all of them:
+
+- `THREATLINT_PROFILE_MEMORY_GB` is the memory of one profile: a whole number from 2 to 16, by default `2`. The gateway refuses to start with any other value. The change applies to profiles that start after the gateway restarts.
+- `THREATLINT_MAX_PROFILES` is how many profiles run at the same time.
+- Keep about 2 GB for the system, the gateway and its database.
+
+So the server needs `THREATLINT_MAX_PROFILES` x `THREATLINT_PROFILE_MEMORY_GB` + 2 GB:
+
+| Memory of the server | Profiles of 2 GB | Profiles of 4 GB |
+| --- | --- | --- |
+| 8 GB | 3 | 1 |
+| 16 GB | 7 | 3 |
+| 32 GB | 15 | 7 |
+
+When the settings do not fit, the gateway writes one warning with both names and the numbers to its log, and starts all the same. With the default of 8 profiles of 2 GB, that is on any server with less than 18 GB.
+
+A profile gets no swap. One that needs more than its memory fails alone: the system ends one of its programs, or its whole Workbench with the reviews that run in it, while other profiles go on. If reviews end this way, or a rule check says that Semgrep was stopped, raise `THREATLINT_PROFILE_MEMORY_GB`, or lower `THREATLINT_REVIEW_SLOTS`. Raise the memory too before you raise the slots. Each profile may also use 2 processors and 512 processes and threads. In process mode, for development only, none of these limits apply.
 
 ## PostgreSQL
 

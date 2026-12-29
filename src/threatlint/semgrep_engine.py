@@ -232,6 +232,45 @@ def scanner_status(*, environment, token=None) -> dict:
     return status
 
 
+# How Semgrep begins its own error when the system ended semgrep-core, the engine it starts. The text
+# is matched only at the start of an error, or of the exception that --test reports as a traceback.
+_ENGINE_KILLED = re.compile(
+    r"(?:^|SemgrepError: )Error while (?:"
+    r"running rules:\s+You are seeing this because the engine was killed"
+    r"|matching:\s+Semgrep exceeded system resources)"
+)
+
+
+def _engine_was_killed(stdout) -> bool:
+    """Semgrep survives the end of its engine and reports it as an error, with an ordinary exit status."""
+    try:
+        payload = json.loads(stdout)
+        return any(
+            _ENGINE_KILLED.search(str(error.get(text)))
+            for errors, text in (("errors", "message"), ("config_with_errors", "error"))
+            for error in payload.get(errors) or ()
+        )
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def _require_finished(result, error_type):
+    """Refuse the result of a Semgrep that was killed, for example for want of memory: it says nothing about a rule.
+
+    A killed program has a negative exit status, or 137 (128 + SIGKILL) when a shell or launcher reports it.
+    """
+    if result.returncode < 0 or result.returncode == 137:
+        cause = f"exit status {result.returncode}"
+    elif _engine_was_killed(result.stdout):
+        cause = "its engine was killed"
+    else:
+        return
+    raise error_type(
+        f"Semgrep was stopped before it finished ({cause}), so the rule was not checked. "
+        "The computer may have run out of memory."
+    )
+
+
 def matches(config, target, line, exact=False, *, run, pro_flags, error_type):
     result = run(
         [
@@ -248,6 +287,7 @@ def matches(config, target, line, exact=False, *, run, pro_flags, error_type):
             target,
         ]
     )
+    _require_finished(result, error_type)
     if result.returncode != 0:
         raise error_type("Semgrep scan failed; no tuning coverage or engine fallback was assumed")
     try:
@@ -476,6 +516,7 @@ def validate_tuned_rule(
     rule_path = work / f"{rule_id}.yaml"
     rule_path.write_text(rule_yaml, encoding="utf-8")
     check = run(["--validate", "--json", "--config", str(rule_path), "--metrics", "off"])
+    _require_finished(check, error_type)
     if check.returncode != 0:
         raise error_type(_rule_validation_error(check))
     if not fixtures:
@@ -499,6 +540,7 @@ def validate_tuned_rule(
             "Fixtures need at least one `ruleid` (true positive kept) and one `ok` (the false positive) line"
         )
     test = run(["--test", "--json", *pro_flags(), "--metrics", "off", str(work)])
+    _require_finished(test, error_type)
     paired = work / semgrep_rule_text.fixture_name(rule_id, target_file)
     _check_fixture_result(test, rule_path, paired, expect, avoid, error_type=error_type)
     original_text = original_rule_yaml(original_rule, token) if token else ""

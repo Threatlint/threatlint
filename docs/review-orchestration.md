@@ -331,7 +331,7 @@ Workbench-wide controls:
 
 | Control | Default | Accepted values and meaning |
 | --- | --- | --- |
-| `THREATLINT_REVIEW_SETS` | `4`, or `2` in a hosted per-user worker | Integer `1–8`; ServiceNow, DefectDojo, and SonarQube sets active at once, counted together. A further start of any of them is refused with code `set_limit` until a set finishes or is stopped |
+| `THREATLINT_REVIEW_SETS` | `4` | Integer `1–8`; ServiceNow, DefectDojo, and SonarQube sets active at once, counted together. A further start of any of them is refused with code `set_limit` until a set finishes or is stopped |
 | `THREATLINT_REVIEW_SLOTS` | `8`, or `4` in a hosted per-user worker | Integer `1–16`; AVIT reviews and DefectDojo/SonarQube finding reviews in progress across all sets, and across `start_scanner_review` MCP jobs, admitted first come, first served. Each set also stays within its own **Parallel reviews** or **Parallel reviewers** |
 | External update lane | `1`, fixed | ServiceNow resolution and removed-repository closure, fix PRs, Semgrep tuning, SCTASK closure, and ISST summaries from every ServiceNow set, the update of a kept review's retry, and every write made outside the sets (see [Writes outside review sets](#writes-outside-review-sets)); up to 512 updates wait. DefectDojo and SonarQube sets write nothing while they run; posting their results takes the lane |
 
@@ -339,8 +339,10 @@ The limits are read when the Workbench starts, and a value out of range stops it
 error naming the variable. A hosted gateway passes its own `THREATLINT_REVIEW_SETS` and
 `THREATLINT_REVIEW_SLOTS` to every per-user worker it starts, so one setting applies to each
 user's Workbench; it checks them by the same rule when it starts and refuses to start with a
-value a worker would refuse. A card waiting for a slot or for the update
-lane says so. Model calls inside a slot still pass `THREATLINT_MODEL_CONCURRENCY`, so with
+value a worker would refuse. The lower number of slots in a hosted worker is a gap, not the
+aim: it stays until the memory that eight reviews need has been measured there (see
+[Profiles, memory and the size of the server](web-app.md#profiles-memory-and-the-size-of-the-server)).
+A card waiting for a slot or for the update lane says so. Model calls inside a slot still pass `THREATLINT_MODEL_CONCURRENCY`, so with
 more slots than model runs, fetches and checkouts continue while reviews wait for the model.
 Report sets keep the scan-import admission: `THREATLINT_BATCH_CONCURRENCY` imports at once
 and up to 32 waiting. **Stop** on an import, or `POST /api/scan-import/:id/cancel` (from a

@@ -5,10 +5,10 @@
  *
  * A review set (a "run"; runId is its id) belongs to the Workbench, not to a WebSocket: leaving the page, reloading
  * it, or losing the connection does not stop it. Sets of every kind run side by side, up to THREATLINT_REVIEW_SETS at
- * once across kinds (default 4, or 2 in a hosted per-user worker), and take their names from one sequence, so
- * "Set 3" is one set whatever its kind. Each kind registers a family with its own message names, its own start
- * checks and its own summary counts: ServiceNow sets (avit-runs.cjs, the avit_* messages) and DefectDojo and
- * SonarQube sets (scanner-runs.cjs, the scanner_* messages). A page watches the families it understands.
+ * once across kinds (default 4), and take their names from one sequence, so "Set 3" is one set whatever its kind.
+ * Each kind registers a family with its own message names, its own start checks and its own summary counts:
+ * ServiceNow sets (avit-runs.cjs, the avit_* messages) and DefectDojo and SonarQube sets (scanner-runs.cjs, the
+ * scanner_* messages). A page watches the families it understands.
  *
  * Each set keeps a compact, append-only event log. A page attaches to one set to replay it and follow its live
  * events, or watches a family: every event of every set in it, plus a summary per set (sent on each status change,
@@ -67,15 +67,7 @@ function createReviewSetRegistry({
   work = OWN_WORK,
 } = {}) {
   const limits = Object.freeze({
-    sets: positiveLimit(
-      maxSets,
-      environmentLimit(
-        'THREATLINT_REVIEW_SETS',
-        process.env.THREATLINT_PROFILE_WORKER === '1' ? 2 : 4,
-        8,
-      ),
-      8,
-    ),
+    sets: positiveLimit(maxSets, environmentLimit('THREATLINT_REVIEW_SETS', 4, 8), 8),
     slots,
   });
   // This Workbench's run of the registry, new on every start. A page that showed a set running and no longer finds it
