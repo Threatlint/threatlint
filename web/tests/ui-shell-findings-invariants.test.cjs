@@ -792,6 +792,30 @@ describe('Feature: the Report library marks owners, uploads and what the viewer 
         WARNING,
       ],
     ],
+    // An AVIT that is already closed got nothing: neither uploaded nor failed.
+    [
+      {
+        state: 'skipped',
+        records: [{ number: 'AVIT0000001', state: 'skipped' }],
+        message: 'Not uploaded to AVIT0000001: it is already closed.',
+      },
+      'Skipped AVIT0000001',
+      'operations-pill is-stopped',
+      ['Not uploaded to AVIT0000001: it is already closed.', NOTE],
+    ],
+    [
+      {
+        state: 'succeeded',
+        records: [
+          { number: 'AVIT0000001', state: 'skipped' },
+          { number: 'AVIT0000002', state: 'succeeded' },
+        ],
+        message: 'Uploaded to AVIT0000002. Not uploaded to AVIT0000001: it is already closed.',
+      },
+      'Uploaded to AVIT0000002 · Skipped AVIT0000001',
+      'operations-pill is-connected',
+      ['Uploaded to AVIT0000002. Not uploaded to AVIT0000001: it is already closed.', NOTE],
+    ],
     // A message that says more than the pill with nothing that failed is a note, not a warning.
     [
       {

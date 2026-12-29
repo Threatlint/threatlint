@@ -28,7 +28,7 @@ const WAITING = {
 const READY = { ...MANAGED, signedIn: true, state: 'ready', message: 'Signed in.' };
 
 /** The page with aws-sign-in.js loaded; `table` answers requests by "METHOD url". */
-async function page({ table = {}, web = false, organization = null } = {}) {
+async function page({ table = {}, organization = null } = {}) {
   const document = createDocument({ ids: IDS });
   const requests = [];
   const timers = [];
@@ -46,7 +46,7 @@ async function page({ table = {}, web = false, organization = null } = {}) {
   };
   loadPublicScript('aws-sign-in.js', {
     document,
-    window: { ThreatlintProfile: { web, organization, ready: Promise.resolve(), fetch } },
+    window: { ThreatlintProfile: { organization, ready: Promise.resolve(), fetch } },
     fetch: () => assert.fail('the unbound global fetch was used'),
     CustomEvent: DetailEvent,
     setTimeout: (callback, ms) => timers.push({ callback, ms }),
@@ -148,12 +148,9 @@ describe('Feature: the company AWS sign-in reads Parameter Store references with
     assert.deepEqual(f.asked(), ['GET /api/aws/login']);
   });
 
-  it('Scenario: Given the web portal or a runner without AWS sign-in, when the page loads, then nothing is offered', async () => {
-    const web = await page({ web: true, table: { 'GET /api/aws/login': response(MANAGED) } });
-    // index.html ships the section and the banner hidden; the web portal never asks to show them.
-    assert.deepEqual(web.asked(), []);
-    const hosted = await page({ table: { 'GET /api/aws/login': response({ available: false }) } });
-    assert.equal(hosted.node('aws-company').hidden, true);
-    assert.equal(hosted.node('aws-banner').hidden, true);
+  it('Scenario: Given a server without AWS sign-in, as on the web, when the page loads, then nothing is offered', async () => {
+    const f = await page({ table: { 'GET /api/aws/login': response({ available: false }) } });
+    assert.equal(f.node('aws-company').hidden, true);
+    assert.equal(f.node('aws-banner').hidden, true);
   });
 });

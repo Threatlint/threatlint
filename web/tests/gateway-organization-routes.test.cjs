@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createWebApp } = require('../web-server.cjs');
+const { PROFILE_WORKER } = require('../lib/capabilities.cjs');
 const trackers = require('../lib/issue-trackers.cjs');
 const { PERMISSIONS } = require('../lib/permissions.cjs');
 const { ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
@@ -32,6 +33,17 @@ const [ACCESS, SYNC, OPEN, LEAVE, MEMBERS, TICKET, LINK] = [
 const DOWN = () => ({ status: 503, body: { message: 'down' } });
 const PAUSED = () => ({ status: 200, body: { access: 'paused' } });
 const SSO = { subject: 'samlp|acme|somebody' };
+/** The steps that only an administrator may make, below SHARED. One is written as Express takes it too. */
+const ROLE_STEPS = [
+  ...['add', 'invite', 'revoke', 'role', 'confirm', 'remove'].map(step => `members/${step}`),
+  ...['connect', 'role', 'disconnect'].map(step => `github-access/${step}`),
+  ...['organizations/delete', 'organizations/web-model/stop', 'Members/Find/'],
+  ...['', '/connect', '/models', '/organization-model', '/web-model', '/x/default'].map(
+    step => `connections${step}`,
+  ),
+]
+  .map(step => ['POST', step])
+  .concat([['DELETE', 'connections/x']]);
 /** The headers of a browser that loads a page. */
 const PAGE = { headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' } };
 
@@ -529,7 +541,85 @@ describe('Feature: what a member may do is the project’s to say', () => {
       assert.equal((await bob.socket()).status, allowed.review ? 101 : 403);
       const own = await bob.get('/api/access');
       assert.deepEqual([own.status, own.body.role, own.body.members], [200, role, []]);
+      for (const answered of [body, own.body])
+        assert.deepEqual(answered.capabilities, PROFILE_WORKER.capabilities);
     }
+  });
+
+  it('Scenario: Given an analyst and a viewer, when they send a change of the connections, the members or the GitHub organization, then they are refused for the role before the form is read or a sign-in is asked for, and the status read next has that role', async t => {
+    const { project, acme, enter, advance, opened } = await acmeAndBeta(t);
+    // An administrator of Acme so far: what counts is the role of now.
+    project.member(acme, CAROL_GITHUB, 'administrator');
+    const people = {
+      analyst: await enter(BOB_GITHUB, acme),
+      viewer: await enter(CAROL_GITHUB, acme),
+    };
+    // The check that the page makes each minute: the next one is not due when her role changes.
+    await people.viewer.post(`${STEP}/refresh`, { check: true });
+    project.member(acme, CAROL_GITHUB, 'viewer');
+    advance(4000);
+    for (const [role, browser] of Object.entries(people)) {
+      const refusal = {
+        error: `Your ${role} role cannot perform this action`,
+        code: 'role_forbidden',
+      };
+      for (const [method, step] of ROLE_STEPS) {
+        const { status, body } = await browser.get(`${SHARED}/${step}`, { method, json: {} });
+        assert.deepEqual([status, body], [403, refusal], `${role}: ${method} ${step}`);
+        const { organization } = (await browser.get(SHARED)).body;
+        assert.equal(organization.active.role, role, `the status after ${method} ${step}`);
+      }
+      const large = await browser.post(`${SHARED}/members/add`, { login: 'x'.repeat(9000) });
+      assert.deepEqual([large.status, large.body], [403, refusal], `${role}: a large form`);
+      for (const read of ['members', 'github-access', 'connections']) {
+        const { status } = await browser.get(`${SHARED}/${read}?organization=${acme.id}`);
+        assert.equal(status, 200, `${role}: ${read}`);
+      }
+    }
+    assert.deepEqual(opened, []);
+  });
+
+  it('Scenario: Given a viewer, and an analyst and an administrator of a suspended organization, when they accept, refresh, open and leave, then each step works, and the suspension takes no change of the members from the administrator', async t => {
+    for (const [role, isSuspended] of [
+      ['viewer', false],
+      ['analyst', true],
+      ['administrator', true],
+    ]) {
+      const { project, acme, beta, enter, advance } = await acmeAndBeta(t);
+      project.member(acme, BOB_GITHUB, role);
+      project.member(beta, BOB_GITHUB, 'viewer', { accepted: false });
+      const bob = await enter(BOB_GITHUB, acme);
+      project.suspend(acme, isSuspended);
+      // Past the moment for which the gateway keeps what it knows of a membership.
+      advance(4000);
+      const invitation = { organization: acme.id, login: 'dave-acme', role: 'viewer' };
+      const invited = await bob.post(`${SHARED}/members/invite`, invitation);
+      assert.equal(invited.status, role === 'administrator' ? 200 : 403, role);
+      for (const [step, organization, open] of [
+        ['refresh', undefined, acme],
+        ['accept', beta.id, beta],
+        ['open', acme.id, acme],
+        ['leave', acme.id, null],
+      ]) {
+        const { status, body } = await bob.post(`${STEP}/${step}`, { organization });
+        assert.equal(status, 200, `${role}: ${step}: ${JSON.stringify(body)}`);
+        assert.equal(await openIn(bob), open?.id ?? null, `${role}: ${step}`);
+      }
+    }
+  });
+
+  it('Scenario: Given a role that cannot be read, when a member goes on, then the steps of their own work, and a change says what the step itself finds', async t => {
+    const { acme, enter, stub, advance } = await acmeAndBeta(t);
+    const bob = await enter(BOB_GITHUB, acme);
+    stub.failures[ACCESS] = DOWN;
+    advance(10_000);
+    const find = await bob.post(`${SHARED}/members/find`, { organization: acme.id, login: 'x' });
+    assert.deepEqual([find.status, find.body.code], [403, 'forbidden']);
+    for (const step of ['refresh', 'not-now']) {
+      const { status, body } = await bob.post(`${STEP}/${step}`);
+      assert.equal(status, 200, `${step}: ${JSON.stringify(body)}`);
+    }
+    assert.equal(await openIn(bob), null);
   });
 
   it('Scenario: Given the old organization routes, when they are asked, then they answer where organizations are, and neither Auth0 nor a role file is used', async t => {

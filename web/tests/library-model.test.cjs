@@ -158,6 +158,17 @@ describe('Feature: what a worker publishes is validated by the gateway', () => {
       message: 'Uploaded to ISST0035859.',
       finishedAt: 10,
     });
+    const skipped = {
+      target: 'servicenow',
+      state: 'skipped',
+      records: [{ number: 'AVIT0042603', state: 'skipped', message: 'Already closed.' }],
+      message: 'Not uploaded to AVIT0042603: Already closed.',
+      finishedAt: 10,
+    };
+    assert.deepEqual(
+      model.normalizePublishedReport(publishedReport({ upload: skipped })).upload,
+      skipped,
+    );
     assert.equal(
       model.normalizePublishedReport(publishedReport({ upload: { state: 'odd' } })).upload,
       null,

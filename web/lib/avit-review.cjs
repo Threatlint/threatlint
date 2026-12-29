@@ -131,6 +131,17 @@ function interruption(resolved) {
   return `The ServiceNow update stopped unexpectedly: ${reason}`;
 }
 
+// closing_skip in avit_resolve.py says this of an AVIT it left alone because it is closed, not because it changed.
+const ALREADY_CLOSED = /\bis already closed in ServiceNow\b/;
+
+/** The ending of a close that the CLI skipped, or null: the AVIT is closed already, or it changed and is still open. */
+function skippedEnding(result) {
+  const { skipped } = resolveOutcome(`${result.stdout}\n${result.stderr}`);
+  if (result.code !== 0 || !skipped) return null;
+  const closed = ALREADY_CLOSED.test(skipped);
+  return { closed, stage: closed ? 'skipped' : 'error', detail: skipped };
+}
+
 function createAvitReview({ cli, store, reports, override, cleanup, pending = null }) {
   /**
    * The model review and its follow-ups: evidence and patch checks (prepare-fix), then the Semgrep tuning check
@@ -301,7 +312,8 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
    *
    * A retry of a kept review (retryWriteback) passes no checkout and `retry` ({ fixPrNotOpened, attachmentName }),
    * never opens a fix PR, and asks resolve to change nothing when a newer Threatlint report is on the AVIT. It sets
-   * retry.updated to whether ServiceNow was updated (see wasUpdated); any other outcome is kept again.
+   * retry.updated to whether ServiceNow was updated (see wasUpdated) or the AVIT was already closed, which leaves
+   * nothing to retry; any other outcome is kept again.
    */
   async function publishResolution({
     avit,
@@ -378,6 +390,14 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
       return incomplete(started ? mayBeApplied(reason) : reason);
     }
     const outcome = resolveOutcome(`${resolved.stdout}\n${resolved.stderr}`);
+    // Only a close is ever skipped; a true positive's note always goes in.
+    const skipped = disposition === 'FALSE POSITIVE' && skippedEnding(resolved);
+    if (skipped) {
+      if (retry) retry.updated = skipped.closed;
+      return retry && !skipped.closed
+        ? incomplete(skipped.detail, { outcome })
+        : step(skipped.stage, skipped.detail, { disposition, outcome, done: true });
+    }
     if (tuningReason) outcome.tuningReason = tuningReason;
     if (missingSemgrepToken && disposition === 'FALSE POSITIVE' && target.code_security !== false)
       outcome.triageReason = 'Semgrep triage requires a configured API token.';
@@ -599,6 +619,8 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
         );
         // Closed with no report: an earlier kept review of this AVIT must not be written over the closure.
         if (removed.code === 0) supersedeKept();
+        const skipped = skippedEnding(removed);
+        if (skipped) return step(skipped.stage, skipped.detail, { done: true });
         return step(
           removed.code === 0 ? 'done' : 'error',
           removed.code === 0
@@ -891,9 +913,9 @@ function createAvitReview({ cli, store, reports, override, cleanup, pending = nu
    * without a checkout, so no fix PR is opened and Semgrep clones the AVIT branch itself. Events go to `send` as
    * avit_item steps marked with writebackRetry.
    * Returns { kept, updated, stage, result, detail }, from the final step. updated is true only when ServiceNow was
-   * updated (wasUpdated); the caller then removes the entry, and the final step is the outcome an uninterrupted
-   * update would have ended with, an unvalidated fix included. Any other outcome records the attempt on the entry,
-   * and kept says whether it is still kept.
+   * updated (wasUpdated) or the AVIT was already closed, which leaves nothing to retry; the caller then removes the
+   * entry, and the final step is the outcome an uninterrupted update would have ended with, an unvalidated fix
+   * included. Any other outcome records the attempt on the entry, and kept says whether it is still kept.
    */
   async function retryWriteback(entry, { env, profile = [], send }) {
     const { avit, disposition, plan } = entry;

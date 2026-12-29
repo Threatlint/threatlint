@@ -253,11 +253,8 @@
       ...options,
       headers: { 'Content-Type': 'application/json', ...options.headers },
     });
-    if (
-      response.status === 401 &&
-      profile?.web &&
-      response.headers.get('x-threatlint-auth') === 'required'
-    ) {
+    // Only the web gateway sends this header.
+    if (response.status === 401 && response.headers.get('x-threatlint-auth') === 'required') {
       location.replace(profile?.loginPath?.() || '/login');
       throw new Error('Your session expired. Sign in to continue.');
     }
@@ -1308,6 +1305,8 @@
         `${avit}: ServiceNow updated, but the kept review could not be removed. Discard it; do not retry it.`,
         'warning',
       );
+    // Another writer closed the AVIT first: nothing was written, and nothing is left to retry.
+    else if (event.stage === 'skipped') toast(`${avit}: ${detail}`, 'warning');
     else if (event.updated === true)
       // Updated, with what followed it when that was not plain done (a fix not validated warns).
       toast(
@@ -1619,7 +1618,8 @@
       if (state.running) finishRun('interrupted');
       // Finding-triage review sets live on the Workbench and continue; reconnecting replays them.
       updateRunControls();
-      if (profile?.web) profile.check().catch(() => {});
+      // On the web the session may have ended; elsewhere there is nothing to check.
+      profile?.check().catch(() => {});
       if (state.intentionalClose) return;
       const reconnect = () => {
         if (!state.intentionalClose) state.reconnectTimer = setTimeout(connectSocket, 3000);

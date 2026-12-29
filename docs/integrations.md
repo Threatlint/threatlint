@@ -94,6 +94,8 @@ Threatlint blocks another create request while the first result is uncertain to 
 
 Closure requires your confirmation and a saved **Finding Review** report from `appsec-findings-reviewer`. Its finding must be **FALSE POSITIVE**, verified, and include both **Evidence** and **Verified Safe Behavior**.
 
+The same rule applies when you close a ServiceNow AVIT from a report, tune a scanner or ignore a Semgrep finding, or post a review or an uploaded scan report to ServiceNow, DefectDojo, or SonarQube. For a saved review, Threatlint reads the labelled lines of the report, not its prose. It refuses, and says why, when the report has the finding's ID more than once, when a **Disposition** or **Verdict** line says anything but **FALSE POSITIVE**, when a **Validation status** or **Decision basis** line starts with **UNVERIFIED** or **CONSERVATIVE DEFAULT**, or when another finding whose **Original finding** names the same record may not be closed. For an uploaded scan report it uses the verdicts saved with the import. Posting a DefectDojo or SonarQube finding that lacks its proof is not refused: it is noted as an unverified true positive and stays open. Review sets follow the rule of [`threatlint avit resolve`](avit-integration.md).
+
 1. Select the tracked ticket and the saved review finding.
 2. For an imported ticket or later review, ensure **Original finding** identifies the exact scoped ticket reference shown in Findings.
 3. Inspect the evidence and confirm closure.

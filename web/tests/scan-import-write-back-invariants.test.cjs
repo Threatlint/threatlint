@@ -17,6 +17,8 @@ const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-scan-write-bac
 process.env.THREATLINT_HOME = path.join(SANDBOX, 'home');
 process.env.THREATLINT_SONAR_URL = 'https://sonar.example.test';
 process.env.THREATLINT_SONAR_TOKEN = 'squ_fixtureSonarToken0001';
+process.env.THREATLINT_DOJO_URL = 'https://dojo.example.test';
+process.env.THREATLINT_DOJO_TOKEN = 'synthetic-dojo-token';
 
 const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -38,17 +40,19 @@ const SEMGREP_AVIT = 'AVIT0042599';
 const HIDDEN_AVIT = 'AVIT0042600';
 const CLOSING_AVIT = 'AVIT0042601';
 const KEPT_AVIT = 'AVIT0042602';
+const CLOSED_AVIT = 'AVIT0042603';
 const BLOCKED_REASON = 'Semgrep triage blocked. Peer findings share the fingerprint.';
 const LOCATION_RULE = 'The report location must be an https:// URL';
 const json = body => ({ ok: true, status: 200, json: async () => body });
 const missing = () => ({ ok: false, status: 404, json: async () => ({}) });
 
-/** ServiceNow with one behaviour per AVIT: a Semgrep source, unreadable, closes, or keeps its state. */
+/** ServiceNow with one behaviour per AVIT: a Semgrep source, unreadable, closes, keeps its state, or is closed. */
 function fakeServiceNow(calls) {
   const AVITS = {
     [SEMGREP_AVIT]: { sysId: 'a'.repeat(32), source: 'Semgrep SAST' },
     [CLOSING_AVIT]: { sysId: 'b'.repeat(32), source: '' },
     [KEPT_AVIT]: { sysId: 'c'.repeat(32), source: '', keepState: '1' },
+    [CLOSED_AVIT]: { sysId: 'e'.repeat(32), source: '', state: '3' },
   };
   let uploads = 0;
   return async (url, options = {}) => {
@@ -75,6 +79,7 @@ function fakeServiceNow(calls) {
             sys_id: { value: avit.sysId, display_value: avit.sysId },
             number: { value: number },
             source: { value: avit.source, display_value: avit.source },
+            state: { value: avit.state || '1' },
           },
         ],
       });
@@ -117,19 +122,33 @@ const blockedCli = async () => ({
 });
 
 const FINDINGS = [
-  { id: 'FR-001', originalId: 'orig-1', title: 'One', disposition: 'FALSE POSITIVE' },
-  { id: 'FR-002', originalId: 'orig-2', title: 'Two', disposition: 'TRUE POSITIVE' },
-  { id: 'FR-003', originalId: 'orig-3', title: 'Three', disposition: 'FALSE POSITIVE' },
-];
+  ['FR-001', 'orig-1', 'One', 'FALSE POSITIVE'],
+  ['FR-002', 'orig-2', 'Two', 'TRUE POSITIVE'],
+  ['FR-003', 'orig-3', 'Three', 'FALSE POSITIVE'],
+].map(([id, originalId, title, disposition]) => ({
+  id,
+  originalId,
+  title,
+  disposition,
+  unverified: false,
+}));
 
 /**
  * A finished import, as a restarted Workbench reads it from scan-imports.json, with its report on disk.
  * options.pdf false leaves the report without a PDF; options.title replaces the job title; options.fields
- * are more fields of the job.
+ * are more fields of the job; options.agentId is the agent of its report.
  */
 function finishedImport(
   t,
-  { calls = [], fetchImpl, pdf = true, title, source = 'invicti', fields = {} } = {},
+  {
+    calls = [],
+    fetchImpl,
+    pdf = true,
+    title,
+    source = 'invicti',
+    fields = {},
+    agentId = 'appsec-findings-reviewer',
+  } = {},
 ) {
   const root = fs.mkdtempSync(path.join(SANDBOX, 'store-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
@@ -153,7 +172,7 @@ function finishedImport(
   };
   fs.writeFileSync(path.join(root, 'scan-imports.json'), JSON.stringify([job]));
   const reports = {
-    find: id => (id === 'report-1' ? { report: { mdPath, pdfPath } } : null),
+    find: id => (id === 'report-1' ? { report: { agentId, mdPath, pdfPath } } : null),
     metadata: () => ({}),
     save: async () => {
       throw new Error('not used');
@@ -305,6 +324,109 @@ describe('Feature: a ServiceNow post to several AVITs reports every outcome', ()
       assert.deepEqual(outcome, { status: 400, message, code: undefined });
       assert.deepEqual(calls, []);
     });
+});
+
+describe('Feature: an AVIT that is already closed is skipped, not written again', () => {
+  const DETAIL = `${CLOSED_AVIT} is already closed in ServiceNow (state 3). No report was attached and nothing was changed.`;
+
+  it('Scenario: Given an import whose AVIT is closed, when the post is confirmed, then the row, the upload and its line say it was skipped and why, and nothing is written', async t => {
+    const calls = [];
+    const { imports } = finishedImport(t, { calls });
+    const result = await imports.post('job-1', {
+      confirm: true,
+      avit: `FR-001=${CLOSED_AVIT}`,
+      servicenow: CREDENTIALS,
+    });
+    assert.deepEqual(
+      [result.ok, result.actions[0].action, result.actions[0].detail],
+      [true, 'skipped', DETAIL],
+    );
+    assert.equal(
+      calls.some(
+        ({ url, options }) => options.method === 'PATCH' || url.includes('/api/now/attachment'),
+      ),
+      false,
+    );
+    const { upload } = imports.get('job-1');
+    const [record] = upload.records;
+    assert.deepEqual(
+      [upload.state, record.state, record.message, upload.message],
+      ['skipped', 'skipped', DETAIL, `Not uploaded to ${CLOSED_AVIT}: ${DETAIL}`],
+    );
+    assert.match(record.url, /^https:\/\//);
+    assert.deepEqual([upload.retryable, upload.completable], [false, false]);
+  });
+
+  it('Scenario: Given a closed and an open AVIT, when both are posted, then the open one is closed and the upload succeeded, naming the skipped one', async t => {
+    const { imports } = finishedImport(t);
+    const result = await imports.post('job-1', {
+      confirm: true,
+      avit: `FR-001=${CLOSED_AVIT}\nFR-003=${CLOSING_AVIT}`,
+      servicenow: CREDENTIALS,
+    });
+    assert.deepEqual(
+      [result.ok, result.actions.map(action => action.action)],
+      [true, ['skipped', 'closed']],
+    );
+    const { upload } = imports.get('job-1');
+    assert.deepEqual(
+      [upload.state, upload.message],
+      ['succeeded', `Uploaded to ${CLOSING_AVIT}. Not uploaded to ${CLOSED_AVIT}: ${DETAIL}`],
+    );
+  });
+});
+
+describe('Feature: a post closes only what the saved findings of the import may close', () => {
+  const { unverified, ...unproven } = FINDINGS[0];
+  for (const [name, options, message] of [
+    [
+      'the same id twice',
+      { fields: { findings: [FINDINGS[0], ...FINDINGS] } },
+      /^The report has FR-001 more than once/,
+    ],
+    [
+      'a false positive saved before the proof was asked for',
+      { fields: { findings: [unproven, FINDINGS[1], FINDINGS[2]] } },
+      /^FR-001 is not a proven FALSE POSITIVE/,
+    ],
+    ['the report of another agent', { agentId: 'appsec-threat-modeler' }, /Finding Review report/],
+  ]) {
+    it(`Scenario: Given an import with ${name}, when its AVIT is posted, then it is refused with 409 before ServiceNow is contacted`, async t => {
+      const calls = [];
+      const { imports } = finishedImport(t, { ...options, calls });
+      const outcome = await refusal(
+        imports.post('job-1', {
+          confirm: true,
+          avit: `FR-001=${CLOSING_AVIT}`,
+          servicenow: CREDENTIALS,
+        }),
+      );
+      assert.equal(outcome?.status, 409);
+      assert.match(outcome.message, message);
+      assert.deepEqual(calls, []);
+      assert.equal(imports.get('job-1').upload.state, 'failed');
+    });
+
+    for (const [tool, reference] of [
+      ['sonar', 'SONAR-AYxExampleKey01'],
+      ['dojo', 'DOJO-12'],
+    ])
+      it(`Scenario: Given an import with ${name}, when it is posted to ${tool}, then it is refused with 409 before the scanner is contacted`, async t => {
+        const { imports } = finishedImport(t, {
+          ...options,
+          fetchImpl: () => assert.fail('the scanner is not contacted'),
+        });
+        const outcome = await refusal(
+          imports.postScanner('job-1', {
+            confirm: true,
+            tool,
+            references: `FR-001=${reference}`,
+          }),
+        );
+        assert.equal(outcome?.status, 409);
+        assert.match(outcome.message, message);
+      });
+  }
 });
 
 describe('Feature: verdicts that are only in the report are not posted', () => {
@@ -517,6 +639,31 @@ describe('Feature: every outcome of the Semgrep shared-review bridge', () => {
       status: 502,
       message:
         'The shared review did not confirm both report attachment and false-positive closure. Inspect the tracker receipt before retrying.',
+      code: undefined,
+    });
+  });
+
+  it('Scenario: Given an AVIT that another writer closed during the review, when the CLI exits 0, then it is reported skipped with the reason of the CLI', async () => {
+    const reason = `${AVIT} is already closed in ServiceNow (state 3). This run attached no report, did not close it again and left Semgrep unchanged.`;
+    const stdout = `  SKIPPED: ${reason}\n${summary({ completed: true, disposition: 'FALSE POSITIVE', kind: 'sast' })}`;
+    assert.deepEqual(await review({ code: 0, stdout, stderr: '' }), {
+      avit: AVIT,
+      disposition: 'FALSE POSITIVE',
+      unverified: false,
+      closed: true,
+      leftOpen: false,
+      action: 'skipped',
+      attachments: [],
+      detail: reason,
+    });
+  });
+
+  it('Scenario: Given an AVIT that another writer changed during the review, when the CLI ends, then the refusal is 409 with the reason of the CLI', async () => {
+    const reason = `${AVIT} changed in ServiceNow after this run read it (state 1 → 2); another writer updated it. This run attached no report and did not close it. Review the current record, then run resolve again.`;
+    const stdout = `  SKIPPED: ${reason}\n${summary({ completed: false, disposition: 'FALSE POSITIVE', kind: 'sast' })}`;
+    assert.deepEqual(await refusal(review({ code: 1, stdout, stderr: '' })), {
+      status: 409,
+      message: reason,
       code: undefined,
     });
   });

@@ -249,6 +249,7 @@ describe('Feature: worker-only /internal routes stay hidden outside profile work
     ['GET', '/internal/management/report/00000000-0000-4000-8000-000000000000'],
     ['POST', '/internal/management/source'],
     ['POST', '/internal/management/trackers'],
+    ['POST', '/internal/management/scm'],
     ['GET', '/internal/management/servicenow/source'],
     ['POST', '/internal/management/servicenow/page'],
     ['GET', '/internal/activity'],
@@ -257,11 +258,18 @@ describe('Feature: worker-only /internal routes stay hidden outside profile work
     ['GET', '/internal/library/report/00000000-0000-4000-8000-000000000000/md'],
     ['DELETE', '/internal/library/report/00000000-0000-4000-8000-000000000000'],
   ];
+  /** No route has these, in a worker either: they must not answer the page. */
+  const UNKNOWN = [
+    ['GET', '/internal'],
+    ['GET', '/internal/'],
+    ['GET', '/internal/unknown'],
+    ['DELETE', '/internal/activity'],
+  ];
   const source = { provider: 'github', token: 'synthetic' };
 
   it(
-    'Scenario: Given a desktop Workbench, when each private worker route is called, then it ' +
-      'answers 404 Not found and no source connection is attempted',
+    'Scenario: Given a desktop Workbench, when each private worker route is called in any case of ' +
+      'letters, then it answers 404 Not found and no source connection is attempted',
     async t => {
       // A guard regression must fail here offline, never reach a source provider.
       const offline = offlineSourceManagers();
@@ -269,12 +277,13 @@ describe('Feature: worker-only /internal routes stay hidden outside profile work
         sourceManagers: offline.managers,
         env: { THREATLINT_PROFILE_WORKER: undefined },
       });
-      for (const [method, route] of routes) {
-        const payload = method === 'POST' ? source : undefined;
-        const result = await harness.request(method, route, payload);
-        assert.equal(result.status, 404, route);
-        assert.deepEqual(result.body, { error: 'Not found' }, route);
-      }
+      for (const [method, route] of [...routes, ...UNKNOWN])
+        for (const address of [route, route.toUpperCase()]) {
+          const payload = method === 'POST' ? source : undefined;
+          const result = await harness.request(method, address, payload);
+          assert.equal(result.status, 404, address);
+          assert.deepEqual(result.body, { error: 'Not found' }, address);
+        }
       assert.deepEqual(offline.connects, []);
     },
   );
@@ -296,6 +305,12 @@ describe('Feature: worker-only /internal routes stay hidden outside profile work
       const reached = await harness.request('GET', route, undefined, headers);
       assert.equal(reached.status, 404);
       assert.deepEqual(reached.body, { error: 'Report not found' });
+      for (const [method, unknown] of UNKNOWN) {
+        assert.equal((await harness.request(method, unknown)).status, 403, unknown);
+        const missing = await harness.request(method, unknown, undefined, headers);
+        assert.equal(missing.status, 404, unknown);
+        assert.deepEqual(missing.body, { error: 'Not found' }, unknown);
+      }
       assert.equal((await harness.request('POST', routes[1][1], source)).status, 403);
       assert.deepEqual(offline.connects, []);
       const activated = await harness.request('POST', routes[1][1], source, headers);

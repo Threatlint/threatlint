@@ -141,7 +141,7 @@
     "document threatlint:context": ["<anonymous a0aa2d3a>"],
     "socket open": ["<anonymous a5bac5d7>"],
     "socket message": ["<anonymous bdfd5031>"],
-    "socket close": ["<anonymous 2ebcf384>"],
+    "socket close": ["<anonymous 7d8b14d4>"],
     "socket error": ["<anonymous ae2d0d2a>"],
     "#organization-model-use click": ["useOrganization"],
     "#own-model-organization click": ["useOrganization"],

@@ -5,7 +5,8 @@
  * in this process's runtime. Codex owns its login: Threatlint shows only an allowlisted address and
  * a format-checked one-time code, and confirms the result with `codex login status`. It never reads
  * auth.json. Starting a device login signs Codex out first (the CLI revokes the previous login).
- * Reachable only from the Settings routes below, never from MCP tools or agents.
+ * Reachable only from the Settings routes below, never from MCP tools or agents. `terminal`: the person can
+ * install and update Codex here (capabilities.cjs); without it a message names the administrator.
  */
 const fs = require('node:fs');
 const os = require('node:os');
@@ -124,9 +125,9 @@ function createCodexLogin({
   timeoutMs = FLOW_TIMEOUT_MS,
   promptTimeoutMs = PROMPT_TIMEOUT_MS,
   reviewsActive = () => false,
+  terminal,
 } = {}) {
   status ||= options => codex.status({ env, ...options });
-  const web = () => env.THREATLINT_PROFILE_WORKER === '1';
   const idle = () => ({ state: 'idle', message: '' });
   const failed = (reason, message) => ({ state: 'failed', reason, message });
   let state = idle(),
@@ -157,9 +158,9 @@ function createCodexLogin({
   const unsupported = () =>
     failed(
       'unsupported',
-      web()
-        ? 'This Codex CLI cannot sign in with a code. Ask your administrator to update Codex in the Threatlint web image.'
-        : 'Update the Codex CLI, then try again.',
+      terminal === true
+        ? 'Update the Codex CLI, then try again.'
+        : 'This Codex CLI cannot sign in with a code. Ask your administrator to update Codex in the Threatlint web image.',
     );
 
   async function start(input = {}) {
@@ -185,9 +186,9 @@ function createCodexLogin({
     if (!file) {
       controller = null;
       throw new HttpError(
-        web()
-          ? 'Codex CLI is not installed in your profile runtime. Ask your administrator to rebuild it from the Threatlint web image.'
-          : 'Codex CLI is not installed. Install Codex, then sign in again.',
+        terminal === true
+          ? 'Codex CLI is not installed. Install Codex, then sign in again.'
+          : 'Codex CLI is not installed in your profile runtime. Ask your administrator to rebuild it from the Threatlint web image.',
         412,
       );
     }

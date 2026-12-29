@@ -209,10 +209,12 @@ def test_given_another_process_is_tuning_the_rule_when_tuning_cannot_wait_then_i
             {"state": {"display_value": "Closed", "value": "3"}, "close_notes": "Risk accepted"},
             False,
         ),
+        ({}, {"state": {"display_value": "Geschlossen", "value": "3"}}, False),
     ],
     ids=[
         "closed by another Threatlint run while this one prepared",
         "closed by a person before this run",
+        "closed under a translated label",
     ],
 )
 def test_given_a_closed_avit_when_a_false_positive_is_resolved_then_it_is_skipped_not_closed_again(
@@ -222,7 +224,8 @@ def test_given_a_closed_avit_when_a_false_positive_is_resolved_then_it_is_skippe
     args, code = _resolve(tmp_path)
     assert (code, args.write_skipped) == (0, "closed")
     out = capsys.readouterr().out
-    assert f"  SKIPPED: {AVIT} is already closed in ServiceNow (state Closed" in out
+    shown = {**first, **fresh}["state"]["display_value"]
+    assert f"  SKIPPED: {AVIT} is already closed in ServiceNow (state {shown}" in out
     assert ("threatlint avit semgrep" in out) is hint
     assert fake.writes() == []
 

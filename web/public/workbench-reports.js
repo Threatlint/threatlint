@@ -46,6 +46,7 @@
     pending: 'operations-pill is-running',
     uploading: 'operations-pill is-running',
     failed: 'operations-pill is-failed',
+    skipped: 'operations-pill is-stopped',
   });
   // Rows per request: the server's default page (GET /api/library/findings and /reports).
   const PAGE_SIZE = 50;
@@ -313,7 +314,8 @@
    * the pill. A succeeded upload warns (tone 'warning') only when a record's report was attached
    * but a later step failed (the server's "Uploaded to X, but …", or the record's warning when the
    * line does not say what failed);
-   * anything else the message adds, such as where an upload in progress has got to, is a note.
+   * anything else the message adds, such as where an upload in progress has got to or why an AVIT
+   * that is already closed was skipped, is a note.
    */
   function uploadStatus(upload) {
     if (!upload || typeof upload !== 'object') return null;
@@ -330,9 +332,10 @@
     const className = Object.hasOwn(UPLOAD_PILLS, upload.state)
       ? UPLOAD_PILLS[upload.state]
       : 'operations-pill is-stopped';
+    const skipped = numbers('skipped');
     const beyond = pill => (message && !sameAsPill(message, pill) ? message : '');
     if (upload.state === 'succeeded') {
-      const pill = `Uploaded to ${numbers() || 'ServiceNow'}`;
+      const pill = `Uploaded to ${numbers('succeeded') || 'ServiceNow'}${skipped ? ` · Skipped ${skipped}` : ''}`;
       // A record whose report was attached but whose summary or record update failed.
       const warning = clip(
         text(records.find(record => record.state === 'succeeded' && text(record.warning))?.warning),
@@ -351,6 +354,10 @@
     }
     if (upload.state === 'pending' || upload.state === 'uploading') {
       const pill = `Uploading to ${numbers() || 'ServiceNow'}…`;
+      return { pill, className, detail: beyond(pill), tone: 'note', title: message };
+    }
+    if (upload.state === 'skipped') {
+      const pill = `Skipped ${skipped || 'the ServiceNow upload'}`;
       return { pill, className, detail: beyond(pill), tone: 'note', title: message };
     }
     if (upload.state === 'failed') {

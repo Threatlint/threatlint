@@ -18,6 +18,7 @@ const {
 } = require('./dom.cjs');
 const { loadShell } = require('./shell-loader.cjs');
 const { AGENT_ALIASES } = require('../../lib/agents.cjs');
+const { PROFILE_WORKER, hostCapabilities } = require('../../lib/capabilities.cjs');
 
 // The choices of the own model's setup in Settings (model-settings.js), in the order of index.html.
 const RADIOS = [
@@ -317,9 +318,12 @@ async function bootShell(options = {}) {
   });
   let profile;
   if (options.profile) {
+    const isWeb = options.profile.web !== false;
+    const host = isWeb ? PROFILE_WORKER : hostCapabilities({});
     profile = {
       ready: options.profile.ready ?? Promise.resolve(),
-      web: options.profile.web !== false,
+      web: isWeb,
+      capabilities: host.capabilities,
       user: { id: options.profile.id || 'profile-1', company: options.profile.company || null },
       role: options.profile.review === false ? 'viewer' : 'member',
       permissions: { read: true, review: options.profile.review !== false, manageFindings: true },

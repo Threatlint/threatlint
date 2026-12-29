@@ -421,13 +421,12 @@ describe('Feature: a Claude Code token from claude setup-token signs the CLI in'
     );
   });
 
-  it('Scenario: Given the web version and a token, when Load models runs for Claude Code, then the status check gets the token and the models are listed with the session as source', async () => {
+  it('Scenario: Given a token, when Load models runs for Claude Code, then the status check gets the token and the models are listed with the session as source', async () => {
     const { listConfiguredModels } = require('../lib/model-discovery.cjs');
     const seen = [];
     const result = await listConfiguredModels(
       { provider: 'claude-code', key: TOKEN },
       {
-        env: { THREATLINT_PROFILE_WORKER: '1' },
         claudeCodeStatus: async options => {
           seen.push(options);
           return { installed: true, loggedIn: true, source: 'session' };
@@ -450,13 +449,12 @@ describe('Feature: a Claude Code token from claude setup-token signs the CLI in'
     );
   });
 
-  it('Scenario: Given the web version and no token, when Load models runs for Claude Code, then the error says to paste a claude setup-token token, not to open a terminal', async () => {
+  it('Scenario: Given no token and no word of a terminal, when Load models runs for Claude Code, then the error says to paste a claude setup-token token, not to open a terminal', async () => {
     const { listConfiguredModels } = require('../lib/model-discovery.cjs');
     await assert.rejects(
       listConfiguredModels(
         { provider: 'claude-code' },
         {
-          env: { THREATLINT_PROFILE_WORKER: '1' },
           claudeCodeStatus: async options => {
             assert.equal(options, undefined);
             return { installed: true, loggedIn: false, source: null };

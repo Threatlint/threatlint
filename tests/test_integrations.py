@@ -779,6 +779,20 @@ def _sonar_args(tmp_path, reference, disposition, **extra):
     return types.SimpleNamespace(**values)
 
 
+def test_a_report_that_reads_as_another_verdict_than_expected_changes_nothing(
+    monkeypatch, tmp_path, capsys
+):
+    fake = Fake(sonar_routes())
+    monkeypatch.setattr(sonarqube, "request", fake)
+    monkeypatch.setenv("THREATLINT_SONAR_TOKEN", "tok")
+    args = _sonar_args(
+        tmp_path, "SONAR-AYxExampleKey01", "FALSE POSITIVE", expect_disposition="TRUE POSITIVE"
+    )
+    assert run(args) == 1
+    assert "not as the expected TRUE POSITIVE" in capsys.readouterr().err
+    assert fake.calls == []
+
+
 def test_sonar_false_positive_comments_then_transitions_and_names_where_the_report_lives(
     monkeypatch, tmp_path
 ):

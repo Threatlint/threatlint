@@ -11,7 +11,11 @@ const assert = require('node:assert/strict');
 const { installExecFileFake } = require('./helpers/exec-file-fake.cjs');
 
 installExecFileFake(async file => assert.fail(`no CLI runs in this file (${file})`));
-const { falsePositiveCodes, paginationState } = require('../lib/servicenow-records.cjs');
+const {
+  falsePositiveCodes,
+  isClosedState,
+  paginationState,
+} = require('../lib/servicenow-records.cjs');
 
 describe('Feature: the false-positive codes come from the environment at call time', () => {
   it('Scenario: Given no configured codes, when falsePositiveCodes runs, then state and substate are 3', () => {
@@ -274,4 +278,16 @@ describe('Feature: the metrics sync is named stages over its state', () => {
     assert.deepEqual(metrics.METRICS_FIELDS, original);
     assert.deepEqual(requested, [original.join(','), original.join(',')]);
   });
+});
+
+describe('Feature: the Workbench and the CLI call the same AVITs closed', () => {
+  // Shared with tests/test_servicenow_records.py.
+  for (const {
+    state,
+    closedValue,
+    closed,
+  } of require('../../tests/fixtures/servicenow-closed-states.json'))
+    it(`Scenario: Given the state ${JSON.stringify(state)}${closedValue ? ` where ${closedValue} means closed` : ''}, when it is read, then the AVIT is ${closed ? '' : 'not '}closed`, () => {
+      assert.equal(isClosedState(state, closedValue), closed);
+    });
 });

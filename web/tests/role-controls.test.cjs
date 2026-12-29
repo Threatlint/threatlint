@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { connectionsNotUsed } = require('../lib/routes/organization-integrations.cjs');
+const { SIGN_IN_FIRST } = require('../lib/desktop-access.cjs');
 const { PERMISSIONS, viewerText } = require('../lib/permissions.cjs');
 
 const read = name => fs.readFileSync(path.join(__dirname, '..', 'public', name), 'utf8');
@@ -40,7 +41,6 @@ async function page(profile) {
 
 /** web-profile.js on the desktop, whose local server answers `answers[path]`. */
 async function profileOf(answers, nodes = {}) {
-  const asked = [];
   const window = { threatlintDesktop: { version: '1.0' }, addEventListener() {} };
   vm.runInNewContext(read('web-profile.js'), {
     window,
@@ -51,7 +51,6 @@ async function profileOf(answers, nodes = {}) {
     },
     location: { href: 'http://127.0.0.1/', origin: 'http://127.0.0.1', pathname: '/', hash: '' },
     fetch: async url => {
-      asked.push(url);
       const body = answers[url];
       if (!body) throw new Error('offline');
       return {
@@ -66,7 +65,7 @@ async function profileOf(answers, nodes = {}) {
     Headers,
   });
   await window.ThreatlintProfile.ready;
-  return { profile: window.ThreatlintProfile, asked };
+  return { profile: window.ThreatlintProfile };
 }
 
 describe('Feature: controls the role may not use are not offered', () => {
@@ -169,12 +168,21 @@ describe('Feature: the desktop page takes the role from the local server', () =>
     assert.equal(alone.profile.noTickets(), '');
   });
 
-  it('Scenario: Given no organization is open, or no library, when the page loads, then the person is the administrator of their own work and nothing more is asked', async () => {
-    for (const answers of [{ '/api/shared-library': status(null) }, {}]) {
-      const { profile, asked } = await profileOf(answers);
+  it('Scenario: Given no organization is open, or no library, when the page loads, then the person is the administrator of their own work, also when the server says viewer because nobody is signed in', async () => {
+    const access = {
+      role: 'viewer',
+      permissions: PERMISSIONS.viewer,
+      explanation: SIGN_IN_FIRST.error,
+    };
+    for (const answers of [
+      { '/api/shared-library': status(null), '/api/access': access },
+      { '/api/access': access },
+      {},
+    ]) {
+      const { profile } = await profileOf(answers);
       assert.equal(profile.role, 'administrator');
       assert.equal(profile.permissions.manageSettings, true);
-      assert.deepEqual(asked, ['/api/shared-library']);
+      assert.equal(profile.explanation, '');
     }
   });
 });

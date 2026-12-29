@@ -198,7 +198,7 @@
             body: JSON.stringify(body),
           },
     );
-    if (onWeb && response.status === 401) window.ThreatlintProfile.check().catch(() => {});
+    if (response.status === 401) window.ThreatlintProfile?.check().catch(() => {});
     let data = null;
     try {
       data = await response.json();

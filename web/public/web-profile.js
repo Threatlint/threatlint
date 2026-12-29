@@ -16,6 +16,9 @@
     },
     // Why the person may only view, in the server's words, or ''.
     explanation: '',
+    // What the person can do in this app, by name (lib/capabilities.cjs), in the server's answer. A page
+    // offers only what is true here: nothing, until there is an answer and when there is none.
+    capabilities: {},
     // On the web only: whether its organizations are the shared ones, and the one that is open,
     // { id, name, role }. profile.organization is the desktop's and stays null there.
     sharedOrganizations: false,
@@ -388,15 +391,22 @@
     profile.organization
       ? `Threatlint cannot use the connections of ${profile.organization.name} for this yet, and does not use your own while it is open.`
       : '';
-  /** The person's role in the open organization, and what it may do: the local server decides both. */
-  async function readRole() {
-    if (!profile.organization) return;
-    whenParsed(sayWhereReportsGo);
-    profile.role = profile.organization.role;
+  /**
+   * What the person can do in this app, and their role in the open organization with what it may do:
+   * the local server decides all three. With no organization open only the first is taken. The work is
+   * the person's own then, and signed out the answer says "viewer", which is about no organization.
+   */
+  async function readAccess() {
+    const { organization } = profile;
+    if (organization) {
+      whenParsed(sayWhereReportsGo);
+      profile.role = organization.role;
+    }
     try {
       const response = await profile.fetch('/api/access', { cache: 'no-store' });
       const access = response.ok ? await response.json() : null;
-      if (!access?.permissions) return;
+      profile.capabilities = access?.capabilities ?? {};
+      if (!organization || !access?.permissions) return;
       profile.permissions = access.permissions;
       profile.explanation = access.explanation || '';
     } catch {
@@ -442,7 +452,7 @@
     if (window.threatlintDesktop) {
       identityResolved = true;
       await readSharedLibrary();
-      await readRole();
+      await readAccess();
       return;
     }
     // The Electron/local server has no auth endpoint and serves its app HTML instead.
@@ -458,7 +468,7 @@
       identityResolved = true;
       await readSharedLibrary();
       launchBlocked();
-      await readRole();
+      await readAccess();
       return;
     }
     if (!response.ok) throw new Error('Your profile could not be loaded. Reload to try again.');
@@ -478,6 +488,7 @@
       manageMembers: false,
     };
     profile.explanation = data.explanation || '';
+    profile.capabilities = data.capabilities ?? {};
     profile.sharedOrganizations = data.organizations === 'supabase';
     const { company } = data.user;
     if (profile.sharedOrganizations && company)

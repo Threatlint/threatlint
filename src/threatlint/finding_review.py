@@ -199,11 +199,16 @@ def normalize_verdict(verdict: dict, *, body: str | None = None) -> dict:
     unsupported_fp = (
         result["disposition"] == "FALSE POSITIVE" and body is not None and not has_fp_evidence(body)
     )
+    open_question = result["disposition"] == "FALSE POSITIVE" and any(
+        status.upper().startswith("UNVERIFIED")
+        for status in report_fields(body or "", "Validation status")
+    )
     conservative = (
         bool(re.search(r"\bAMBIGUOUS\b", raw, re.IGNORECASE))
         or any(basis.upper().startswith(CONSERVATIVE_BASIS) for basis in bases)
         or is_conservative(result)
         or unsupported_fp
+        or open_question
     )
     if conservative:
         result["disposition"] = "TRUE POSITIVE"

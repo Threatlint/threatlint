@@ -52,6 +52,7 @@ const incomplete = (message = TIMEOUT, stdout = '') => ({
   stderr: `ERROR: ${message}\n`,
 });
 const failed = (stderr, code = 1) => ({ code, stdout: '', stderr });
+const CHANGED = `${ID} changed in ServiceNow after this run read it (state Open → Assigned).`;
 const stampOf = name => /-(\d{8}T\d{12})Z\.pdf$/.exec(name)[1];
 const MAY_BE_APPLIED =
   'ServiceNow may or may not have applied this PATCH; check the record before retrying.';
@@ -726,6 +727,7 @@ describe('Feature: retrying the ServiceNow update of a kept review', () => {
       { code: 4, stdout: '  ✓ Closed as false positive\n', stderr: '' },
       'ServiceNow did not confirm both PDF report attachment and false-positive closure.',
     ],
+    ['the AVIT changed meanwhile', ok(`  SKIPPED: ${CHANGED}\n`), CHANGED],
   ])
     it(`Scenario: Given a retry where ${name}, when it ends, then ServiceNow was not updated and the review stays kept with the attempt recorded`, async t => {
       const { f, id, done: first } = await keptReview(t, { retries: [answer] });
@@ -750,6 +752,17 @@ describe('Feature: retrying the ServiceNow update of a kept review', () => {
       assert.equal(view.lastError, reason);
       assert.ok(fs.existsSync(f.batch.keptReview(id).pdfPath));
     });
+
+  it('Scenario: Given a kept false positive whose AVIT was closed meanwhile, when it is retried, then it ends skipped with the reason and the kept review is removed', async t => {
+    const reason = `${ID} is already closed in ServiceNow (state Closed). This run attached no report.`;
+    const { f, id } = await keptReview(t, { retries: [ok(`  SKIPPED: ${reason}\n`)] });
+    const { result } = await retry(f, id);
+    assert.deepEqual(
+      [result.stage, result.result, result.detail, result.kept],
+      ['skipped', 'skipped', reason, false],
+    );
+    assert.deepEqual(f.batch.keptReviews(), []);
+  });
 
   for (const code of [0, 3, 4, 5])
     it(`Scenario: Given a kept false positive whose retry exits ${code} with the report attached and the AVIT closed, when it ends, then ServiceNow was updated and the kept review is removed`, async t => {

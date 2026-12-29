@@ -987,3 +987,35 @@ describe('Feature: the reviewer prompts stay byte-exact', () => {
     assert.equal(repair.userMessage.slice(first.userMessage.length + 2), golden.tuningRepairPrompt);
   });
 });
+
+describe('Feature: a review set leaves an AVIT alone that the CLI skipped', () => {
+  const REASON = `${ID} is already closed in ServiceNow (state Closed, updated 2026-12-20 10:00:00). This run attached no report, did not close it again and left Semgrep unchanged.`;
+  const CHANGED = `${ID} changed in ServiceNow after this run read it (state Open → Assigned); another writer updated it. This run attached no report and did not close it.`;
+
+  for (const [name, reason, ending] of [
+    ['is already closed', REASON, 'skipped'],
+    ['changed', CHANGED, 'error'],
+  ]) {
+    it(`Scenario: Given an AVIT that ${name}, when resolve skips it, then the review ends ${ending} with the reason`, async t => {
+      const f = fixture(t, { cli: { resolve: ok(`  SKIPPED: ${reason}\n`) } });
+      await f.run();
+      const done = terminal(f);
+      assert.deepEqual([done.stage, done.result, done.detail], [ending, ending, reason]);
+    });
+
+    it(`Scenario: Given a removed repository whose AVIT ${name}, when close-removed skips it, then the card says so and not that it was closed`, async t => {
+      const f = fixture(t, {
+        cli: {
+          checkout: failed('ERROR: repository svc was not found'),
+          'close-removed': ok(`  SKIPPED: ${reason}\n`),
+        },
+      });
+      await f.run();
+      const done = terminal(f);
+      assert.deepEqual(
+        [done.stage, done.result, done.detail, done.disposition],
+        [ending, ending, reason, undefined],
+      );
+    });
+  }
+});

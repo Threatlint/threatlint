@@ -11,7 +11,8 @@ const {
   MAX_FINDINGS,
   SECRET_COLUMNS,
 } = require('../integration-management.cjs');
-const { hasFpEvidence, structure } = require('../finding-disposition.cjs');
+const { closingDecisionForAll, closingFacts, structure } = require('../finding-disposition.cjs');
+const { field } = require('../reports.cjs');
 const { secretFromBody } = require('../secret-source.cjs');
 const { privateHostsAllowed } = require('../pinned-https.cjs');
 const { activationInput, activationAuth } = require('../connection-activation.cjs');
@@ -51,6 +52,19 @@ function originalReference(body) {
   }
   if (references.length !== 1) return '';
   return references[0];
+}
+
+/** Whether the Original finding of a finding starts with one of these names of a ticket. */
+function isAbout(names, body) {
+  const original = field(body, 'Original finding|Original ID|Original finding ID', {
+    verbatim: true,
+  });
+  return names.includes(
+    original
+      .split(';')[0]
+      .trim()
+      .replace(/^`([^`]+)`$/, '$1'),
+  );
 }
 
 function registerManagementRoutes(app, options = {}) {
@@ -113,7 +127,11 @@ function registerManagementRoutes(app, options = {}) {
       }
     };
   }
-  async function reviewedFinding(req, reportId, findingId, fp = false) {
+  /**
+   * A finding of a saved report. With `ticket`, the names of the ticket that it is to close, it and every other finding
+   * about that ticket have to be allowed to close it (closingDecision).
+   */
+  async function reviewedFinding(req, reportId, findingId, ticket = null) {
     if (
       typeof reportId !== 'string' ||
       !reportId ||
@@ -139,19 +157,17 @@ function registerManagementRoutes(app, options = {}) {
     const matches = located.parsed.findings.filter(item => item.id === findingId);
     if (matches.length !== 1)
       throw new HttpError('Choose one unique finding from the saved report', 409);
-    const finding = matches[0];
-    if (
-      fp &&
-      (canonicalAgentId(located.report.agentId) !== 'appsec-findings-reviewer' ||
-        finding.disposition !== 'FALSE POSITIVE' ||
-        finding.unverified ||
-        !hasFpEvidence(finding.body))
-    )
-      throw new HttpError(
-        'Closure requires a verified FALSE POSITIVE finding with Evidence and Verified Safe Behavior in a Finding Review report',
-        409,
+    if (ticket) {
+      const others = located.parsed.findings.filter(
+        item => item.id !== findingId && isAbout(ticket, item.body),
       );
-    return { report: located.report, finding };
+      const decision = closingDecisionForAll({
+        agentId: canonicalAgentId(located.report.agentId),
+        matches: [...matches, ...others].map(closingFacts),
+      });
+      if (!decision.allowed) throw new HttpError(decision.message, 409);
+    }
+    return { report: located.report, finding: matches[0] };
   }
   function issueIds(connection, raw) {
     const values = typeof raw === 'string' ? raw.split(/[\s,]+/).filter(Boolean) : raw;
@@ -852,18 +868,19 @@ function registerManagementRoutes(app, options = {}) {
         const row = findRow(store, req.params.id),
           connection = store.connection(row.connectionId, { kind: 'tracker' });
         requireTicketActions(connection);
+        // Native references include provider scope. Short repeated finding IDs and unscoped issue numbers never authorize closure.
+        const ticket = [
+          row.reviewReference,
+          row.url,
+          `[${row.reviewReference}](${row.url})`,
+        ].filter(Boolean);
         const { report, finding } = await reviewedFinding(
           req,
           req.body?.reportId,
           req.body?.findingId,
-          true,
+          ticket,
         );
-        const original = originalReference(finding.body);
-        // Native references include provider scope. Short repeated finding IDs and unscoped issue numbers never authorize closure.
-        const exactOrigin =
-          original === row.reviewReference ||
-          original === row.url ||
-          original === `[${row.reviewReference}](${row.url})`;
+        const exactOrigin = ticket.includes(originalReference(finding.body));
         const sameFinding =
           row.generated && row.reportId === report.id && row.findingId === finding.id;
         if (!sameFinding && !exactOrigin)

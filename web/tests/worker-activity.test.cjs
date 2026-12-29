@@ -90,13 +90,6 @@ it('keeps activity private to authenticated profile workers and includes active 
   assert.deepEqual((await f.call('/internal/activity')).body, { busy: false, working: false });
   active = true;
   assert.deepEqual((await f.call('/internal/activity')).body, { busy: true, working: true });
-  active = false;
-  delete process.env.THREATLINT_PROFILE_WORKER;
-  try {
-    assert.equal((await f.call('/internal/activity')).status, 404);
-  } finally {
-    process.env.THREATLINT_PROFILE_WORKER = '1';
-  }
 });
 
 it('keeps detached and cancelling Sidekick jobs busy until their subprocess work settles', async t => {

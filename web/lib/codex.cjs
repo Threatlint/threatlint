@@ -288,11 +288,7 @@ async function runCodex({
           if (lifecycle.settled) return;
           if (code === 0 && completed && !failed && lastMessage.trim())
             return finish(null, lastMessage);
-          const login = /login|auth/i.test(stderr)
-            ? env.THREATLINT_PROFILE_WORKER === '1'
-              ? ' Sign in to Codex again in Settings.'
-              : ' Run `codex login` and retry.'
-            : '';
+          const login = /login|auth/i.test(stderr) ? ' Sign in to Codex again in Settings.' : '';
           finish(new Error(`Codex run did not complete.${login}`));
         },
       });

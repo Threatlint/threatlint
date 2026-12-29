@@ -23,12 +23,10 @@ function registerOrganizationModelRoutes(
   );
 }
 
-/** questions is createModelQuestions()'s in a worker, and null everywhere else: then both are 404. */
+/** questions is createModelQuestions()'s. server.js registers the two in a worker alone. */
 function registerModelQuestionRoutes(app, { questions }) {
-  const notFound = res => res.status(404).json({ error: 'Not found' });
   // Not through handle(): a held request must not keep the worker from being retired.
   app.get('/internal/organization-model/question', async (_req, res) => {
-    if (!questions) return notFound(res);
     const gone = new AbortController();
     res.once('close', () => gone.abort());
     const question = await questions.next(gone.signal);
@@ -37,7 +35,8 @@ function registerModelQuestionRoutes(app, { questions }) {
   });
   app.post('/internal/organization-model/answer', (req, res) => {
     const { id, value, refusal } = req.body || {};
-    if (!questions?.answer(id, { value, refusal })) return notFound(res);
+    if (!questions.answer(id, { value, refusal }))
+      return res.status(404).json({ error: 'Not found' });
     res.json({ ok: true });
   });
 }

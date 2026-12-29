@@ -2101,7 +2101,7 @@ Posts a finished import to ServiceNow.
 
 An AVIT gets the report and its verdict; an ISST or SCTASK record only gets the report.
 
-Writes to ServiceNow. An AVIT whose findings are all false positives is closed; any other AVIT gets a work note and stays open. Closing a code-scanner AVIT runs another model review and can tune Semgrep rules. Earlier ThreatLint report files on the record are replaced. When the import has no findings, an AVIT only gets the report.
+Writes to ServiceNow. An AVIT whose findings are all false positives is closed, when the import saved each of them once and with its proof; any other AVIT gets a work note and stays open. An AVIT to close that is already closed is skipped, with the reason in `detail`. Closing a code-scanner AVIT runs another model review and can tune Semgrep rules. Earlier ThreatLint report files on the record are replaced. When the import has no findings, an AVIT only gets the report.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -2136,7 +2136,7 @@ Writes to ServiceNow. An AVIT whose findings are all false positives is closed; 
 | 200 | `ok` and `actions`, one per record with `number`, `action`, `detail` and, for AVITs, `disposition` and `closed`. With several AVITs a failed one is listed with `error`. `ok` is `false`, still with status 200, when one failed or a false positive was not closed. |
 | 400 | The post is not confirmed, names no record or a wrong one, sends both `number` and `avit`, or has no ServiceNow credentials. |
 | 404 | The import or its report is gone. `avit_unreadable` or `review_ticket_unreadable`: the record cannot be read in ServiceNow. |
-| 409 | Triage is not done, an upload is running, there is no PDF report for an AVIT, or the verdicts are only in the report. The report has no finding to summarize, the same report is already being attached, no copy of it can be attached, or ServiceNow has several possible ISST tables. `record_in_review_set`: a running review set holds the record. `avit_review_blocked`: the code-scanner review was blocked. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended. |
+| 409 | A false positive of the import may not close anything: the import has its id more than once, or was saved before a proof was required. Triage is not done, an upload is running, there is no PDF report for an AVIT, or the verdicts are only in the report. The report has no finding to summarize, the same report is already being attached, no copy of it can be attached, or ServiceNow has several possible ISST tables. `record_in_review_set`: a running review set holds the record. `avit_review_blocked`: the code-scanner review was blocked. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended. |
 | 412 | A code-scanner false positive has no supported provider. |
 | 500 | The one-page summary could not be generated. Nothing was posted. |
 | 502 | ServiceNow or the code-scanner review refused or failed. `step` names the ServiceNow step. |
@@ -2175,7 +2175,7 @@ Writes to the tracker. DefectDojo gets the report files, a note and the status; 
 | 200 | `ok`, `tool` and `actions`, one per reference with `reference`, `disposition`, `action`, `closed` and `detail`. With several references a failed one is listed with `error`. `ok` is `false` when one failed or a false positive was not closed. |
 | 400 | The post is not confirmed, the tool is unknown, references are missing or not valid, or `reportUrl` is not an `https://` link. |
 | 404 | The import or its report is gone. `finding_unreadable`: the finding cannot be read in the tool. |
-| 409 | Triage is not done, the verdicts are only in the report, or DefectDojo has no PDF report to attach or no finding to summarize. `record_in_review_set`: a running review set holds the finding. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended. |
+| 409 | A false positive of the import may not close anything: the import has its id more than once, or was saved before a proof was required. Triage is not done, the verdicts are only in the report, or DefectDojo has no PDF report to attach or no finding to summarize. `record_in_review_set`: a running review set holds the finding. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended. |
 | 412 | The tool is not connected. |
 | 500 | The one-page summary for DefectDojo could not be generated. |
 | 502 | The tool refused the request, failed or could not be reached. |
@@ -2376,7 +2376,7 @@ Writes to the tracker. For a Semgrep false positive in DefectDojo it also checks
 | 200 | `ok`, `reference`, `disposition`, `outcome` (`reference`, `disposition`, `attachments`, `closed` and `url`; empty when the result could not be read), `lines` (what was done, as text) and `recorded` (whether the review set logged it). |
 | 400 | The post is not confirmed, the tool or reference is not valid, the report is not a Finding Review or has no such finding or verdict, or `reportUrl` is not an `https://` link. |
 | 404 | The report is unknown. |
-| 409 | DefectDojo has no PDF report to attach. `record_in_review_set`: a running review set holds the finding. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended. |
+| 409 | The report calls the finding a false positive and may not close it: another finding for the reference is not a proven false positive, the finding id is there more than once, the dispositions conflict, or the review left an open question. DefectDojo has no PDF report to attach. `record_in_review_set`: a running review set holds the finding. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended. |
 | 412 | The tool is not connected. |
 | 502 | The post failed, or the source for Semgrep tuning could not be checked out. |
 
@@ -2398,9 +2398,9 @@ For SonarQube it also names the issue and server you must send back.
 | Status | Answer |
 | --- | --- |
 | 200 | `scanner`, and for SonarQube also `issue` and `server`. |
-| 400 | The report is not a Finding Review, or the finding is not a false positive. |
+| 400 | The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question. |
 | 404 | The report or finding is unknown. |
-| 409 | No exact SonarQube issue is recorded, or a working copy does not say which scanner the finding came from. |
+| 409 | The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. No exact SonarQube issue is recorded, or a working copy does not say which scanner the finding came from. |
 | 412 | SonarQube is not connected. |
 
 ### `POST /api/triage/scanner-tuning`
@@ -2433,9 +2433,9 @@ For SonarQube it adds a comment and marks the issue false positive or the hotspo
 | Status | Answer |
 | --- | --- |
 | 200 | `scanner` and `action`. SonarQube adds `reference`, `closed` and `note`; the others add `detail` and `expires`, with `content` and `filename` when a policy file was prepared, and `appliedLocally` for Trivy and MobSF. MobSF answers `action` `not-saved` when the workspace has no matching file. |
-| 400 | The change is not confirmed. The report is not a Finding Review, or the finding is not a false positive. |
+| 400 | The change is not confirmed. The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question. |
 | 404 | The report or finding is unknown. `finding_unreadable`: SonarQube has no such issue, or the token cannot read it. |
-| 409 | The finding has no exact rule and file, a working copy does not say which scanner it came from, the SonarQube issue or server is not the confirmed one, or the scanner is not supported here. `record_in_review_set`: a running review set holds the issue. |
+| 409 | The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. The finding has no exact rule and file, a working copy does not say which scanner it came from, the SonarQube issue or server is not the confirmed one, or the scanner is not supported here. `record_in_review_set`: a running review set holds the issue. |
 | 412 | SonarQube is not connected. |
 | 502 | SonarQube refused the request, failed or could not be reached. |
 
@@ -2483,7 +2483,7 @@ Closes the AVIT that a false positive refers to, with the report attached.
 
 The AVIT number is read from the finding.
 
-Writes to ServiceNow at once: this route has no `confirm` field, so ask the user first. It replaces earlier ThreatLint report files, adds a work note and closes the AVIT. For a code-scanner AVIT it runs another model review, which can tune Semgrep rules and can end with a different verdict.
+Writes to ServiceNow at once: this route has no `confirm` field, so ask the user first. It replaces earlier ThreatLint report files, adds a work note and closes the AVIT. An AVIT that is already closed is skipped: nothing is attached or changed. For a code-scanner AVIT it runs another model review, which can tune Semgrep rules and can end with a different verdict.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -2511,10 +2511,10 @@ Writes to ServiceNow at once: this route has no `confirm` field, so ask the user
 
 | Status | Answer |
 | --- | --- |
-| 200 | `avit`, `disposition`, `action` (`closed`, or `close not applied` when ServiceNow kept it open), `closed` and `attachments`; usually also `url`, `state` and `substate`. A code-scanner AVIT returns `detail` and `tuned` instead of those. |
-| 400 | The report is not a Finding Review, or the finding is not a false positive, or it does not name exactly one AVIT. Also when there are no ServiceNow credentials or a model setting is not valid. |
+| 200 | `avit`, `disposition`, `action` (`closed`, or `close not applied` when ServiceNow kept it open, or `skipped` when it was already closed, with the reason in `detail`), `closed` and `attachments`; usually also `url`, `state` and `substate`. A code-scanner AVIT returns `detail` and `tuned` instead of those. |
+| 400 | The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question, or it does not name exactly one AVIT. Also when there are no ServiceNow credentials or a model setting is not valid. |
 | 404 | The report or finding is unknown. `avit_unreadable`: the AVIT cannot be read in ServiceNow. |
-| 409 | The PDF report is missing, or the report has no finding to summarize. `record_in_review_set`: a running review set holds the AVIT. `avit_review_blocked`: the code-scanner review was blocked. |
+| 409 | The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. The PDF report is missing, or the report has no finding to summarize. `record_in_review_set`: a running review set holds the AVIT. `avit_review_blocked`: the code-scanner review was blocked. Also when the AVIT changed during that review. |
 | 412 | A code-scanner AVIT has no supported provider. |
 | 500 | The one-page summary could not be generated. Nothing was posted. |
 | 502 | ServiceNow or the code-scanner review refused or failed. `step` names the ServiceNow step. |
@@ -2557,9 +2557,10 @@ Reads from Semgrep and changes nothing. It searches at most the first 2,000 open
 | Status | Answer |
 | --- | --- |
 | 200 | `deployment` (`slug`, `name`) and `matches`, each with `id`, `rule`, `path`, `line`, `ref`, `state` and `url`. |
-| 400 | The report is not a Finding Review, or the finding is not a false positive, or `target` is not valid. The token cannot access `deployment`, or it can access several and none is chosen. |
+| 400 | The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question, or `target` is not valid. The token cannot access `deployment`, or it can access several and none is chosen. |
 | 403 | The Semgrep token in Parameter Store cannot be read. |
 | 404 | The report or finding is unknown. |
+| 409 | The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. |
 | 412 | No Semgrep token is configured, or the configured AWS region is not valid. |
 | 502 | Semgrep refused the request, failed or could not be reached. |
 | 503 | The Semgrep token is in Parameter Store and the AWS CLI is not installed. |
@@ -2605,10 +2606,10 @@ Writes to Semgrep at once: this route has no `confirm` field, so ask the user fi
 | Status | Answer |
 | --- | --- |
 | 200 | `deployment`, `triaged` (how many changed) and `issueIds`. |
-| 400 | The report is not a Finding Review, or the finding is not a false positive, `target` is not valid, or more than 50 matching ids are sent. The token cannot access `deployment`, or it can access several and none is chosen. |
+| 400 | The report is not a Finding Review, or the finding, or another one for the same AVIT or SonarQube issue, is not a false positive or its review left an open question, `target` is not valid, or more than 50 matching ids are sent. The token cannot access `deployment`, or it can access several and none is chosen. |
 | 403 | The Semgrep token in Parameter Store cannot be read. |
 | 404 | The report or finding is unknown. |
-| 409 | None of the ids still match. `record_in_review_set`: a running review set holds the finding's AVIT. |
+| 409 | The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. None of the ids still match. `record_in_review_set`: a running review set holds the finding's AVIT. |
 | 412 | No Semgrep token is configured, or the configured AWS region is not valid. |
 | 502 | Semgrep refused the request, failed or could not be reached. |
 | 503 | The Semgrep token is in Parameter Store and the AWS CLI is not installed. |
@@ -5706,7 +5707,7 @@ On the desktop `members` is always empty and `manageMembers` always false: use G
 
 | Status | Answer |
 | --- | --- |
-| 200 | `role`, `permissions` (`read`, `review`, `manageFindings`, `manageSettings`, `manageMembers`), `roles` and `members`. The desktop adds `explanation` (why you may only view, or null) and `local`: true. |
+| 200 | `role`, `permissions` (`read`, `review`, `manageFindings`, `manageSettings`, `manageMembers`), `roles`, `members` and `capabilities` (`terminal`, `loopbackModels`, `manualBrowser`, `parameterStore`). The desktop adds `explanation` (why you may only view, or null) and `local`: true. |
 | 401 | Hosted web app only: nobody is signed in, or you are no longer a member of the company. |
 | 409 | Hosted web app only: with organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. |
 | 503 | Hosted web app only: `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. |
@@ -5735,7 +5736,7 @@ Only an administrator can, also while the organization is suspended. A review th
 | --- | --- |
 | 200 | The same answer as GET /api/organization-model. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. |
+| 403 | `forbidden`: the team library says that you are not an administrator. |
 | 409 | `organization_changed`: another organization is open in this session, or none. `paused`: GitHub does not confirm now that you are a member. `library_outdated`: the team library is too old for this. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
 | 503 | `list_not_read`: it was ended and only the state could not be read again. `access_unknown` or `library_unavailable`: the team library could not be reached. |
@@ -5797,7 +5798,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 400 | A field is missing or not valid. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -5844,7 +5845,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 400 | A field is missing or not valid. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -5883,7 +5884,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | 200 | `models` (at most 2000 objects with `id` and `name`) and `manual`. The key is never returned. |
 | 400 | A field is missing or not valid. `not_listed`: the service gave no list for this key and address. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -5914,7 +5915,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | --- | --- |
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -5945,7 +5946,7 @@ To allow it needs a sign-in with GitHub of the last 8 hours that the server stil
 | --- | --- |
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -5987,7 +5988,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | --- | --- |
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -6010,7 +6011,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | --- | --- |
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -6037,7 +6038,7 @@ Tells who is signed in with the session cookie, and what they may do.
 
 | Status | Answer |
 | --- | --- |
-| 200 | `user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role` and `permissions`; also `explanation` for a viewer, or when the organization is suspended, and `organizations`: `supabase` with organizations in Supabase. |
+| 200 | `user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role`, `permissions` and `capabilities` (as in GET /api/access); also `explanation` for a viewer, or when the organization is suspended, and `organizations`: `supabase` with organizations in Supabase. |
 | 401 | Nobody is signed in. With organizations in Supabase, `access_ended`: your access to the organization of this session ended in the last ten minutes, and `error` names it. |
 | 409 | With organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. `user` has your `id`. |
 | 503 | `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. `user` has your `id` then. |
@@ -6311,7 +6312,7 @@ Someone who becomes a viewer has their Workbench stopped, with the reviews it wa
 
 | Status | Answer |
 | --- | --- |
-| 200 | The same answer as GET /api/access, after the change. |
+| 200 | The same answer as GET /api/access without `capabilities`, after the change. |
 | 400 | The member or role is not valid, both `subject` and `userId` were sent, or the body has another field. |
 | 401 | Nobody is signed in, or you are no longer a member of the company. |
 | 403 | You are not a company administrator. |
@@ -6331,7 +6332,7 @@ Removes the membership at the sign-in provider and stops the running reviews of 
 
 | Status | Answer |
 | --- | --- |
-| 200 | The same answer as GET /api/access, after the change. When you remove yourself: `removed` and `signedOut`, both true, and `saved`: false with a `warning` when the database has not confirmed it yet. |
+| 200 | The same answer as GET /api/access without `capabilities`, after the change. When you remove yourself: `removed` and `signedOut`, both true, and `saved`: false with a `warning` when the database has not confirmed it yet. |
 | 400 | The subject is malformed. |
 | 401 | Nobody is signed in, or you are no longer a member of the company. |
 | 403 | You are not a company administrator. |

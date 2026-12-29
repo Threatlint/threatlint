@@ -121,9 +121,12 @@ def _record(instance: str, token: str, avit: str) -> dict:
         raise ResolveError(f"{avit} returned an unexpected sys_id")
     fields = sn._flatten(row)
     members = sn.view_members(instance, token, [avit])
+    state = row.get("state")
     return {
         "sys_id": sys_id,
         "fields": fields,
+        # The stored state beside its display value: a renamed or translated choice still says closed by its value.
+        "state_value": state.get("value") if isinstance(state, dict) else state,
         "context": sn.avit_context(fields, sn.field_labels(instance, token)),
         "references": {},
         "in_view": None if members is None else avit in members,
@@ -135,6 +138,13 @@ def _false_positive_choices() -> tuple[str, str]:
     return os.environ.get("THREATLINT_SNOW_FP_STATE") or CLOSED_STATE, os.environ.get(
         "THREATLINT_SNOW_FP_SUBSTATE"
     ) or CLOSED_SUBSTATE
+
+
+def _is_closed(record: dict) -> bool:
+    """Whether an AVIT that _record read is closed, by its stored state or by the state ServiceNow shows."""
+    closed_value = _false_positive_choices()[0]
+    states = (record.get("state_value"), record.get("fields", {}).get("state"))
+    return any(is_closed_state(state, closed_value) for state in states)
 
 
 def _shown(value: str) -> str:
@@ -151,7 +161,7 @@ def closing_skip(avit: str, before: dict, after: dict) -> tuple[str, str]:
     sys_id, state, substate and sys_updated_on between the two reads."""
     fields = after.get("fields", {})
     state = fields.get("state", "")
-    if is_closed_state(state, _false_positive_choices()[0]):
+    if _is_closed(after):
         notes = fields.get("work_notes", "") + "\n" + fields.get("close_notes", "")
         hint = (
             f" If its Semgrep finding still needs triage, run `threatlint avit semgrep {avit}`."
@@ -1053,7 +1063,7 @@ def cmd_semgrep(args) -> int:
     instance, token = _session(args)
     record = _record(instance, token, avit)
     notes = record["fields"].get("work_notes", "") + "\n" + record["fields"].get("close_notes", "")
-    if record["fields"].get("state", "").lower() != "closed" or THREATLINT_FP_CLOSURE not in notes:
+    if not _is_closed(record) or THREATLINT_FP_CLOSURE not in notes:
         raise ResolveError(
             f"{avit} is not closed as a false positive by Threatlint; run `avit resolve` with a report instead"
         )

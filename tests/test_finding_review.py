@@ -64,6 +64,17 @@ def test_proven_fp_is_unchanged_and_does_not_gain_unverified_flag():
     assert not avit_report.verdict_for(section(), AVIT).get("unverified")
 
 
+@pytest.mark.parametrize(
+    ("status", "disposition"),
+    [("UNVERIFIED — runtime not inspected", "TRUE POSITIVE"), ("NOT RUN", "FALSE POSITIVE")],
+)
+@pytest.mark.parametrize("verdict_for", [avit_report.verdict_for, integration_verdict])
+def test_an_unverified_validation_status_keeps_a_proven_fp_open(verdict_for, status, disposition):
+    parsed = verdict_for(section(proof=f"**Validation status**: {status}\n{PROOF}"), AVIT)
+    assert parsed["disposition"] == disposition
+    assert bool(parsed.get("unverified")) is (disposition == "TRUE POSITIVE")
+
+
 def test_generic_integration_uses_same_conservative_default():
     parsed = integration_verdict(section(reference="DOJO-123", proof=""), "DOJO-123")
     assert parsed["disposition"] == "TRUE POSITIVE" and parsed["unverified"]

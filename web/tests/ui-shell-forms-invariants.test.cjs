@@ -336,6 +336,31 @@ describe('Feature: the false-positive dialog pre-fills, searches and reports in 
   );
 
   it(
+    'Scenario: Given an AVIT that is already closed, when closing it is confirmed, then the ' +
+      'status says it was skipped and why, and the button stays locked',
+    async () => {
+      const detail = 'AVIT0000001 is already closed in ServiceNow (state Closed).';
+      const answers = {
+        '/api/servicenow/close-false-positive': {
+          avit: 'AVIT0000001',
+          action: 'skipped',
+          attachments: [],
+          closed: true,
+          detail,
+        },
+      };
+      const report = fpReport([['FR-2', SEMGREP_BODY]]);
+      const f = await openFpReport(report, { answers, confirm: true, snowSaved: SNOW });
+      buttonIn(f.node('report-findings'), 'Close FP & tune Semgrep…').click();
+      f.node('fp-close-avit').click();
+      await f.flush();
+      assert.equal(f.node('fp-snow-status').textContent, `Skipped. ${detail}`);
+      assert.equal(f.node('fp-snow-status').className, 'field-note small fp-status-warn');
+      assert.equal(f.node('fp-close-avit').disabled, true);
+    },
+  );
+
+  it(
     'Scenario: Given a configured ServiceNow, when closing the AVIT is confirmed and ServiceNow ' +
       'keeps it open, then the saved-session credentials are posted, the status warns and the ' +
       'button unlocks',
