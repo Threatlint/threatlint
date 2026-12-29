@@ -88,6 +88,13 @@ it('keeps activity private to authenticated profile workers and includes active 
   assert.equal((await f.call('/internal/activity', { secret: null })).status, 403);
   assert.equal((await f.call('/internal/activity', { secret: 'forged' })).status, 403);
   assert.deepEqual((await f.call('/internal/activity')).body, { busy: false, working: false });
+  // A workspace whose folder is gone, without which the gateway could never stop this worker.
+  const repoPath = path.join(f.root, 'gone');
+  fs.mkdirSync(repoPath);
+  const opened = await f.call('/api/session/local', { method: 'POST', json: { repoPath } });
+  assert.equal(opened.status, 200);
+  fs.rmdirSync(repoPath);
+  assert.deepEqual((await f.call('/internal/activity')).body, { busy: false, working: false });
   active = true;
   assert.deepEqual((await f.call('/internal/activity')).body, { busy: true, working: true });
 });

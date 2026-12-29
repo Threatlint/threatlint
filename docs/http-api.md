@@ -5536,7 +5536,7 @@ Reads from the team library. When nothing is connected and you may connect, GitH
 
 | Status | Answer |
 | --- | --- |
-| 200 | `organization`, `available`, `link` (null when nothing is connected), `mayChange` and `app`; on the hosted web app also `places`, how many people the server has room for at a time. |
+| 200 | `organization`, `available`, `link` (null when nothing is connected), `mayChange` and `app`. |
 | 400 | `invalid_organization`: this is not the id of an organization. |
 | 403 | `not_member`: you have no access to this organization. |
 | 409 | `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
@@ -6075,7 +6075,7 @@ Needs the header `Authorization`: `Bearer` and an access token of the sign-in pr
 | 200 | `user`, `role` and `permissions`, and the session cookie `threatlint_session`. |
 | 401 | The access token is missing or not valid, or the identity cannot be verified. |
 | 403 | The sign-in type is not allowed, the token is a machine token or lacks the `openid` scope, or you do not belong to the organization. `organization_sign_in_off`: this web app has its organizations in Supabase; sign in without one, then open it. |
-| 429 | Too many sign-ins: after 100 sign-in attempts from one address in 15 minutes, or while 4 sign-ins are already running. |
+| 429 | Too many sign-ins: after 100 sign-in attempts from one address in 15 minutes. |
 | 503 | `organization_management_unavailable`: the sign-in provider cannot be asked now. `database_unavailable`: the session could not be recorded. |
 
 ### `POST /auth/logout`
@@ -6167,7 +6167,7 @@ Needs the header `Authorization`: `Bearer` and an access token of the sign-in pr
 | 403 | The sign-in type is not allowed, or `invitation_sign_in_again`: the session is not the personal one of this account. |
 | 409 | `profile_changed`: another person is signed in than `X-Threatlint-Profile` names. `organizations_moved`: this web app has its organizations in Supabase; use the endpoints under /api/shared-library. |
 | 410 | The invitation is no longer valid, or the token is missing or malformed. |
-| 429 | More than 100 such requests in 15 minutes, or too many sign-ins: after 100 sign-in attempts from one address in 15 minutes, or while 4 sign-ins are already running. |
+| 429 | More than 100 such requests in 15 minutes, or too many sign-ins: after 100 sign-in attempts from one address in 15 minutes. |
 | 503 | `organization_management_unavailable`, `invitation_store_unavailable` or `database_unavailable`: try again later. |
 
 ### `GET /api/access/invitations`

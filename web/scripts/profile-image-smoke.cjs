@@ -24,7 +24,6 @@ async function main() {
       directory,
       namespace,
       mode: 'docker',
-      maxWorkers: 1,
       image: process.env.THREATLINT_PROFILE_IMAGE || 'threatlint-profile:local',
       sweepIntervalMs: 0,
     });
@@ -88,14 +87,16 @@ async function main() {
   }
   try {
     await inspect(users[0], 'ci-profile-a');
-    await inspect(users[1], 'ci-profile-b'); // Capacity pressure must safely evict A and preserve its volume.
+    await inspect(users[1], 'ci-profile-b'); // Beside A, which keeps running.
+    assert.deepEqual(manager.runningIds().sort(), users.map(({ id }) => id).sort());
+    assert.equal(await manager.stopProfile(users[0].id), true); // A's volume stays.
     await inspect(users[0], null, 'ci-profile-a');
     await manager.close();
     manager = makeManager();
     await inspect(users[0], null, 'ci-profile-a');
     await inspect(users[1], null, 'ci-profile-b');
     process.stdout.write(
-      'Docker profiles reject unauthenticated access, isolate settings, and preserve them across eviction and worker-manager restart.\n',
+      'Docker profiles reject unauthenticated access, isolate settings, run side by side, and keep their settings across a stop and a worker-manager restart.\n',
     );
   } finally {
     await manager.close();

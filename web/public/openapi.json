@@ -39939,7 +39939,7 @@
         ],
         "responses": {
           "200": {
-            "description": "`organization`, `available`, `link` (null when nothing is connected), `mayChange` and `app`; on the hosted web app also `places`, how many people the server has room for at a time.",
+            "description": "`organization`, `available`, `link` (null when nothing is connected), `mayChange` and `app`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -40038,10 +40038,6 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
-                    },
-                    "places": {
-                      "type": "integer",
-                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -40217,10 +40213,6 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
-                    },
-                    "places": {
-                      "type": "integer",
-                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -40389,10 +40381,6 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
-                    },
-                    "places": {
-                      "type": "integer",
-                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -40553,10 +40541,6 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
-                    },
-                    "places": {
-                      "type": "integer",
-                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -41621,7 +41605,7 @@
             "description": "The sign-in type is not allowed, the token is a machine token or lacks the `openid` scope, or you do not belong to the organization. `organization_sign_in_off`: this web app has its organizations in Supabase; sign in without one, then open it."
           },
           "429": {
-            "description": "Too many sign-ins: after 100 sign-in attempts from one address in 15 minutes, or while 4 sign-ins are already running."
+            "description": "Too many sign-ins: after 100 sign-in attempts from one address in 15 minutes."
           },
           "503": {
             "description": "`organization_management_unavailable`: the sign-in provider cannot be asked now. `database_unavailable`: the session could not be recorded."
@@ -41950,7 +41934,7 @@
             "description": "The invitation is no longer valid, or the token is missing or malformed."
           },
           "429": {
-            "description": "More than 100 such requests in 15 minutes, or too many sign-ins: after 100 sign-in attempts from one address in 15 minutes, or while 4 sign-ins are already running."
+            "description": "More than 100 such requests in 15 minutes, or too many sign-ins: after 100 sign-in attempts from one address in 15 minutes."
           },
           "503": {
             "description": "`organization_management_unavailable`, `invitation_store_unavailable` or `database_unavailable`: try again later."

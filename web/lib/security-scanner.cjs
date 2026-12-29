@@ -13,6 +13,7 @@ const { runCli } = require('./python-cli.cjs');
 const { OWN_WORK, sameScope } = require('./work-scope.cjs');
 const { requireRepository } = require('./working-copies.cjs');
 const { discardFolder } = require('./remove-folder.cjs');
+const { folderKey } = require('./repo-store.cjs');
 
 const LIMIT = 25;
 const FIX_RULES = new Set(['TL-DEBUG-ENABLED', 'TL-PY-YAML', 'TL-TLS-VERIFY-OFF']);
@@ -45,7 +46,7 @@ function createSecurityScanner({
   const repoFor = session => fs.realpathSync(session.repoPath);
   const checkIdle = session => {
     if (closed) throw new HttpError('Security scanner is closing', 503);
-    if (active.has(repoFor(session)) || isSessionBusy(session.id))
+    if (active.has(folderKey(session.repoPath)) || isSessionBusy(session.id))
       throw new HttpError(
         'This repository has an active scan, fix, or review; wait for it to finish',
         409,
@@ -290,7 +291,7 @@ function createSecurityScanner({
         .map(shown),
     isBusy: sessionId => {
       const session = store.sessions.get(sessionId);
-      return !!session && active.has(repoFor(session));
+      return !!session && active.has(folderKey(session.repoPath));
     },
     cancel(id) {
       scanFor(id);

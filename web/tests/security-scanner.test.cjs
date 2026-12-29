@@ -110,6 +110,32 @@ test('session repo changes and active reviews reject fix execution', async t => 
   await assert.rejects(scanner.propose(id, { findingId: 'finding' }), /repository changed/);
 });
 
+test('a workspace whose folder is gone is busy only with a scan of that folder', async t => {
+  let release;
+  const { scanner, store } = fixture(t, {
+    cli: () =>
+      new Promise(resolve => {
+        release = () => resolve({ code: 1, stderr: '', stdout: '' });
+      }),
+  });
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-gone-test-'));
+  t.after(() => {
+    release();
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+  for (const id of ['one', 'two']) {
+    fs.mkdirSync(path.join(folder, id));
+    store.sessions.set(id, { id, repoPath: path.join(folder, id) });
+  }
+  const { id } = scanner.start({ sessionId: 'one' });
+  for (const name of ['one', 'two']) fs.rmdirSync(path.join(folder, name));
+  const busy = () => [...store.sessions.keys()].filter(name => scanner.isBusy(name));
+  assert.deepEqual(busy(), ['one']);
+  release();
+  await ended(scanner, id);
+  assert.deepEqual(busy(), []);
+});
+
 test('shutdown aborts and drains a native scanner before resolving', async t => {
   let release, observedSignal;
   const { scanner } = fixture(t, {

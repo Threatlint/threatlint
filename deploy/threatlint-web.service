@@ -23,6 +23,8 @@ TimeoutStopSec=90
 KillMode=mixed
 UMask=0077
 LimitCORE=0
+# Each running profile has a Docker client in this unit: the number of people is not limited here.
+TasksMax=infinity
 StateDirectory=threatlint-web
 StateDirectoryMode=0700
 NoNewPrivileges=true

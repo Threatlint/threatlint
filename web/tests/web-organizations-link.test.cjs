@@ -45,7 +45,9 @@ function linked(t, { answer = () => null, connect, service, timings } = {}) {
           release: isOver => seen.released.push(Boolean(isOver)),
           async query(query) {
             seen.queries.push({ ...query, pool: name });
-            return { rows: [{ result: (await answer(query, name)) ?? null }] };
+            const result = (await answer(query, name)) ?? null;
+            // access() asks for many in one statement.
+            return { rows: [query.values[0]].flat().map(() => ({ result })) };
           },
         };
       },
@@ -236,16 +238,99 @@ describe('Feature: a call of the project', () => {
     assert.equal(seen.logs.length, 1);
   });
 
-  it('Scenario: Given a connection that is free too late, when access is asked for, then the query is not sent and the connection is kept', async t => {
+  it('Scenario: Given connections that are slow to come, when access is asked for, then its time limit begins with the connection, and a caller whose own time is over is not answered', async t => {
     const { link, seen } = linked(t, {
       timings: { accessMs: 120 },
       connect: () => new Promise(resolve => setTimeout(resolve, 100)),
+      answer: () => ({ access: 'lost' }),
     });
-    assert.deepEqual(await failed(link.forPerson(ALICE).access('org_a')), [
-      'unavailable',
-      'timeout',
-    ]);
-    assert.deepEqual([seen.queries.length, seen.released], [0, [false]]);
+    const alice = link.forPerson(ALICE);
+    assert.deepEqual(await alice.access('org_a'), { access: 'lost' });
+    assert.equal(seen.queries[0].query_timeout, 120);
+    const late = alice.invoke('threatlint-github', { action: 'status' }, { timeout: 120 });
+    assert.deepEqual(await failed(late), ['unavailable', 'timeout']);
+    assert.deepEqual([seen.queries.length, seen.released], [1, [false, false]]);
+  });
+
+  /** A link whose database answers each person with their own number, after answerMs. seen.inUse: connections. */
+  function crowded(t, { answerMs = 0, timings, connect = () => {} } = {}) {
+    const seen = { statements: [], inUse: 0 };
+    const access = values => values[0].map(result => ({ result }));
+    const link = createProjectLink({
+      ...{ config: CONFIG, timings, fetchImpl: assert.fail },
+      createPool: ({ max }) => ({
+        on() {},
+        async connect() {
+          assert.ok((seen.inUse += 1) <= max, 'nobody waits inside the pool');
+          try {
+            await connect(seen);
+          } catch (error) {
+            seen.inUse -= 1;
+            throw error;
+          }
+          return {
+            ...{ on() {}, removeListener() {}, release: () => (seen.inUse -= 1) },
+            async query({ values }) {
+              seen.statements.push(values);
+              await new Promise(resolve => setTimeout(resolve, answerMs));
+              return { rows: max === 2 ? access(values) : [{ result: values[0] }] };
+            },
+          };
+        },
+        end: async () => {},
+      }),
+    });
+    t.after(() => link.close());
+    const people = Array.from({ length: 1200 }, (_, n) => String(1000001 + n));
+    return { link, seen, people };
+  }
+
+  it('Scenario: Given 1200 people and two slow connections, when access is asked for all of them at once, then each gets their own answer, in statements of at most 500', async t => {
+    const { link, seen, people } = crowded(t, {
+      answerMs: 60,
+      timings: { accessMs: 70, accessWaitMs: 1000 },
+    });
+    const answers = await Promise.all(people.map(person => link.forPerson(person).access('org_a')));
+    assert.deepEqual(answers, people);
+    assert.ok(seen.statements.length <= 4, `${seen.statements.length} statements`);
+    assert.ok(seen.statements.every(([actors]) => actors.length <= 500));
+    assert.equal(seen.inUse, 0);
+  });
+
+  it('Scenario: Given 200 people whose calls need longer together than a new connection may take, when they call at once, then none is refused', async t => {
+    const { link, seen, people } = crowded(t, { answerMs: 5, timings: { connectMs: 30 } });
+    const some = people.slice(0, 200);
+    const calls = some.map(person =>
+      link.forPerson(person).rpc('threatlint_members', { p_org: 'org_a' }),
+    );
+    assert.deepEqual(await Promise.all(calls), some);
+    assert.deepEqual([seen.statements.length, seen.inUse], [200, 0]);
+  });
+
+  it('Scenario: Given a database that refuses the second connection, when many ask, then the first one answers them all, and with none everybody is told at once', async t => {
+    let isDown = false;
+    const { link, people } = crowded(t, {
+      connect({ inUse }) {
+        if (inUse > 1 || isDown) throw failure('53300');
+      },
+    });
+    const ask = () => people.slice(0, 5).map(person => link.forPerson(person).access('org_a'));
+    assert.deepEqual(await Promise.all(ask()), people.slice(0, 5));
+    isDown = true;
+    for (const said of await Promise.all(ask().map(failed)))
+      assert.deepEqual(said, ['unavailable', '53300']);
+  });
+
+  it('Scenario: Given connections that all hang, when one more person asks, then they are told after the time to wait, and nothing is sent for them', async t => {
+    const { link, seen, people } = crowded(t, { answerMs: 300, timings: { accessWaitMs: 50 } });
+    const [first, second, third] = people.map(link.forPerson);
+    const held = [first.access('org_a')];
+    await until(() => seen.statements.length === 1, 'the first statement');
+    held.push(second.access('org_a'));
+    await until(() => seen.statements.length === 2, 'the second statement');
+    assert.deepEqual(await failed(third.access('org_a')), ['unavailable', 'timeout']);
+    await Promise.all(held);
+    assert.deepEqual([seen.statements.length, seen.inUse], [2, 0]);
   });
 
   it('Scenario: Given a link that closes, when it is called again, then nothing is sent', async t => {

@@ -76,6 +76,7 @@ const {
   BUCKET,
 } = require('./supabase-pg.cjs');
 const {
+  accessStatement,
   statementOf,
   WEB_CHANGES,
   WEB_FUNCTIONS,
@@ -3395,19 +3396,23 @@ given(
   'the web app, when it asks what a person may do in an organization, then it hears of every change at once, and one who is not in hears nothing of it',
   async side => {
     const { alice, acme, link, actors } = await linkedWith(side, { joined: [BOB_GITHUB] });
-    const access = async (person, org = acme.id) => {
-      const [{ result }] = await side.gatewayQuery(
-        statementOf('access', person.githubId, { p_org: org }),
-      );
-      return side.note('access', result);
+    /** As the gateway asks: for several people and organizations in one statement. */
+    const accesses = async (...asked) => {
+      const questions = asked.map(([{ githubId }, org = acme.id]) => ({ githubId, org }));
+      const rows = await side.gatewayQuery(accessStatement(questions));
+      return rows.map(({ result }) => side.note('access', result));
     };
+    const access = async (...asked) => (await accesses(asked))[0];
     const named = { slug: 'acme', name: 'Acme' };
     const as = (role, suspended = false) => ({ access: 'member', role, suspended, ...named });
     assert.deepEqual(await access(ALICE_GITHUB), as('administrator'));
     assert.deepEqual(await access(BOB_GITHUB), as('administrator'));
     assert.ok(link && actors.length);
-    for (const [person, org] of [[CAROL_GITHUB], [ALICE_GITHUB, NO_ORG], [ALICE_GITHUB, null]])
-      assert.deepEqual(await access(person, org), { access: 'lost' });
+    const lost = { access: 'lost' };
+    assert.deepEqual(
+      await accesses([CAROL_GITHUB], [BOB_GITHUB], [ALICE_GITHUB, NO_ORG], [ALICE_GITHUB]),
+      [lost, as('administrator'), lost, as('administrator')],
+    );
 
     await join(side, alice, acme, CAROL_GITHUB, 'viewer', { accept: false });
     assert.deepEqual(await access(CAROL_GITHUB), { access: 'not_accepted', ...named });
