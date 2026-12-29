@@ -16,13 +16,15 @@
  * page it was confirmed (the Workbench refuses it otherwise). A review whose update is already on
  * the AVIT (alreadyUpdated) offers only Discard. The panel is hidden while nothing is kept; when
  * its last item goes while it had focus, the page's focusFallback() moves focus out of it.
- * Every value from the Workbench is set as text.
+ * Any number may be kept: the newest PAGE show, with the one being retried, and Show more adds the
+ * next PAGE. Every value from the Workbench is set as text.
  */
 (() => {
   'use strict';
   const { el, button } = window.ThreatlintKernel;
   const DATE_TIME = { dateStyle: 'medium', timeStyle: 'short' };
   const DATE = { dateStyle: 'medium' };
+  const PAGE = 100;
   const UNAVAILABLE = 'Retry update and Discard are available when the Workbench is connected.';
 
   const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -64,6 +66,7 @@
       focusFallback = () => {},
     } = options;
     let items = [],
+      shown = PAGE,
       reported = null, // the retry the Workbench last reported in progress
       started = null, // the retry this page asked for, until it ends
       progress = { id: null, detail: '' };
@@ -86,7 +89,14 @@
     const list = el('ul', 'fp-pending-list');
     list.id = 'fpreview-pending-list';
     root.setAttribute('aria-labelledby', title.id);
-    root.replaceChildren(header, note, status, list);
+    const more = button('Show more', 'button secondary small-button', () => {
+      const next = shown;
+      shown += PAGE;
+      draw();
+      // The button may be gone now: focus goes to the first review it added.
+      list.children[next]?.querySelector('a, button')?.focus();
+    });
+    root.replaceChildren(header, note, status, list, more);
     root.hidden = true;
 
     const current = () => started || reported;
@@ -239,7 +249,11 @@
       const focused = key ? { id: active.closest('.fp-pending-item')?.dataset.id, key } : null;
       root.hidden = !items.length;
       count.textContent = items.length ? plural(items.length, 'kept review') : '';
-      list.replaceChildren(...items.map(item => itemNode(item, current())));
+      const busy = current();
+      const visible = items.filter((item, index) => index < shown || item.id === busy);
+      list.replaceChildren(...visible.map(item => itemNode(item, busy)));
+      more.hidden = visible.length === items.length;
+      more.textContent = `Show ${Math.min(PAGE, items.length - visible.length)} more of ${items.length}`;
       paint();
       if (!items.length) {
         if (inside) leave();

@@ -15,6 +15,7 @@ import urllib.parse
 
 from threatlint import one_pager, report_document, servicenow as sn
 from threatlint.avit_report import ResolveError
+from threatlint.sctask_text import comment_chunks
 from threatlint.servicenow_report_names import fp_review_pattern
 from threatlint.servicenow_table import TABLE_NAME, is_sys_id, record_url
 
@@ -22,7 +23,6 @@ from threatlint.servicenow_table import TABLE_NAME, is_sys_id, record_url
 _ISST = re.compile(r"ISST\d{7,15}")
 _REPORT = fp_review_pattern()
 _PAGE = 200
-_MAX_PAGES = 20
 _FIELD_NAMES = {
     "organization": (
         "organizationname",
@@ -296,19 +296,37 @@ def _target(fields: dict[str, str]) -> dict[str, str]:
 
 
 def _candidate_rows(instance: str, token: str, repository: str) -> list[dict]:
+    """Every AVIT on the repository, however many: a list that could be incomplete is an error, never a part."""
     if any(character in repository for character in "^=\r\n"):
         raise ResolveError("The ISST repository name cannot be used safely in a ServiceNow query")
     candidates: dict[str, dict] = {}
     successful = False
     for column in ("u_repository", "repository"):
-        for page in range(_MAX_PAGES):
+        offset = 0
+        seen: set[str] = set()
+        while True:
             try:
                 rows = _rows(
-                    instance, token, sn.AVIT_TABLE, f"{column}={repository}", _PAGE, page * _PAGE
+                    instance,
+                    token,
+                    sn.AVIT_TABLE,
+                    f"{column}={repository}^ORDERBYsys_id",
+                    _PAGE,
+                    offset,
                 )
-            except sn.ServiceNowError:
-                break
+            except sn.ServiceNowError as exc:
+                if not offset:
+                    break  # This instance has no such column.
+                raise ResolveError(
+                    f"ServiceNow stopped answering after {offset} AVITs of repository {repository}; try again"
+                ) from exc
             successful = True
+            numbers = {sn._field_value(row.get("number")) for row in rows}
+            if len(rows) == _PAGE and numbers <= seen:
+                raise ResolveError(
+                    f"ServiceNow returned the same AVITs again for repository {repository}; its list cannot be read"
+                )
+            seen |= numbers
             for row in rows:
                 number = sn._field_value(row.get("number"))
                 if _ISST.fullmatch(number):
@@ -317,10 +335,7 @@ def _candidate_rows(instance: str, token: str, repository: str) -> list[dict]:
                     candidates[number] = row
             if len(rows) < _PAGE:
                 break
-        else:
-            raise ResolveError(
-                f"More than {_PAGE * _MAX_PAGES} AVIT candidates match repository {repository}; narrow the ServiceNow query"
-            )
+            offset += _PAGE
     if not successful:
         raise ResolveError("The OAuth client could not query AVITs by repository")
     return list(candidates.values())
@@ -380,65 +395,61 @@ def discover(instance: str, token: str, number: str) -> tuple[dict, list[str]]:
     return record, numbers
 
 
-def _comment_chunks(lines: list[str], limit: int = 3500) -> list[str]:
-    chunks: list[str] = []
-    current: list[str] = []
-    length = 0
-    for line in lines:
-        if len(line) > limit:
-            raise ResolveError("An ISST attachment link is too long for a comment")
-        if current and length + len(line) + 1 > limit:
-            chunks.append("\n".join(current))
-            current, length = [], 0
-        current.append(line)
-        length += len(line) + 1
-    if current:
-        chunks.append("\n".join(current))
-    return chunks
+def _check_report(item: dict, content: object, number: str) -> None:
+    name = str(item.get("attachment_name") or "")
+    match = _REPORT.fullmatch(name)
+    if (
+        not match
+        or match["number"] != item["avit"]
+        or not isinstance(content, bytes)
+        or not report_document.matches(name, content)
+    ):
+        raise ResolveError(f"{item['avit']} has no valid PDF report to attach to {number}")
 
 
 def summarize(instance: str, token: str, record: dict, outcomes: list[dict]) -> dict:
-    """Attach TP reports, add an outcome comment, and leave ISST state unchanged."""
+    """Attach TP reports, add an outcome comment, and leave ISST state unchanged.
+
+    An outcome brings its report as `report_bytes`, or as `report`, the attachment on its AVIT: that one is read when
+    it is attached, so the reports of a long list are never held together.
+    """
+    from threatlint import sctask  # noqa: PLC0415
+
     expected = list(record.get("avits", []))
     if not expected:
         raise ResolveError(f"{record['number']} has no associated AVITs to summarize")
     by_number = {item.get("avit"): item for item in outcomes}
-    if len(by_number) != len(outcomes) or any(avit not in expected for avit in by_number):
+    if len(by_number) != len(outcomes) or not by_number.keys() <= set(expected):
         raise ResolveError("The ISST outcomes do not match its discovered AVITs")
     positives = [item for item in outcomes if item.get("disposition") == "TRUE POSITIVE"]
     for item in positives:
-        name = str(item.get("attachment_name") or "")
-        content = item.get("report_bytes")
-        match = _REPORT.fullmatch(name)
-        if (
-            not match
-            or match["number"] != item["avit"]
-            or not isinstance(content, bytes)
-            or not report_document.matches(name, content)
-        ):
-            raise ResolveError(
-                f"{item['avit']} has no valid PDF report to attach to {record['number']}"
-            )
+        if not item.get("report"):
+            _check_report(item, item.get("report_bytes"), record["number"])
     from threatlint.avit_resolve import replace_reports  # noqa: PLC0415 - loaded on use, like the SCTASK lookup below
 
     links: dict[str, str] = {}
     for item in positives:
         # ServiceNow cannot overwrite an attachment: earlier reports for this AVIT on the ISST are deleted first.
         name = item["attachment_name"]
-        files = [(name, item["report_bytes"], report_document.content_type(name))]
-        summary = item.get("summary_bytes")
-        if isinstance(summary, bytes) and summary.startswith(b"%PDF-"):
-            files.append((one_pager.attachment_name(name), summary, one_pager.CONTENT_TYPE))
-        attached = replace_reports(
-            instance,
-            token,
-            record["sys_id"],
-            item["avit"],
-            files,
-            table=record["table"],
-            label=record["number"],
-            partial="the ISST comment was not added. Run the summary again to replace both.",
-        )
+        content = item.get("report_bytes")
+        with sctask.attaching(record["number"], links, "the summary"):
+            if item.get("report"):
+                content = sctask._download(instance, token, item["report"])
+                _check_report(item, content, record["number"])
+            files = [(name, content, report_document.content_type(name))]
+            summary = item.get("summary_bytes")
+            if isinstance(summary, bytes) and summary.startswith(b"%PDF-"):
+                files.append((one_pager.attachment_name(name), summary, one_pager.CONTENT_TYPE))
+            attached = replace_reports(
+                instance,
+                token,
+                record["sys_id"],
+                item["avit"],
+                files,
+                table=record["table"],
+                label=record["number"],
+                partial="the ISST comment was not added. Run the summary again to replace both.",
+            )
         links[item["avit"]] = f"{instance}/sys_attachment.do?sys_id={attached[name]}"
     complete = len(by_number) == len(expected) and all(item.get("completed") for item in outcomes)
     all_fp = complete and all(item.get("disposition") == "FALSE POSITIVE" for item in outcomes)
@@ -476,7 +487,7 @@ def summarize(instance: str, token: str, record: dict, outcomes: list[dict]) -> 
                 "Review the true positives in their AVITs; keep this ISST and SCAN request open for remediation."
             )
     fields = {"sysparm_fields": "number,sys_id,comments"}
-    for comment in _comment_chunks(lines):
+    for comment in comment_chunks(lines):
         response = sn._request_json(
             record_url(instance, record["table"], record["sys_id"], fields),
             method="PATCH",
@@ -496,14 +507,11 @@ def summarize(instance: str, token: str, record: dict, outcomes: list[dict]) -> 
     }
 
 
-def _outcomes_with_reports(instance: str, token: str, avits: list[str]) -> list[dict]:
-    """Read each associated AVIT's recorded disposition and, for true positives, its attached PDF report bytes."""
-    from threatlint import sctask  # noqa: PLC0415
-
+def _with_reports(read: list[dict]) -> list[dict]:
+    """The recorded dispositions as summarize takes them: for a true positive also which attachment is its report."""
     outcomes: list[dict] = []
-    for avit in avits:
-        recorded = sctask.avit_outcome(instance, token, avit)
-        disposition = recorded["disposition"]
+    for recorded in read:
+        avit, disposition = recorded["avit"], recorded["disposition"]
         item = {
             "avit": avit,
             "disposition": disposition,
@@ -516,24 +524,37 @@ def _outcomes_with_reports(instance: str, token: str, avits: list[str]) -> list[
                     f"{avit} is a true positive but has no readable Threatlint report to attach; review the AVIT first"
                 )
             item["attachment_name"] = recorded["report_name"]
-            item["report_bytes"] = sctask._download(instance, token, recorded["report"])
+            item["report"] = recorded["report"]
         outcomes.append(item)
     return outcomes
 
 
-def summarize_number(instance: str, token: str, number: str, yes: bool, out=None) -> dict:
-    """Discover the ISST's AVITs, attach every true-positive report to the ISST, and comment. The ISST is never
-    closed by Threatlint: true positives need remediation, so closure is left to the owner. False-positive reports
-    stay on their AVIT only (where the AVIT is closed and its rule tuned)."""
-    out = sys.stdout if out is None else out
-    from threatlint.avit_resolve import _confirm  # noqa: PLC0415
+def _read_isst(instance: str, token: str, number: str, earlier=()) -> tuple[dict, list[dict]]:
+    """The ISST and what is recorded on each of its AVITs (sctask.read_outcomes)."""
+    from threatlint import sctask  # noqa: PLC0415
 
     record, avits = discover(instance, token, number)
     if not avits:
         raise ResolveError(
             f"{record['number']} has no associated AVITs on its repository and branch"
         )
-    outcomes = _outcomes_with_reports(instance, token, avits)
+    return record, sctask.read_outcomes(instance, token, avits, earlier)
+
+
+def summarize_number(
+    instance: str, token: str, number: str, yes: bool, out=None, turn=None
+) -> dict:
+    """Discover the ISST's AVITs, attach every true-positive report to the ISST, and comment. The ISST is never
+    closed by Threatlint: true positives need remediation, so closure is left to the owner. False-positive reports
+    stay on their AVIT only (where the AVIT is closed and its rule tuned).
+
+    `turn` (avit_cli.write_turn) waits between the reads and the first write. What was read is then checked: the
+    ISST's AVITs are discovered again, and every one that is new or has changed is read again."""
+    out = sys.stdout if out is None else out
+    from threatlint.avit_resolve import _confirm  # noqa: PLC0415
+
+    record, read = _read_isst(instance, token, number)
+    outcomes = _with_reports(read)
     positives = sum(1 for item in outcomes if item["disposition"] == "TRUE POSITIVE")
     for item in outcomes:
         print(f"  {item['avit']} : {item['disposition']}", file=out)
@@ -542,6 +563,10 @@ def summarize_number(instance: str, token: str, number: str, yes: bool, out=None
         "(Threatlint does not close the ISST)?",
         yes,
     )
+    if turn:
+        turn()
+        record, read = _read_isst(instance, token, number, read)
+        outcomes = _with_reports(read)
     result = summarize(instance, token, record, outcomes)
     status = (
         "all findings were false positives — the ISST and SCAN request can be closed"

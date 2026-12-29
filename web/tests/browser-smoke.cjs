@@ -990,7 +990,8 @@ async function fprCli(args, options) {
       avits: args[2] === FPR.T1 ? [FPR.A1, FPR.A2] : [FPR.A2, FPR.A3],
     });
   }
-  if (args[0] === 'sctask' && args[1] === 'close')
+  if (args[0] === 'sctask' && args[1] === 'close') {
+    await options.turn(async () => {});
     return {
       code: 0,
       stdout:
@@ -999,6 +1000,7 @@ async function fprCli(args, options) {
           : `  ✓ Attached x\n  ✓ Comment added; ${args[2]} left open until the remaining AVITs are decided\n`,
       stderr: '',
     };
+  }
   if (args[0] === 'avit') {
     const [, command, avit] = args;
     if (command === 'fetch') {
@@ -1245,15 +1247,23 @@ async function fpReviewRun(page) {
     /2 tool calls/,
   );
   assert.deepEqual(await history(`avit-${FPR.A4}`), ['Queued', 'Fetching', 'Cloning', 'Error']);
-  assert.deepEqual(await history(`sctask-${FPR.T1}`), [
+  // Once more in "Updating the task" when another update holds the lane.
+  const task = (await history(`sctask-${FPR.T1}`)).filter(
+    (stage, index, all) => stage !== 'Updating the task' || all[index - 1] !== stage,
+  );
+  assert.deepEqual(task, [
     'Queued',
     'Reading task',
-    'Reviewing its AVITs',
     'Reviewing its AVITs',
     'Reviewing its AVITs',
     'Updating the task',
     'Done',
   ]);
+  assert.match(
+    await page.locator(`#sctask-${FPR.T1} .fp-history-entry`).nth(3).textContent(),
+    /2 of 2 AVITs done/,
+    'the progress of a task is one entry, kept up to date',
+  );
   const times = await page
     .locator(`#avit-${FPR.A1} .fp-history-time`)
     .evaluateAll(nodes => nodes.map(node => node.dateTime));

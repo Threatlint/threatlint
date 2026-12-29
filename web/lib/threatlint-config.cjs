@@ -78,8 +78,28 @@ const serviceNowSecret = record => ({
   ],
 });
 
+/** The origin of an instance URL, or '' when there is none or it cannot be read. */
+function originOf(instance) {
+  try {
+    return instance ? new URL(instance).origin : '';
+  } catch {
+    return '';
+  }
+}
+/** An instance's host as messages name it. */
+function hostOf(instance) {
+  const origin = originOf(instance);
+  return origin ? new URL(origin).host : 'no instance';
+}
+
+/** Whether the environment names another instance than the file: the saved secret is not for that one. */
+const movedByEnvironment = saved =>
+  !!process.env.THREATLINT_SNOW_INSTANCE &&
+  originOf(process.env.THREATLINT_SNOW_INSTANCE) !== originOf(saved.instance);
+
 /**
- * The connection in use: each environment value over the saved one. With { environment: false }, the
+ * The connection in use: each environment value over the saved one, but never the saved secret with an
+ * instance of the environment that it was not saved for. With { environment: false }, the
  * saved file alone, so a save never copies an environment-provided secret into servicenow.json. The
  * saved secret is decrypted only when the environment brings none; with { secret: false } never, and
  * clientSecret is then the environment's or ''.
@@ -94,13 +114,31 @@ function readServiceNow({ environment: fromEnvironment = true, secret = true } =
     : { instance: '', clientId: '', clientSecret: '' };
   const saved = savedRecord(configPath());
   const savedSecret =
-    secret && !environment.clientSecret
+    secret && !environment.clientSecret && !(fromEnvironment && movedByEnvironment(saved))
       ? secrets.readSecret(saved, 'clientSecret', serviceNowSecret(saved))
       : '';
   return {
     instance: String(environment.instance || saved.instance || ''),
     clientId: String(environment.clientId || saved.clientId || ''),
     clientSecret: String(environment.clientSecret || savedSecret || ''),
+  };
+}
+
+/**
+ * The configured client for one instance (an origin): { clientId, clientSecret }, each '' when there is none, or
+ * { belongsTo } when the secret is another instance's. A saved secret belongs to the instance it was saved with; one
+ * from the environment to THREATLINT_SNOW_INSTANCE, or to any instance when that is not set. Whoever sends the
+ * configured secret to an instance that a request may have named reads it here.
+ */
+function serviceNowClient(instance) {
+  const saved = savedRecord(configPath());
+  const secret = process.env.THREATLINT_SNOW_CLIENT_SECRET;
+  const belongsTo = secret ? process.env.THREATLINT_SNOW_INSTANCE : saved.instance;
+  const bound = secret ? !!belongsTo : holds(saved, 'clientSecret');
+  if (bound && originOf(belongsTo) !== instance) return { belongsTo };
+  return {
+    clientId: String(process.env.THREATLINT_SNOW_CLIENT_ID || saved.clientId || ''),
+    clientSecret: secret || secrets.readSecret(saved, 'clientSecret', serviceNowSecret(saved)),
   };
 }
 
@@ -117,13 +155,14 @@ function writeServiceNow(values) {
 
 /** What the settings page may see: never the secret itself, and no decryption. */
 function publicServiceNow() {
-  const saved = readServiceNow({ secret: false });
+  const { instance, clientId } = readServiceNow({ secret: false });
+  const saved = savedRecord(configPath());
   return {
-    instance: saved.instance,
-    clientId: saved.clientId,
+    instance,
+    clientId,
     hasSecret:
       !!process.env.THREATLINT_SNOW_CLIENT_SECRET ||
-      holds(savedRecord(configPath()), 'clientSecret'),
+      (holds(saved, 'clientSecret') && !movedByEnvironment(saved)),
     path: configPath(),
     ...(process.env.THREATLINT_SNOW_CLIENT_SECRET ? { fromEnvironment: true } : {}),
   };
@@ -190,7 +229,10 @@ function sealSavedSemgrep() {
 
 module.exports = {
   configPath,
+  originOf,
+  hostOf,
   readServiceNow,
+  serviceNowClient,
   writeServiceNow,
   publicServiceNow,
   clearServiceNow,

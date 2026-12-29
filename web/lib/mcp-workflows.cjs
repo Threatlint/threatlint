@@ -53,6 +53,19 @@ function registerWorkflowTools({
   });
   if (avitRuns) {
     const NOT_FOUND = 'Finding triage run not found in this profile';
+    // A set's first events each list all its AVITs, too many for one answer in a large set: a longer list is given as
+    // its first LISTED numbers and its length, in <field>Total. Every AVIT has events of its own.
+    const LISTED = 100;
+    const shortened = event => {
+      const short = { ...event };
+      for (const [field, value] of Object.entries(event))
+        if (Array.isArray(value) && value.length > LISTED)
+          Object.assign(short, {
+            [field]: value.slice(0, LISTED),
+            [`${field}Total`]: value.length,
+          });
+      return short;
+    };
     tool(
       'start_avit_review',
       'Start a ServiceNow review set: review AVIT/SCTASK/ISST references and WRITE BACK results using the existing batch workflow: attach reports, close proven false positives, tune eligible rules and finalize tasks. Several sets can run at once; a record another running set already holds is reviewed once and shown in both. Optional fix PRs require createFixPr. Explicit write-back authorization is mandatory.',
@@ -60,7 +73,7 @@ function registerWorkflowTools({
         references: z
           .string()
           .min(1)
-          .max(1024 * 1024),
+          .max(7 * 1024 * 1024),
         // The Workbench makes a label safe to show and keeps at most 80 visible characters of it, as for a page's
         // start; the bound here is on the raw input only, so a label the page accepts is accepted here too.
         label: z
@@ -103,7 +116,8 @@ function registerWorkflowTools({
         // A snapshot (the most recent set without a runId); polling never subscribes to live events.
         const run = avitRuns.attach(runId);
         if (run.missing) throw new Error(NOT_FOUND);
-        return { runId: run.runId, active: run.active, ...page(run.events, input) };
+        const { items, ...rest } = page(run.events, input);
+        return { runId: run.runId, active: run.active, items: items.map(shortened), ...rest };
       },
     );
     tool(

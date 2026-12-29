@@ -14,6 +14,11 @@
  * storeKey, so the page shows the run immediately on load and still has it if the Workbench itself was restarted
  * (then marked interrupted).
  *
+ * A set may have any number of AVITs. The first CARDS of them have a card, in review order, and so have those under
+ * way, the last RECENT that ended and the first CARDS that ended with an error or blocked; Show more adds the next
+ * CARDS. An AVIT without a card keeps its events, so its card shows its whole history when it is drawn. The counts
+ * cover every AVIT, with or without a card.
+ *
  * One view shows one run (a ServiceNow review set). create(root) draws it into root; create(null) builds it
  * detached and hands it out as `element`, so the review-sets list (workbench-review-sets.js) can keep a view per
  * set applying its events and mount only the selected one: the element ids inside a view stay unique on the page.
@@ -24,6 +29,14 @@
   const STORE_KEY = 'threatlint.fpreview.run.v1';
   const MAX_STORED = 4000;
   const MAX_LOG = 3000;
+  // A log with more events than this is not copied to sessionStorage, which could not hold it: such a set shows
+  // again when the Workbench replays it.
+  const MAX_COPIED = 10_000;
+  const CARDS = 500;
+  const RECENT = 100;
+  // The most AVITs a task's card lists by number; its counts cover them all.
+  const CHIPS = 500;
+  const QUEUED = 'Waiting for an available reviewer';
   const AVIT_STAGES = {
     queued: 'Queued',
     fetching: 'Fetching',
@@ -63,7 +76,10 @@
     warning: 'Warning',
   };
   const RESULTS = ['closed', 'noted', 'blocked', 'error', 'skipped'];
+  // The results somebody has to look at.
+  const ATTENTION = new Set(['blocked', 'error']);
   const RUN_STATUS = {
+    waiting: 'Waiting for another review set to finish',
     expanding: 'Expanding SCTASKs and ISSTs',
     running: 'Reviewing',
     complete: 'Complete',
@@ -73,11 +89,15 @@
     ended: 'Ended · outcome unavailable',
   };
 
+  // One formatter for every time: making one for each event is most of the work of replaying a large set.
+  const TIME = new Intl.DateTimeFormat([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
   const clock = at => {
     const date = new Date(at);
-    return Number.isNaN(date.getTime())
-      ? ''
-      : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return Number.isNaN(date.getTime()) ? '' : TIME.format(date);
   };
   const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
   /** Whether value parses as a URL on its own, with no base: it starts with its own scheme. */
@@ -155,8 +175,10 @@
       persist = true,
       saveTimer = null,
       stored = [],
+      copied = true,
       replaying = null,
       stopping = false,
+      waiting = false,
       discarded = false;
     const container = root || el('div', 'fp-run-view');
 
@@ -213,7 +235,13 @@
     tasks.id = 'fpreview-tasks';
     const avits = el('div', 'fpreview-cards fp-avit-cards');
     avits.id = 'fpreview-avit-cards';
-    container.replaceChildren(section, tasks, avits);
+    const more = el('div', 'fp-more');
+    const moreText = el('span', 'small subtle');
+    const moreButton = el('button', 'button secondary small-button', 'Show more');
+    moreButton.type = 'button';
+    moreButton.addEventListener('click', showMore);
+    more.append(moreText, moreButton);
+    container.replaceChildren(section, tasks, avits, more);
     const userToggled = details =>
       details.querySelector('summary').addEventListener('click', () => {
         details.dataset.userToggled = '1';
@@ -228,6 +256,15 @@
         avits: new Map(),
         tasks: new Map(),
         avitTasks: new Map(),
+        // The AVITs in review order, how many of them have a card in any case, and those beyond that have one.
+        order: [],
+        shown: CARDS,
+        recent: new Set(),
+        attention: new Set(),
+        drawn: 0,
+        // How many AVITs ended with each result, and how many are under way.
+        tally: Object.fromEntries(RESULTS.map(result => [result, 0])),
+        active: 0,
         events: 0,
         startedAt: null,
         input: { avits: [], sctasks: [], issts: [] },
@@ -238,9 +275,11 @@
       avits.replaceChildren();
       log.replaceChildren();
       note.textContent = '';
+      if (replaying?.lines) replaying.lines = [];
       logBox.open = true;
       delete logBox.dataset.userToggled;
       section.classList.add('hidden');
+      countCards();
     }
 
     // ── History entries ──
@@ -257,17 +296,43 @@
       return item;
     }
     function runLog(at, subject, label, detail, kind) {
+      run.events++;
+      const line = { at, subject, label, detail, kind };
+      if (replaying?.lines) {
+        replaying.lines.push(line);
+        return;
+      }
       const follow = !replaying?.follow && log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-      const item = entry(log, at, label, detail, kind);
-      item.prepend(el('span', 'fp-history-subject', subject || 'Set'));
+      logLine(line);
       if (log.children.length > MAX_LOG) {
         log.firstElementChild.remove();
         log.dataset.trimmed = '1';
       }
-      run.events++;
-      logSummary.textContent = `Activity log · ${plural(run.events, 'event')}${log.dataset.trimmed ? ' (oldest hidden)' : ''}`;
+      countLog();
       if (follow) log.scrollTop = log.scrollHeight;
-      return item;
+    }
+    function logLine({ at, subject, label, detail, kind, avits: count }) {
+      const item = entry(log, at, label, detail, kind);
+      item.prepend(el('span', 'fp-history-subject', subject || 'Set'));
+      if (count) item.dataset.avits = String(count);
+    }
+    function countLog() {
+      logSummary.textContent = `Activity log · ${plural(run.events, 'event')}${log.dataset.trimmed ? ' (oldest hidden)' : ''}`;
+    }
+    /** AVITs without a card that a Stop ended before they began share one entry of the log. */
+    function runLogCancelled(at, label, detail) {
+      const { lines } = replaying || {};
+      const last = lines ? lines.at(-1) : log.lastElementChild;
+      const before = Number((lines ? last?.avits : last?.dataset.avits) || 0);
+      const subject = plural(before + 1, 'AVIT');
+      if (!before) runLog(at, subject, label, detail);
+      else run.events++;
+      if (lines) Object.assign(lines.at(-1), { avits: before + 1, subject });
+      else {
+        log.lastElementChild.dataset.avits = String(before + 1);
+        log.lastElementChild.querySelector('.fp-history-subject').textContent = subject;
+        countLog();
+      }
     }
     /**
      * Consecutive model tool calls on one AVIT are counted in one entry (with the time of the first and the
@@ -280,7 +345,7 @@
       if (last?.dataset.tools) {
         last.dataset.tools = String(total);
         last.querySelector('.fp-history-detail').textContent = detail;
-        return { item: last, detail, fresh: false };
+        return detail;
       }
       const item = entry(list, at, 'Reviewing', detail, 'tool');
       item.dataset.tools = String(total);
@@ -289,23 +354,22 @@
         ?.replaceChildren(
           document.createTextNode(`History · ${plural(list.children.length, 'event')}`),
         );
-      return { item, detail, fresh: true };
+      return detail;
     }
 
     // ── Cards ──
-    function linkAvit(item, id, recordUrl) {
+    function linkAvit(item, recordUrl) {
       let instance;
       try {
         instance = getServiceNowInstance();
       } catch {
         return;
       }
-      const link = recordLink(id, recordUrl, instance);
+      const link = recordLink(item.id, recordUrl, instance);
       if (link) item.node.querySelector('.avit-id').replaceWith(link);
     }
-    function card(kind, id) {
-      const map = kind === 'avit' ? run.avits : run.tasks;
-      if (map.has(id)) return map.get(id);
+    /** The card's elements; an AVIT's are drawn by draw(), a task's at once. */
+    function cardNode(kind, id) {
       const node = el('article', kind === 'avit' ? 'avit-card' : 'avit-card sctask-card');
       node.id = `${kind}-${id}`;
       const head = el('header');
@@ -330,88 +394,288 @@
       node.append(el('div', 'fp-shared small subtle'));
       node.append(history);
       (kind === 'avit' ? avits : tasks).append(node);
-      const item = { node, stage: 'queued', result: null, active: false, tools: 0 };
-      if (kind === 'avit') linkAvit(item, id);
-      map.set(id, item);
+      return node;
+    }
+    /** An element of the card, looked up once: a task's card holds hundreds of numbers and changes with every AVIT. */
+    function part(item, selector) {
+      if (!item.parts.has(selector)) item.parts.set(selector, item.node.querySelector(selector));
+      return item.parts.get(selector);
+    }
+    function taskItem(id) {
+      if (!run.tasks.has(id))
+        run.tasks.set(id, {
+          id,
+          node: cardNode('sctask', id),
+          parts: new Map(),
+          result: null,
+          active: false,
+        });
+      return run.tasks.get(id);
+    }
+    /** The AVIT as this view follows it: `node` is its card, or null while it has none. */
+    function avitItem(id) {
+      if (run.avits.has(id)) return run.avits.get(id);
+      const item = {
+        id,
+        index: run.order.length,
+        node: null,
+        events: [],
+        result: null,
+        active: false,
+        began: false,
+      };
+      run.avits.set(id, item);
+      run.order.push(item);
+      if (item.index < run.shown) draw(item);
       return item;
     }
+    /** Gives an AVIT its card, as its events so far left it. */
+    function draw(item) {
+      if (item.node) return;
+      item.node = cardNode('avit', item.id);
+      item.parts = new Map();
+      run.drawn++;
+      linkAvit(item);
+      fromTasks(item);
+      for (const event of item.events) paint(item, event);
+      item.node.classList.toggle('active', item.active);
+    }
+    function undraw(item) {
+      item.node.remove();
+      item.node = null;
+      run.drawn--;
+    }
+    function fromTasks(item) {
+      const owners = run.avitTasks.get(item.id);
+      if (owners) item.node.querySelector('.avit-tasks').textContent = `From ${owners.join(', ')}`;
+    }
+    /** An AVIT beyond the first cards that ended with an error or blocked keeps its card, while CARDS others do not. */
+    function showAttention(item) {
+      if (item.index < run.shown) return;
+      if (ATTENTION.has(item.result)) {
+        run.recent.delete(item);
+        run.attention.add(item);
+        if (item.node && run.attention.size > CARDS) undraw(item);
+      } else if (run.attention.delete(item))
+        run.recent.add(item); // The result of a kept review's retry.
+      else return;
+      if (!replaying) drawBeyond();
+    }
+    /** An AVIT beyond the first cards that is under way has one too, until RECENT others ended after it. */
+    function showUnderWay(item) {
+      if (item.index < run.shown || run.recent.has(item)) return;
+      run.recent.add(item);
+      if (!replaying) draw(item);
+      for (const older of run.recent) {
+        if (run.recent.size <= RECENT) break;
+        if (!older.result) continue;
+        run.recent.delete(older);
+        if (older.node) undraw(older);
+      }
+    }
+    /** Draws the cards kept beyond the first ones, and returns their AVITs. */
+    function drawBeyond() {
+      const kept = [...run.recent];
+      for (const item of run.attention) {
+        if (kept.length >= run.recent.size + CARDS) break;
+        kept.push(item);
+      }
+      kept.forEach(draw);
+      return kept;
+    }
+    function showMore() {
+      run.shown += CARDS;
+      for (const item of run.order.slice(run.shown - CARDS, run.shown)) {
+        run.recent.delete(item);
+        run.attention.delete(item);
+        draw(item);
+        avits.append(item.node);
+      }
+      for (const item of drawBeyond()) avits.append(item.node);
+      countCards();
+      if (more.hidden) {
+        title.tabIndex = -1;
+        title.focus();
+      }
+    }
+    function countCards() {
+      const hidden = run.order.length - run.drawn;
+      more.hidden = !hidden;
+      if (!hidden) return;
+      const { size } = run.attention;
+      const attention = !size
+        ? ''
+        : size > CARDS
+          ? ` ${(size - CARDS).toLocaleString('en-US')} more that ended with an error or blocked have no card yet.`
+          : ' Every AVIT that ended with an error or blocked has one.';
+      moreText.textContent = `${run.drawn.toLocaleString('en-US')} of ${run.order.length.toLocaleString('en-US')} AVITs have a card here.${attention} The counts above include all of them.`;
+      moreButton.textContent = `Show ${Math.min(CARDS, Math.max(0, run.order.length - run.shown))} more`;
+    }
+    /** Adds an event to an AVIT's history, and to its card when it has one. */
+    function keep(item, event) {
+      const last = item.events.at(-1);
+      if (event.tool && last?.tool)
+        item.events[item.events.length - 1] = {
+          ...last,
+          tool: event.tool,
+          repeat: (last.repeat || 1) + (event.repeat || 1),
+        };
+      else item.events.push(event);
+      if (item.node) paint(item, event);
+    }
     function addHistory(item, at, label, detail, kind) {
-      const list = item.node.querySelector('.fp-history-list');
-      entry(list, at, label, detail, kind);
-      item.node.querySelector('.fp-history summary').textContent =
+      const list = part(item, '.fp-history-list');
+      const added = entry(list, at, label, detail, kind);
+      part(item, '.fp-history summary').textContent =
         `History · ${plural(list.children.length, 'event')}`;
+      return added;
+    }
+    /** A task's progress is one entry of its card, brought up to date for each AVIT reviewed. */
+    function addProgress(task, at, label, detail) {
+      const last = part(task, '.fp-history-list').lastElementChild;
+      if (!last?.dataset.progress) {
+        addHistory(task, at, label, detail).dataset.progress = '1';
+        return;
+      }
+      const time = last.querySelector('.fp-history-time');
+      time.textContent = clock(at);
+      time.dateTime = at;
+      last.querySelector('.fp-history-detail').textContent = detail || '';
     }
     function setStage(item, stageKey, labels, at) {
-      const stage = item.node.querySelector('.avit-stage');
+      const stage = part(item, '.avit-stage');
       if (labels[stageKey]) {
         stage.textContent = labels[stageKey];
         stage.className = `avit-stage stage-${stageKey === 'expanding' || stageKey === 'reviewing' ? 'triage' : stageKey}`;
       }
-      item.stage = stageKey;
-      const time = item.node.querySelector('.avit-updated');
+      const time = part(item, '.avit-updated');
       time.textContent = clock(at);
       time.dateTime = at;
     }
-    function finish(item, result) {
-      item.result = result;
-      item.active = false;
+    /** The card of a record that ended: its result, no spinner, and its history shut unless it needs attention. */
+    function finishCard(item, event) {
+      const result = resultOf(event);
       item.node.classList.remove('active');
       item.node.dataset.result = result;
       const history = item.node.querySelector('.fp-history');
       if (!history.dataset.userToggled && result !== 'error' && result !== 'blocked')
         history.open = false;
-    }
-    function activate(item) {
-      if (!item.result) {
-        item.active = true;
-        item.node.classList.add('active');
-      }
-    }
-    /** A final event mirrored from the review set that owned the record names that set on the card. */
-    function sharedFrom(item, event) {
+      // A final event mirrored from the review set that owned the record names that set on the card.
       const owner = typeof event.sharedFrom?.name === 'string' ? event.sharedFrom.name : '';
       item.node.querySelector('.fp-shared').textContent = owner ? `Result from ${owner}` : '';
     }
+    function begin(item) {
+      if (item.result || item.active) return;
+      item.active = item.began = true;
+      run.active++;
+      item.node?.classList.add('active');
+      showUnderWay(item);
+    }
+    function end(item, result) {
+      if (item.result) run.tally[item.result]--;
+      else for (const task of run.avitTasks.get(item.id) || []) run.tasks.get(task).reviewed++;
+      run.tally[result]++;
+      item.result = result;
+      if (item.active) run.active--;
+      item.active = false;
+      showAttention(item);
+    }
 
-    function queueAvit(avit, at) {
-      const item = card('avit', avit);
-      if (!item.node.querySelector('.fp-history-list').children.length)
-        addHistory(item, at, 'Queued', 'Waiting for an available reviewer');
+    /** An avit_item event, or the entry of an AVIT that waits, on the AVIT's card. */
+    function paint(item, event) {
+      const { at } = event;
+      if (event.type === 'queued') {
+        addHistory(item, at, 'Queued', QUEUED);
+        return;
+      }
+      if (event.url) linkAvit(item, event.url);
+      if (event.pullRequest || event.outcome?.pullRequest)
+        renderPullRequest(item, event.pullRequest || event.outcome.pullRequest);
+      if (event.action === 'cleanup-warning') {
+        addHistory(item, at, 'Cleanup pending', event.detail || '', 'warning');
+        return;
+      }
+      if (event.tool) {
+        const list = item.node.querySelector('.fp-history-list');
+        const detail = toolEntry(list, item.node, at, event.tool, event.repeat || 1);
+        item.node.querySelector('.avit-detail').textContent = `${detail}…`;
+        return;
+      }
+      setStage(item, event.stage, AVIT_STAGES, at);
+      if (event.detail !== undefined && !event.action)
+        item.node.querySelector('.avit-detail').textContent = event.detail;
+      if (event.disposition) {
+        const badge = item.node.querySelector('.avit-disposition');
+        badge.className = 'avit-disposition disposition-badge';
+        badge.textContent = event.disposition;
+      }
+      const { label, detail, kind } = described(event);
+      addHistory(item, at, label, detail, kind);
+      if (event.outcome || event.done) renderOutcome(item, event);
+      if (event.done) finishCard(item, event);
+    }
+    /** An avit_item event in words, for its card's history and the activity log. */
+    function described(event) {
+      const label = event.action
+        ? ACTIONS[event.action] || 'Updated'
+        : AVIT_STAGES[event.stage] || event.stage;
+      const kind =
+        event.stage === 'error'
+          ? 'error'
+          : event.stage === 'info'
+            ? 'info'
+            : ['blocked', 'rule-not-tuned', 'triage-not-applied', 'fix-not-prepared'].includes(
+                  event.stage,
+                ) || event.action === 'warning'
+              ? 'warning'
+              : event.action || (event.done && event.stage === 'done')
+                ? 'success'
+                : '';
+      const detail = `${event.detail || ''}${event.disposition && event.stage === 'reported' ? ` · ${event.disposition}` : ''}`;
+      return { label, detail, kind };
+    }
+
+    function queueAvit(avit, queued) {
+      const item = avitItem(avit);
+      if (!item.events.length) keep(item, queued);
       return item;
     }
-    function refreshTaskChips(task) {
-      const info = run.tasks.get(task);
-      if (!info?.avits) return;
-      const list = info.node.querySelector('.fp-task-avits');
+    /** Lists a task's AVITs on its card: the first CHIPS by number, and how many of all are reviewed. */
+    function listChips(task) {
+      const list = task.node.querySelector('.fp-task-avits');
       list.replaceChildren();
-      for (const avit of info.avits) {
-        const result = run.avits.get(avit)?.result;
-        const chip = el(
-          'li',
-          `fp-chip ${result ? `chip-${result}` : run.avits.get(avit)?.active ? 'chip-active' : ''}`.trim(),
-          avit,
-        );
-        chip.title = result
-          ? `${avit}: ${result}`
-          : `${avit}: ${run.avits.get(avit)?.active ? 'in progress' : 'queued'}`;
+      task.chips = new Map();
+      for (const avit of task.avits.slice(0, CHIPS)) {
+        const chip = el('li', 'fp-chip', avit);
+        task.chips.set(avit, chip);
         list.append(chip);
+        paintChip(chip, avit);
       }
-      const done = info.avits.filter(avit => run.avits.get(avit)?.result).length;
-      info.node.querySelector('.fp-task-progress').textContent =
-        `${done} / ${info.avits.length} AVITs reviewed${info.shared?.length ? ` · ${info.shared.length} shared with an earlier entry, reviewed once` : ''}`;
+      if (task.avits.length > CHIPS)
+        list.append(el('li', 'small subtle', `and ${task.avits.length - CHIPS} more`));
+      task.reviewed = task.avits.filter(avit => run.avits.get(avit)?.result).length;
+      taskProgress(task);
+    }
+    function paintChip(chip, avit) {
+      const { result, active } = run.avits.get(avit) || {};
+      chip.className = `fp-chip ${result ? `chip-${result}` : active ? 'chip-active' : ''}`.trim();
+      chip.title = `${avit}: ${result || (active ? 'in progress' : 'queued')}`;
+    }
+    function taskProgress(task) {
+      part(task, '.fp-task-progress').textContent =
+        `${task.reviewed} / ${task.avits.length} AVITs reviewed${task.shared?.length ? ` · ${task.shared.length} shared with an earlier entry, reviewed once` : ''}`;
     }
 
     // ── Summary ──
     function summarize() {
       section.classList.remove('hidden');
-      const tally = Object.fromEntries(RESULTS.map(result => [result, 0]));
-      for (const item of run.avits.values()) if (item.result) tally[item.result]++;
+      const { tally, active } = run;
       const total = Math.max(run.total, run.avits.size);
       const done = RESULTS.reduce((sum, result) => sum + tally[result], 0);
-      const active = [...run.avits.values()].filter(item => item.active && !item.result).length;
       const queued = Math.max(0, total - done - active);
       const running = run.status === 'running' || run.status === 'expanding';
-      const indeterminate = running && (run.status === 'expanding' || !total);
+      const waits = running && waiting && !stopping;
+      const indeterminate = running && !waits && (run.status === 'expanding' || !total);
       bar.classList.toggle('indeterminate', indeterminate);
       bar.setAttribute('aria-valuemax', String(total));
       if (indeterminate) {
@@ -421,7 +685,9 @@
         bar.setAttribute('aria-valuenow', String(done));
         bar.setAttribute(
           'aria-valuetext',
-          `${done} of ${plural(total, 'AVIT')} done${running ? `, ${active} active, ${queued} queued` : ''}`,
+          waits
+            ? RUN_STATUS.waiting
+            : `${done} of ${plural(total, 'AVIT')} done${running ? `, ${active} active, ${queued} queued` : ''}`,
         );
       }
       for (const result of RESULTS)
@@ -449,9 +715,11 @@
       status.textContent =
         running && stopping
           ? `Stopping · ${done} of ${total} reviewed`
-          : run.status === 'running' && total
-            ? `${done} of ${total} reviewed · ${active} active`
-            : RUN_STATUS[run.status] || '';
+          : waits
+            ? RUN_STATUS.waiting
+            : run.status === 'running' && total
+              ? `${done} of ${total} reviewed · ${active} active`
+              : RUN_STATUS[run.status] || '';
       if (stop) {
         // Stopping… is aria-disabled, not disabled, so a keyboard user's focus stays on it; once the
         // set ends and Stop hides, focus goes to the set's heading instead of the page.
@@ -465,15 +733,19 @@
         }
         stop.hidden = !running;
       }
-      status.className = `avit-stage stage-${{ running: 'triage', expanding: 'triage', complete: 'done', cancelled: 'cancelled', error: 'error', interrupted: 'cancelled', ended: 'cancelled' }[run.status] || 'queued'}`;
-      section.classList.toggle('active', running);
+      status.className = `avit-stage stage-${{ running: 'triage', expanding: 'triage', complete: 'done', cancelled: 'cancelled', error: 'error', interrupted: 'cancelled', ended: 'cancelled' }[waits ? 'waiting' : run.status] || 'queued'}`;
+      section.classList.toggle('active', running && !waits);
       section.setAttribute('aria-busy', String(running));
       if (run.startedAt) {
         started.textContent = `Started ${clock(run.startedAt)}`;
         started.dateTime = run.startedAt;
       }
       const notes = [];
-      if (running)
+      if (waits)
+        notes.push(
+          'This set begins when one of the running sets ends, after those that were started before it. Stop takes it out of the queue.',
+        );
+      else if (running)
         notes.push(
           `Up to ${plural(run.maxConcurrency, 'review')} at once. Finished findings keep their results while other reviews continue.`,
         );
@@ -488,6 +760,7 @@
       if (run.error) notes.push(run.error);
       note.textContent = notes.join(' ');
       note.className = `fp-run-note small ${notes.length ? 'fp-status-warn' : ''}`.trim();
+      countCards();
       foldLog();
     }
 
@@ -507,7 +780,8 @@
           };
           run.total = event.avits.length;
           run.maxConcurrency = concurrency(event.execution, run.maxConcurrency);
-          for (const avit of event.avits) queueAvit(avit, at);
+          const queued = { type: 'queued', at };
+          for (const avit of event.avits) queueAvit(avit, queued);
           const groupText = [
             plural(event.sctasks?.length || 0, 'SCTASK'),
             plural(event.issts?.length || 0, 'ISST'),
@@ -523,21 +797,22 @@
           break;
         }
         case 'sctask_item': {
-          const item = card('sctask', event.sctask);
+          const item = taskItem(event.sctask);
           setStage(item, event.stage, TASK_STAGES, at);
           if (event.avits) {
             item.avits = event.avits;
             item.shared = event.shared || [];
-            item.skipped = event.skipped || [];
             for (const avit of event.avits) {
               if (!run.avitTasks.has(avit)) run.avitTasks.set(avit, []);
               if (!run.avitTasks.get(avit).includes(event.sctask))
                 run.avitTasks.get(avit).push(event.sctask);
             }
+            listChips(item);
           }
-          item.node.querySelector('.avit-detail').textContent = event.detail || '';
+          part(item, '.avit-detail').textContent = event.detail || '';
           const label = TASK_STAGES[event.stage] || event.stage;
-          addHistory(item, at, label, event.detail, event.stage === 'error' ? 'error' : '');
+          if (event.progress) addProgress(item, at, label, event.detail);
+          else addHistory(item, at, label, event.detail, event.stage === 'error' ? 'error' : '');
           runLog(
             at,
             event.sctask,
@@ -550,10 +825,13 @@
                 : '',
           );
           if (event.done) {
-            finish(item, resultOf(event));
-            sharedFrom(item, event);
-          } else if (event.stage !== 'queued') activate(item);
-          refreshTaskChips(event.sctask);
+            item.result = resultOf(event);
+            item.active = false;
+            finishCard(item, event);
+          } else if (event.stage !== 'queued' && !item.result) {
+            item.active = true;
+            item.node.classList.add('active');
+          }
           break;
         }
         case 'avit_batch_start': {
@@ -561,14 +839,17 @@
           run.total = event.avits.length;
           run.truncated = event.truncated || null;
           run.maxConcurrency = concurrency(event.execution, run.maxConcurrency);
-          for (const avit of event.avits) {
-            const item = queueAvit(avit, at);
-            avits.append(item.node);
-          }
-          for (const [avit, owners] of run.avitTasks) {
-            const item = run.avits.get(avit);
-            if (item)
-              item.node.querySelector('.avit-tasks').textContent = `From ${owners.join(', ')}`;
+          const queued = { type: 'queued', at };
+          const listed = new Set(event.avits.map(avit => queueAvit(avit, queued)));
+          // The Workbench's order is the review order, and so decides which AVITs have a card from the start.
+          run.order = [...run.order.filter(item => !listed.has(item)), ...listed];
+          for (const [index, item] of run.order.entries()) {
+            item.index = index;
+            if (index < run.shown) draw(item);
+            else if (item.node && !run.recent.has(item)) undraw(item);
+            if (!item.node) continue;
+            fromTasks(item);
+            if (listed.has(item)) avits.append(item.node);
           }
           {
             const owners = [
@@ -592,7 +873,6 @@
               `Only the first ${event.truncated.reviewed} of ${event.truncated.total} AVITs are reviewed (maximum ${event.max || event.truncated.reviewed} per run); ${event.truncated.skipped.length} skipped: ${event.truncated.skipped.join(', ')}`,
               'warning',
             );
-          for (const task of run.tasks.keys()) refreshTaskChips(task);
           break;
         }
         case 'avit_item': {
@@ -600,60 +880,42 @@
           // updates only the card whose own final event kept that review (keptId), so a retry of a
           // review another set kept, even of the same AVIT, leaves this set's cards and counts.
           if (foreignRetry(event)) return;
-          const item = card('avit', event.avit);
+          const item = avitItem(event.avit);
+          const stamped = event.at ? event : { ...event, at };
           if (event.target) item.target = event.target;
-          if (event.url) linkAvit(item, event.avit, event.url);
-          if (event.pullRequest || event.outcome?.pullRequest)
-            renderPullRequest(item, event.pullRequest || event.outcome.pullRequest);
           if (event.action === 'cleanup-warning') {
-            addHistory(item, at, 'Cleanup pending', event.detail || '', 'warning');
+            keep(item, stamped);
             runLog(at, event.avit, 'Cleanup pending', event.detail || '', 'warning');
             break; // Preserve the completed review's verdict and terminal stage.
           }
-          const list = item.node.querySelector('.fp-history-list');
           if (event.tool) {
-            activate(item);
-            const { detail, fresh } = toolEntry(list, item.node, at, event.tool, event.repeat || 1);
-            item.node.querySelector('.avit-detail').textContent = `${detail}…`;
+            begin(item);
+            const fresh = !item.events.at(-1)?.tool;
+            keep(item, stamped);
             if (fresh)
               runLog(at, event.avit, 'Reviewing', 'Model inspecting the repository', 'tool');
             break;
           }
-          setStage(item, event.stage, AVIT_STAGES, at);
-          if (event.detail !== undefined && !event.action)
-            item.node.querySelector('.avit-detail').textContent = event.detail;
-          if (event.disposition) {
-            const badge = item.node.querySelector('.avit-disposition');
-            badge.className = 'avit-disposition disposition-badge';
-            badge.textContent = event.disposition;
-          }
-          const label = event.action
-            ? ACTIONS[event.action] || 'Updated'
-            : AVIT_STAGES[event.stage] || event.stage;
-          const kind =
-            event.stage === 'error'
-              ? 'error'
-              : event.stage === 'info'
-                ? 'info'
-                : ['blocked', 'rule-not-tuned', 'triage-not-applied', 'fix-not-prepared'].includes(
-                      event.stage,
-                    ) || event.action === 'warning'
-                  ? 'warning'
-                  : event.action || (event.done && event.stage === 'done')
-                    ? 'success'
-                    : '';
-          const detail = `${event.detail || ''}${event.disposition && event.stage === 'reported' ? ` · ${event.disposition}` : ''}`;
-          addHistory(item, at, label, detail, kind);
-          runLog(at, event.avit, label, detail, kind);
-          if (event.outcome || event.done) renderOutcome(item, event);
+          const { label, detail, kind } = described(event);
           if (event.done) {
-            finish(item, resultOf(event));
-            sharedFrom(item, event);
+            if (event.stage === 'cancelled' && !item.began && !item.node)
+              runLogCancelled(at, label, detail);
+            else runLog(at, event.avit, label, detail, kind);
+            end(item, resultOf(event));
             // The review kept for a ServiceNow update retry, if this final event kept one: a
             // retry's last step names it again while it stays kept, and none once it is removed.
             item.keptId = typeof event.writeback?.id === 'string' ? event.writeback.id : null;
-          } else if (event.stage !== 'queued') activate(item);
-          for (const task of run.avitTasks.get(event.avit) || []) refreshTaskChips(task);
+          } else {
+            runLog(at, event.avit, label, detail, kind);
+            if (event.stage !== 'queued') begin(item);
+          }
+          keep(item, stamped);
+          for (const number of run.avitTasks.get(event.avit) || []) {
+            const task = run.tasks.get(number);
+            const chip = task.chips.get(event.avit);
+            if (chip) paintChip(chip, event.avit);
+            taskProgress(task);
+          }
           break;
         }
         case 'avit_batch_complete':
@@ -701,10 +963,11 @@
     }
     /** Nothing is still in progress once the run ends: stop every spinner. */
     function settle() {
-      stopping = false;
+      stopping = waiting = false;
+      run.active = 0;
       for (const item of [...run.avits.values(), ...run.tasks.values()]) {
         item.active = false;
-        item.node.classList.remove('active');
+        item.node?.classList.remove('active');
       }
     }
     function renderOutcome(item, event) {
@@ -800,7 +1063,11 @@
     // ── Session persistence ──
     function remember(event) {
       if (!persist) return;
-      if (event.type === 'fp_run_start') stored = [];
+      if (event.type === 'fp_run_start') {
+        stored = [];
+        copied = true;
+      }
+      if (!copied) return;
       const last = stored[stored.length - 1];
       // Consecutive tool calls on one AVIT are stored as one event with a repeat count.
       if (event.tool && last?.tool && last.avit === event.avit)
@@ -808,7 +1075,21 @@
       else if (stored.length < MAX_STORED || event.done || event.type !== 'avit_item')
         stored.push(event);
       clearTimeout(saveTimer);
-      saveTimer = setTimeout(save, 200);
+      if (stored.length > MAX_COPIED) dropCopy();
+      else saveTimer = setTimeout(save, 200);
+    }
+    /** Too long a log to copy: only its first event stays, which names the run. */
+    function dropCopy() {
+      stored.length = 1;
+      copied = false;
+      forgetCopy();
+    }
+    function forgetCopy() {
+      try {
+        (window.ThreatlintProfile?.sessionStorage || sessionStorage).removeItem(storeKey);
+      } catch {
+        /* nothing was stored */
+      }
     }
     function save(retry = true) {
       if (discarded) return;
@@ -866,13 +1147,20 @@
      * applyAll() applies the log again stepwise, stopping where live application stops.
      */
     function deferred(events) {
-      const replay = { follow: true };
+      // Of a log with more events than the activity log shows, only the newest entries are drawn, at the end.
+      const replay = { follow: true, lines: events.length > MAX_LOG ? [] : null };
       replaying = replay;
       for (const [index, event] of events.entries()) {
         if (index && event?.type === 'fp_run_start') summarize();
         apply(event);
       }
       replaying = null;
+      if (replay.lines) {
+        if (replay.lines.length > MAX_LOG) log.dataset.trimmed = '1';
+        for (const line of replay.lines.slice(-MAX_LOG)) logLine(line);
+        countLog();
+      }
+      drawBeyond();
       if (replay.follow) log.scrollTop = log.scrollHeight;
       summarize();
     }
@@ -920,7 +1208,9 @@
         (event, index) => index < MAX_STORED || event.done || event.type !== 'avit_item',
       );
       clearTimeout(saveTimer);
-      save();
+      copied = true;
+      if (stored.length > MAX_COPIED) dropCopy();
+      else save();
       return true;
     }
 
@@ -939,10 +1229,14 @@
         stopping = !!flag && (run.status === 'running' || run.status === 'expanding');
         if (run.status !== 'idle') summarize();
       },
+      /** The Workbench took the set in, and it waits for one of the running sets to end. */
+      setWaiting(flag) {
+        waiting = !!flag;
+        if (run.status !== 'idle') summarize();
+      },
       /** The run as this view has it, for a list row when the Workbench has no summary of it. */
       summary() {
-        const results = Object.fromEntries(RESULTS.map(result => [result, 0]));
-        for (const item of run.avits.values()) if (item.result) results[item.result]++;
+        const results = { ...run.tally };
         return {
           status: run.status,
           total: Math.max(run.total, run.avits.size),
@@ -960,11 +1254,7 @@
       discard() {
         clearTimeout(saveTimer);
         discarded = true;
-        try {
-          (window.ThreatlintProfile?.sessionStorage || sessionStorage).removeItem(storeKey);
-        } catch {
-          /* nothing was stored */
-        }
+        forgetCopy();
       },
       start(plan) {
         handle({

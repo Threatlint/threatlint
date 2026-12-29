@@ -5978,7 +5978,7 @@
                           "references": {
                             "type": "string",
                             "minLength": 1,
-                            "maxLength": 1048576
+                            "maxLength": 7340032
                           },
                           "label": {
                             "description": "Optional name shown for this review set: one line; invisible characters are dropped and at most 80 visible characters are kept.",

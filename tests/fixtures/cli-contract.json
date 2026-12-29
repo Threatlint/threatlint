@@ -5253,6 +5253,21 @@
        "nargs": 0,
        "required": false,
        "type": null
+      },
+      {
+       "choices": null,
+       "default": false,
+       "dest": "wait_for_turn",
+       "flags": [
+        "--wait-for-turn"
+       ],
+       "help": null,
+       "hidden": true,
+       "kind": "StoreTrueAction",
+       "metavar": null,
+       "nargs": 0,
+       "required": false,
+       "type": null
       }
      ],
      "commands": {},
@@ -6687,6 +6702,21 @@
        ],
        "help": "Attach the reports and comment that the task can be closed, but do not close it",
        "hidden": false,
+       "kind": "StoreTrueAction",
+       "metavar": null,
+       "nargs": 0,
+       "required": false,
+       "type": null
+      },
+      {
+       "choices": null,
+       "default": false,
+       "dest": "wait_for_turn",
+       "flags": [
+        "--wait-for-turn"
+       ],
+       "help": null,
+       "hidden": true,
        "kind": "StoreTrueAction",
        "metavar": null,
        "nargs": 0,

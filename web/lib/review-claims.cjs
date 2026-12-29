@@ -260,8 +260,8 @@ async function reviewRecord(
     if (slots.active >= slots.limit) send({ ...item, stage: 'queued', detail: WAITING_FOR_SLOT });
     await slots(review, { signal });
   } catch (error) {
-    // A Stop while waiting for a slot is reported as cancelled below; a full queue (or any other failure before a
-    // final event) fails this record only, as a failed review does.
+    // A Stop while waiting for a slot is reported as cancelled below; any other failure before a final event fails
+    // this record only, as a failed review does.
     if (!signal.aborted && !final())
       send({ ...item, stage: 'error', detail: error.message, done: true, ...endings.error });
   } finally {

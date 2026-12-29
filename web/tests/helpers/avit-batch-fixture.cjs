@@ -7,8 +7,9 @@
  * Gates hold a model run, a CLI command, a write or a cleanup until the test releases it; the fixture counts
  * concurrent model runs (modelActive / maxModelActive) and concurrent external writes (writeActive /
  * maxWriteActive), and records every CLI call, model run and checkout removal. hooks: cli, model, write, cleanup
- * (async functions that may wait on a gate), groups (SCTASK/ISST number -> AVITs), removed (an AVIT whose
- * repository is gone), fixPr, pendingCleanup, slots (Workbench-wide review slots).
+ * (async functions that may wait on a gate), read (what a group command does before it waits for its turn), groups
+ * (SCTASK/ISST number -> AVITs), removed (an AVIT whose repository is gone), fixPr, pendingCleanup, slots
+ * (Workbench-wide review slots), diskLimits.
  *
  * The runner's review slots and record claims are the fixture's (`reviewSlots`, `claims`), so another runner built
  * over the same fixture (helpers/scanner-batch-fixture.cjs) shares them, as runners share them in a Workbench.
@@ -147,14 +148,10 @@ function fixture(t, hooks = {}) {
     }
     if (command === 'prepare-fix')
       return { code: 0, stdout: JSON.stringify({ status: 'ready', issues: [] }), stderr: '' };
-    if (['resolve', 'fix-pr', 'close-removed', 'close', 'summarize'].includes(command)) {
+    /** What a command writes, counted as one external write while it runs. */
+    const write = async () => {
       context.writeActive = (context.writeActive || 0) + 1;
       context.maxWriteActive = Math.max(context.maxWriteActive || 0, context.writeActive);
-      assert.equal(
-        options.signal,
-        undefined,
-        'an admitted update finishes without an abort signal',
-      );
       try {
         if (command === 'resolve') {
           const report = args[args.indexOf('--report') + 1],
@@ -186,6 +183,24 @@ function fixture(t, hooks = {}) {
       } finally {
         context.writeActive--;
       }
+    };
+    if (['close', 'summarize'].includes(command)) {
+      // As runCli does it: the command reads, then waits, and only what it writes happens inside its turn.
+      assert.ok(args.includes('--wait-for-turn'));
+      if (hooks.read) await hooks.read(args, options, context);
+      let written;
+      await options.turn(async () => {
+        written = await write();
+      });
+      return written;
+    }
+    if (['resolve', 'fix-pr', 'close-removed'].includes(command)) {
+      assert.equal(
+        options.signal,
+        undefined,
+        'an admitted update finishes without an abort signal',
+      );
+      return write();
     }
     throw new Error('Unexpected fixture command');
   };
@@ -217,7 +232,10 @@ function fixture(t, hooks = {}) {
     fs.writeFileSync(path.join(directory, 'pending-avit-cleanup.json'), JSON.stringify([stale]));
   const reviewSlots = createReviewSlots(hooks.slots),
     claims = createClaims();
-  const batch = createAvitBatch({ store, reports, override, integrations, reviewSlots, claims });
+  const batch = createAvitBatch({
+    ...{ store, reports, override, integrations, reviewSlots, claims },
+    diskLimits: hooks.diskLimits,
+  });
   Object.assign(context, {
     batch,
     reviewSlots,

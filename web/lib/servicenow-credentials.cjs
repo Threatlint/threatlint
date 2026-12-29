@@ -2,7 +2,7 @@
 
 /**
  * ServiceNow credentials: the instance URL the client secret may be sent to, the client ID and
- * secret from the request or saved settings, and the Parameter Store references named for help.
+ * secret from the request or saved settings, which go only to their own instance, and the Parameter Store references named for help.
  * servicenow.cjs re-exports these functions and loads this file on first use.
  */
 
@@ -14,7 +14,7 @@ const {
   serverSetting,
   ATTACH_BY_HAND,
 } = require('./servicenow-client.cjs');
-const { readServiceNow } = require('./threatlint-config.cjs');
+const { readServiceNow, serviceNowClient, hostOf } = require('./threatlint-config.cjs');
 const { orgValue } = require('./org-config.cjs');
 const { awsRegion } = require('./parameter-store.cjs');
 
@@ -101,29 +101,63 @@ function notConnected(record, remedy) {
   });
 }
 
+/** A string from a request without the space around it; anything else a request may hold there is ''. */
+const typed = value => (typeof value === 'string' ? value.trim() : '');
+
+/** The refusal to send the configured credentials to an instance that they are not for. */
+function instanceMismatch(belongsTo, instance) {
+  return Object.assign(
+    new HttpError(
+      `The saved ServiceNow credentials are for ${hostOf(belongsTo)}, not ${hostOf(instance)}. Enter the client ID and secret of ${hostOf(instance)}, or set ServiceNow to it in Settings.`,
+      409,
+    ),
+    { code: 'instance_mismatch' },
+  );
+}
+
 /**
- * Credentials from the request, with any field left empty taken from the saved Threatlint config.
+ * The client ID and secret for an instance (its validated origin): the request's, with a field it leaves empty
+ * from the configured client. That one goes only to its own instance; for another the request brings both
+ * (409 instance_mismatch).
+ */
+function clientFor(instance, sent) {
+  const clientId = typed(sent.clientId),
+    clientSecret = typed(sent.clientSecret);
+  if (clientId && clientSecret) return { clientId, clientSecret };
+  const own = serviceNowClient(instance);
+  if ('belongsTo' in own) throw instanceMismatch(own.belongsTo, instance);
+  return {
+    clientId: clientId || own.clientId.trim(),
+    clientSecret: clientSecret || own.clientSecret.trim(),
+  };
+}
+
+/**
+ * Credentials from the request, with any field left empty taken from the saved Threatlint config (clientFor).
  * With options.record (the AVIT, ISST or SCTASK an upload is for), a missing or unusable connection is
  * a ServiceNowStepError of the credentials step that names that record.
  */
 function validateCredentials(value, { record } = {}) {
   const sent = value && typeof value === 'object' ? value : {};
-  const saved = readServiceNow();
-  const pick = name => (typeof sent[name] === 'string' && sent[name].trim()) || saved[name];
-  const credentials = {
-    instance: pick('instance') || orgValue('snowInstance'),
-    clientId: pick('clientId'),
-    clientSecret: pick('clientSecret'),
+  const named =
+    typed(sent.instance) ||
+    readServiceNow({ secret: false }).instance ||
+    orgValue('snowInstance') ||
+    '';
+  /** What the check answers; with a record, its refusal names that record. */
+  const checked = check => {
+    try {
+      return check();
+    } catch (error) {
+      if (record && error instanceof HttpError)
+        throw notConnected(record, `${error.message.replace(/\.?$/, '.')} Then retry.`);
+      throw error;
+    }
   };
-  const { clientId, clientSecret } = credentials;
-  if (
-    typeof clientId !== 'string' ||
-    !clientId.trim() ||
-    typeof clientSecret !== 'string' ||
-    !clientSecret.trim() ||
-    clientId.length > 500 ||
-    clientSecret.length > 2000
-  ) {
+  // Without any instance, a missing client is what the person is told first.
+  const instance = named && checked(() => validateInstanceUrl(named));
+  const { clientId, clientSecret } = checked(() => clientFor(instance, sent));
+  if (!clientId || !clientSecret || clientId.length > 500 || clientSecret.length > 2000) {
     if (record)
       throw notConnected(
         record,
@@ -131,14 +165,11 @@ function validateCredentials(value, { record } = {}) {
       );
     throw new HttpError(missingCredentialsRemedy());
   }
-  let instance;
-  try {
-    instance = validateInstanceUrl(credentials.instance);
-  } catch (error) {
-    if (record) throw notConnected(record, `${error.message.replace(/\.?$/, '.')} Then retry.`);
-    throw error;
-  }
-  return { instance, clientId: clientId.trim(), clientSecret: clientSecret.trim() };
+  return {
+    instance: instance || checked(() => validateInstanceUrl(named)),
+    clientId,
+    clientSecret,
+  };
 }
 
-module.exports = { access, validateInstanceUrl, validateCredentials };
+module.exports = { access, validateInstanceUrl, instanceMismatch, clientFor, validateCredentials };

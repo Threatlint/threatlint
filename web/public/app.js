@@ -1145,6 +1145,18 @@
       state.avitStarting = false;
     }
   }
+  // The most the Workbench takes in one message (web/lib/socket.cjs MAX_PAYLOAD): about 367,000 AVIT numbers.
+  const MAX_MESSAGE_BYTES = 7 * 1024 * 1024;
+  const bytes = value => new TextEncoder().encode(value).length;
+  /** Why a set's message cannot be sent, with how many of its numbers fit in one; '' when it can. */
+  function tooLong(message, order) {
+    const over = bytes(JSON.stringify(message)) - MAX_MESSAGE_BYTES;
+    if (over <= 0) return '';
+    let fit = order.length;
+    for (let left = over; left > 0 && fit > 0; fit--) left -= order[fit - 1].length + 1;
+    const count = value => value.toLocaleString('en-US');
+    return `One review set takes the first ${count(fit)} of these ${count(order.length)} numbers. Start those, then start the other ${count(order.length - fit)} in another set: it waits for its turn.`;
+  }
   async function sendAvitBatch() {
     $('fpreview-error').textContent = '';
     // Any mix of AVIT and SCTASK numbers; the runner expands each SCTASK into its AVITs and deduplicates them.
@@ -1197,22 +1209,27 @@
       return;
     }
     // The Workbench announces the set (avit_run_update, fp_run_start) to every open page and
-    // answers this one with avit_run_created for the request id, which selects the new set.
-    const requestId = beginReviewSet(order);
-    state.ws.send(
-      JSON.stringify({
-        action: 'run_avit_batch',
-        requestId,
-        ...profile?.startsFor?.(),
-        label: $('fpreview-label').value.trim() || undefined,
-        avits: order.join(' '),
-        modelLabel: displayModel(),
-        ...runSettings(),
-        createFixPr: $('fpreview-fix-pr').checked,
-        execution: { maxConcurrency },
-        ...servicenowFields(),
-      }),
-    );
+    // answers this one with avit_run_created for the request id, which selects the new set. The
+    // longest id a start may have stands in for it while the message is measured.
+    const message = {
+      action: 'run_avit_batch',
+      requestId: 'x'.repeat(64),
+      ...profile?.startsFor?.(),
+      label: $('fpreview-label').value.trim() || undefined,
+      avits: order.join(' '),
+      modelLabel: displayModel(),
+      ...runSettings(),
+      createFixPr: $('fpreview-fix-pr').checked,
+      execution: { maxConcurrency },
+      ...servicenowFields(),
+    };
+    const refused = tooLong(message, order);
+    if (refused) {
+      $('fpreview-error').textContent = refused;
+      return;
+    }
+    message.requestId = beginReviewSet(order);
+    state.ws.send(JSON.stringify(message));
   }
   /** The ServiceNow values a set and a write-back retry send; never stored here. */
   function servicenowFields() {

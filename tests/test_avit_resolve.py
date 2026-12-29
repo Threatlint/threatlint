@@ -623,7 +623,7 @@ def test_false_positive_attaches_then_closes_with_the_threatlint_comment_and_ign
     fake, semgrep_calls = FakeServiceNow(), []
     ignored = set()
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(ar, "semgrep_token", lambda _p: "sg")
 
     def semgrep(path, token, *, body=None):
@@ -706,7 +706,7 @@ def test_scope_block_allows_proven_tuning_only_after_a_verified_no_write(
 ):
     fake = FakeServiceNow()
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(ar, "semgrep_token", lambda _p: "sg")
     match = {"id": 7, "path": "file.py", "line": 2, "ref": "main", "rule": "fixture"}
     monkeypatch.setattr(ar, "semgrep_matches", lambda *_a: ({"id": 1, "slug": "fixture"}, [match]))
@@ -771,7 +771,7 @@ def test_peer_fingerprint_block_needs_no_triage_once_tuning_is_verified(
     from threatlint import tuning_backlog
 
     monkeypatch.setattr(sn, "_request_json", FakeServiceNow())
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(ar, "semgrep_token", lambda _p: "sg")
     match = {"id": 7, "path": "file.py", "line": 2, "ref": "test/feature", "rule": "fixture"}
     monkeypatch.setattr(ar, "semgrep_matches", lambda *_a: ({"id": 1, "slug": "fixture"}, [match]))
@@ -868,7 +868,7 @@ def test_headless_false_positive_still_tunes_rule_without_semgrep_match_and_repo
 ):
     fake = FakeServiceNow()
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(ar, "semgrep_token", lambda _p: "sg")
     monkeypatch.setattr(ar, "semgrep_matches", lambda *_args: ({"id": 7, "slug": "synthetic"}, []))
     tuned = []
@@ -892,7 +892,7 @@ def test_headless_false_positive_still_tunes_rule_without_semgrep_match_and_repo
 def test_true_positive_attaches_the_report_and_leaves_the_avit_open(monkeypatch, tmp_path):
     fake = FakeServiceNow()
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(
         ar, "_semgrep", lambda *a, **k: pytest.fail("Semgrep must not change for a true positive")
     )
@@ -906,7 +906,7 @@ def test_true_positive_attaches_the_report_and_leaves_the_avit_open(monkeypatch,
 def test_ambiguous_attaches_the_report_with_a_note_and_leaves_the_avit_open(monkeypatch, tmp_path):
     fake = FakeServiceNow()
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(
         ar,
         "_semgrep",
@@ -923,7 +923,7 @@ def test_ambiguous_attaches_the_report_with_a_note_and_leaves_the_avit_open(monk
 def test_note_adds_a_work_note_without_changing_state(monkeypatch):
     fake = FakeServiceNow()
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr("sys.stdout", io.StringIO())
     args = types.SimpleNamespace(
         number=AVIT,
@@ -988,7 +988,7 @@ def test_sca_false_positive_ignores_the_supply_chain_finding(monkeypatch, tmp_pa
             {"result": [row]} if "sysparm_query=number%3D" in url else original(url, **kw)
         ),
     )
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(ar, "semgrep_token", lambda _p: "sg")
     calls, ignored = [], set()
 
@@ -1060,7 +1060,7 @@ def test_replaces_previous_reports_before_attaching_a_new_review(monkeypatch, tm
         unrelated,
     ]
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     args.attachment_name = f"{AVIT}-threatlint-fp-review{suffix}"
     assert ar.cmd_resolve(args) == 0
@@ -1102,7 +1102,7 @@ def test_replacement_covers_every_threatlint_report_name_for_the_avit_only(monke
         *kept,
     ]
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     assert ar.cmd_resolve(_args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))) == 0
     deleted = [url.rsplit("/", 1)[1] for method, url, _data in fake.calls if method == "DELETE"]
     assert deleted == ["d" * 32, "e" * 32, "f" * 32]
@@ -1112,7 +1112,7 @@ def test_replacement_covers_every_threatlint_report_name_for_the_avit_only(monke
 def test_one_pager_failure_leaves_the_avit_unchanged(monkeypatch, tmp_path):
     fake = FakeServiceNow()
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(
         ar.one_pager, "build", lambda *_a, **_k: (_ for _ in ()).throw(ValueError("no finding"))
     )
@@ -1135,7 +1135,7 @@ def test_unconfirmed_summary_attachment_stops_before_the_state_change(monkeypatc
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     with pytest.raises(
         ar.ResolveError,
         match="one-page summary could not be confirmed; the AVIT state was not changed",
@@ -1161,7 +1161,7 @@ def test_replacement_failure_prevents_attachment_and_avit_update(monkeypatch, tm
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     with pytest.raises(ar.ResolveError, match="no new report was uploaded"):
         ar.cmd_resolve(args)
@@ -1185,7 +1185,7 @@ def test_timed_out_delete_that_succeeded_still_uploads_the_replacement(monkeypat
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     assert ar.cmd_resolve(_args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))) == 0
     names = [row["file_name"] for row in fake.attachments]
     assert names == [
@@ -1211,7 +1211,7 @@ def test_unconfirmable_removal_uploads_nothing(monkeypatch, tmp_path):
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     with pytest.raises(
         ar.ResolveError, match="Could not confirm removal.*no new report was uploaded"
     ):
@@ -1223,7 +1223,7 @@ def test_unconfirmable_removal_uploads_nothing(monkeypatch, tmp_path):
 
 def test_rejects_unrelated_attachment_name(monkeypatch, tmp_path):
     monkeypatch.setattr(sn, "_request_json", FakeServiceNow())
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     args.attachment_name = f"{AVIT}-other.docx"
     with pytest.raises(ar.ResolveError, match="attachment name is invalid"):
@@ -1234,7 +1234,7 @@ def test_invalid_new_report_preserves_an_existing_attachment(monkeypatch, tmp_pa
     fake = FakeServiceNow()
     fake.attachments = [_old_report(f"{AVIT}-threatlint-fp-review.docx", "d" * 32)]
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     with open(args.document, "wb") as report:
         report.write(b"Invalid document")
@@ -1253,7 +1253,7 @@ def test_replacement_upload_failure_does_not_update_the_avit(monkeypatch, tmp_pa
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     with pytest.raises(
         ar.ResolveError, match="removed.*replacement attachment could not be confirmed"
     ):
@@ -1286,7 +1286,7 @@ def test_attachment_listing_failure_prevents_avit_update(monkeypatch, tmp_path):
         return original(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", failing)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     with pytest.raises(sn.ServiceNowError, match="Attachment list unavailable"):
         ar.cmd_resolve(args)
@@ -1305,7 +1305,7 @@ def test_malformed_attachment_listing_prevents_avit_update(monkeypatch, tmp_path
         return original(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", malformed)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     with pytest.raises(ar.ResolveError, match="readable attachment list"):
         ar.cmd_resolve(_args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE")))
     assert not any(
@@ -1330,7 +1330,7 @@ def test_true_positive_on_previously_closed_avit_is_informational(
         return original(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", previously_closed)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     output = io.StringIO()
     monkeypatch.setattr("sys.stdout", output)
     assert ar.cmd_resolve(_args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))) == 0
@@ -1355,7 +1355,7 @@ def test_true_positive_with_unreadable_stored_state_remains_an_error(monkeypatch
         return original(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", unreadable_state)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     output = io.StringIO()
     monkeypatch.setattr("sys.stdout", output)
     assert ar.cmd_resolve(_args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))) == 1
@@ -1377,7 +1377,7 @@ def test_true_positive_uses_stored_open_state_when_business_rule_reopens_avit(
         return original(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", reopened)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     output = io.StringIO()
     monkeypatch.setattr("sys.stdout", output)
     assert ar.cmd_resolve(_args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))) == 0
@@ -1435,7 +1435,7 @@ def test_checkout_cleanup_failure_does_not_override_success(tmp_path, monkeypatc
 def test_semgrep_rerun_requires_a_threatlint_false_positive_closure(monkeypatch):
     fake = FakeServiceNow()
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(
         ar, "semgrep_token", lambda _p: pytest.fail("Semgrep must not be touched for an open AVIT")
     )
@@ -1463,7 +1463,7 @@ def test_semgrep_rerun_takes_every_avit_that_resolve_skips_as_closed_by_threatli
             {"result": [closed]} if "sysparm_query=number%3D" in url else fake(url, **kwargs)
         ),
     )
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     record = ar._record(INSTANCE, "t", AVIT)
     outcome, reason = ar.closing_skip(AVIT, record, record)
     assert (outcome, f"threatlint avit semgrep {AVIT}" in reason) == ("closed", True)
@@ -1604,7 +1604,7 @@ def test_a_non_codesecurity_false_positive_closes_without_semgrep(monkeypatch, t
         return original(url, **kw)
 
     monkeypatch.setattr(sn, "_request_json", outside_view)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(
         ar, "semgrep_token", lambda _p: pytest.fail("Semgrep must not be used outside CodeSecurity")
     )
@@ -1669,7 +1669,7 @@ def test_a_huge_ado_repository_falls_back_to_downloading_the_flagged_folder(monk
 def test_close_removed_closes_only_after_azure_devops_confirms_the_repository_is_gone(monkeypatch):
     fake = FakeServiceNow()
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(sn, "git_credential", lambda *a: ("Basic x", "store"))
     monkeypatch.setattr(ar, "renamed_ado_repository", lambda *a: None)
     monkeypatch.setattr("sys.stdout", io.StringIO())
@@ -1771,7 +1771,7 @@ def test_given_servicenow_unreachable_when_resolving_then_the_workbench_line_say
 
     monkeypatch.setattr(sn, "_OPENER", types.SimpleNamespace(open=unreachable))
     monkeypatch.setattr(sn, "_sleep", lambda _seconds: None)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     assert ar.run(ar.cmd_resolve, args) == 6, (
         "write-back incomplete: the Workbench keeps the review"
@@ -1807,7 +1807,7 @@ def test_given_the_reply_to_the_avit_update_is_lost_then_the_error_says_the_repo
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     with pytest.raises(sn.ServiceNowUnreachable) as error:
         ar.cmd_resolve(_args(tmp_path, REPORT.replace("FALSE POSITIVE", disposition)))
     assert (
@@ -1833,7 +1833,7 @@ def test_given_the_report_upload_cannot_connect_then_the_error_says_the_state_wa
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     unchanged = (
         rf"^The report was not confirmed on {AVIT}, and its state was not changed: Could not"
     )
@@ -1868,7 +1868,7 @@ def test_given_a_write_back_step_fails_when_resolve_runs_then_only_servicenow_fa
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     assert ar.run(ar.cmd_resolve, args) == code
     assert capsys.readouterr().err.startswith("ERROR: ")
@@ -1886,7 +1886,7 @@ def test_given_a_partial_replacement_caused_by_servicenow_then_resolve_exits_six
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     assert ar.run(ar.cmd_resolve, args) == 6
     err = capsys.readouterr().err
@@ -1924,7 +1924,7 @@ def test_given_the_previous_report_cannot_be_deleted_when_resolving_then_it_exit
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     assert ar.run(ar.cmd_resolve, args) == 6
     [line] = [line for line in capsys.readouterr().err.splitlines() if line.startswith("ERROR:")]
@@ -1947,7 +1947,7 @@ def test_given_servicenow_still_lists_a_report_it_said_it_deleted_then_resolve_s
         return {} if kwargs.get("method") == "DELETE" else fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     assert ar.run(ar.cmd_resolve, args) == 1
     assert capsys.readouterr().err.rstrip().endswith("ServiceNow still lists a previous report")
@@ -1969,7 +1969,7 @@ def test_given_an_unreadable_listing_after_the_earlier_report_was_deleted_then_r
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     assert ar.run(ar.cmd_resolve, args) == 6
     assert any(method == "DELETE" for method, _url, _data in fake.calls)
@@ -2011,7 +2011,7 @@ def test_given_servicenow_answers_an_upload_without_its_record_id_then_resolve_e
         return fake(url, **kwargs)
 
     monkeypatch.setattr(sn, "_request_json", request)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"))
     assert ar.run(ar.cmd_resolve, args) == 6
     [line] = [line for line in capsys.readouterr().err.splitlines() if line.startswith("ERROR:")]
@@ -2055,7 +2055,7 @@ def test_given_a_newer_report_on_the_avit_when_a_kept_review_is_resolved_then_no
         _old_report(f"[ONE PAGER SUMMARY] {newest}", "f" * 32),
     ]
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     assert ar.run(ar.cmd_resolve, _kept_review(tmp_path)) == 1, "not 6: retrying cannot help"
     assert capsys.readouterr().err.splitlines()[-1] == (
         f"ERROR: A newer Threatlint report ({newest}) is already on {AVIT}, so this kept review was not "
@@ -2082,7 +2082,7 @@ def test_given_no_newer_report_when_a_kept_review_is_resolved_then_it_replaces_t
     fake = FakeServiceNow()
     fake.attachments = [_old_report(existing, "d" * 32)]
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     assert ar.cmd_resolve(_kept_review(tmp_path)) == 0
     writes = _writes(fake)
     assert writes[0] == ("DELETE", f"attachment/{'d' * 32}")
@@ -2103,7 +2103,7 @@ def test_given_no_stamped_attachment_name_when_unless_newer_report_is_set_then_s
 ):
     fake = FakeServiceNow()
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     assert ar.run(ar.cmd_resolve, _kept_review(tmp_path, attachment_name=name)) == 1
     assert capsys.readouterr().err == (
         f"ERROR: --unless-newer-report needs a stamped --attachment-name "
@@ -2119,7 +2119,7 @@ def test_given_a_newer_report_without_unless_newer_report_then_it_is_replaced_as
     fake = FakeServiceNow()
     fake.attachments = [_old_report(newer, "d" * 32)]
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(
         tmp_path, REPORT.replace("FALSE POSITIVE", "TRUE POSITIVE"), attachment_name=KEPT_NAME
     )
@@ -2222,7 +2222,7 @@ def test_the_lines_the_workbench_reads_to_tell_an_update_was_written_are_printed
 
     fake = FakeServiceNow()
     monkeypatch.setattr(sn, "_request_json", reply(fake) if reply else fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     output = io.StringIO()
     monkeypatch.setattr("sys.stdout", output)
     args = _args(tmp_path, REPORT.replace("FALSE POSITIVE", disposition))

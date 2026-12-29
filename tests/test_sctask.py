@@ -1,9 +1,12 @@
+import argparse
 import io
 import json
 import types
+from pathlib import Path
 
 import pytest
 
+from threatlint import avit_cli
 from threatlint import avit_resolve as ar
 from threatlint import sctask
 from threatlint import servicenow as sn
@@ -195,6 +198,120 @@ def test_latest_repeated_avit_report_is_copied_even_when_task_has_older_report(m
     assert task_attachments == []
 
 
+@pytest.fixture
+def close_command(monkeypatch):
+    """`sctask close` over a stand-in ServiceNow that dates its AVITs: run(answer, *flags) -> (exit code, server)."""
+    first, second = "AVIT000000095891574", "AVIT000000097930184"
+    fake = FakeServiceNow({first: ar.CLOSING_COMMENT, second: ar.CLOSING_COMMENT})
+    fake.versions = {first: 1, second: 1}
+
+    def request(url, **options):
+        reply = fake(url, **options)
+        if f"/table/{sn.AVIT_TABLE}?" not in url:
+            return reply
+        named = [number for number in fake.notes if number in url]
+        if "numberIN" not in url:
+            [row] = reply["result"]
+            return {"result": [{**row, **fake.dated(row["number"])}]}
+        return {"result": [{"number": number, **fake.dated(number)} for number in named]}
+
+    fake.dated = lambda number: (
+        {"sys_mod_count": str(fake.versions[number]), "sys_updated_on": "2026-12-29 10:00:00"}
+        if fake.versions[number]
+        else {}
+    )
+    fake.read = lambda: [
+        next(number for number in fake.notes if number in url)
+        for _method, url, _data in fake.calls
+        if f"/table/{sn.AVIT_TABLE}?" in url and "numberIN" not in url
+    ]
+    fake.written = lambda: [method for method, _url, _data in fake.calls if method != "GET"]
+    monkeypatch.setattr(sn, "_request_json", request)
+    monkeypatch.setattr(sctask, "_download", lambda *_: b"%PDF-")
+    monkeypatch.setattr(sctask, "_session", lambda _args: (INSTANCE, "t"))
+
+    def run(answer, *flags):
+        monkeypatch.setattr("sys.stdin", types.SimpleNamespace(readline=lambda: answer(fake)))
+        parser = argparse.ArgumentParser()
+        sctask.add_sctask_parser(parser.add_subparsers())
+        args = parser.parse_args(["sctask", "close", "SCTASK14120565", *flags])
+        return sctask.cmd_sctask(args), fake
+
+    run.server = fake
+    return run
+
+
+@pytest.mark.parametrize(
+    ("changed", "again"),
+    [({}, []), ({"AVIT000000097930184": 2}, ["AVIT000000097930184"])],
+    ids=["nothing", "one AVIT"],
+)
+def test_a_task_that_waited_for_its_turn_is_updated_with_what_is_true_then(
+    close_command, capsys, changed, again
+):
+    """All outcomes are read before the turn; in it only an AVIT that changed meanwhile is read again."""
+
+    def answer(fake):
+        assert fake.read() == list(fake.notes) and fake.written() == []
+        assert capsys.readouterr().out.splitlines()[-1] == avit_cli.TURN_LINE
+        for number in changed:
+            fake.notes[number] = ar.AMBIGUOUS_COMMENT
+        fake.versions |= changed
+        fake.calls.clear()
+        return "\n"
+
+    code, fake = close_command(answer, "--yes", "--wait-for-turn")
+    assert (code, fake.read()) == (0, again)
+    patch = json.loads(fake.calls[-1][2])
+    assert ("state" in patch) is not bool(changed), "the task closes only when all is still decided"
+
+
+def test_an_avit_whose_version_servicenow_does_not_give_is_read_again_in_the_turn(close_command):
+    close_command.server.versions = dict.fromkeys(close_command.server.notes)
+    code, fake = close_command(lambda _fake: "\n", "--yes", "--wait-for-turn")
+    assert (code, fake.read()) == (0, [*fake.notes, *fake.notes])
+
+
+def test_the_workbench_knows_the_line_with_which_a_command_waits():
+    source = Path(__file__).parent.parent / "web" / "lib" / "python-cli.cjs"
+    assert f"'{avit_cli.TURN_LINE}'" in source.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("flags", "error"),
+    [
+        (["--yes", "--wait-for-turn"], "Standard input ended before the update; nothing was"),
+        (["--wait-for-turn"], "--wait-for-turn needs --yes"),
+    ],
+    ids=["no turn", "unconfirmed"],
+)
+def test_a_task_without_a_turn_is_not_updated(close_command, capsys, flags, error):
+    code, fake = close_command(lambda _fake: "", *flags)
+    assert (code, fake.written()) == (1, [])
+    assert error in capsys.readouterr().err
+
+
+def test_a_task_whose_second_report_cannot_be_read_says_it_is_partly_updated(monkeypatch):
+    def download(_instance, _token, _attachment):
+        if not downloads:
+            downloads.append("first")
+            return b"%PDF-"
+        raise sn.ServiceNowError("the connection timed out (after 3 attempts)")
+
+    downloads = []
+    notes = {"AVIT000000095891574": ar.CLOSING_COMMENT, "AVIT000000097930184": ar.CLOSING_COMMENT}
+    fake = FakeServiceNow(notes)
+    monkeypatch.setattr(sn, "_request_json", fake)
+    monkeypatch.setattr(sctask, "_download", download)
+    with pytest.raises(ar.ResolveError) as error:
+        sctask.close(INSTANCE, "t", "SCTASK14120565", yes=True, out=io.StringIO())
+    assert str(error.value) == (
+        "the connection timed out (after 3 attempts). SCTASK14120565 is partly updated: reports of 1 AVIT are "
+        "attached, and the comment was not added. Run the SCTASK update again."
+    )
+    assert not any(method == "PATCH" for method, _url, _data in fake.calls)
+
+
 def test_decided_avit_without_readable_report_cannot_close_task(monkeypatch):
     avit = "AVIT000000095891574"
     fake = FakeServiceNow({avit: ar.TRUE_POSITIVE_COMMENT})
@@ -259,3 +376,34 @@ def test_malformed_task_attachment_list_stops_before_comment_or_close(monkeypatc
     assert not any(
         method == "PATCH" or "/attachment/file" in url for method, url, _data in fake.calls
     )
+
+
+def test_every_avit_of_a_long_task_is_read_and_named_in_the_comments(monkeypatch):
+    """A description over the 4,000 characters other fields are cut at, and an outcome longer than one comment."""
+    many = [f"AVIT{9000000 + index:07d}" for index in range(600)]
+    monkeypatch.setitem(globals(), "DESCRIPTION", "Review " + ", ".join(many))
+    fake = FakeServiceNow({number: sctask.CLOSING_COMMENT for number in many})
+    monkeypatch.setattr(sn, "_request_json", fake)
+    monkeypatch.setattr(
+        sctask,
+        "avit_outcome",
+        lambda _instance, _token, avit: {
+            "avit": avit,
+            "disposition": "FALSE POSITIVE",
+            "state": "Closed",
+            "report": "c" * 32,
+        },
+    )
+    monkeypatch.setattr(sctask, "_download", lambda *_: b"%PDF-")
+    monkeypatch.setattr("threatlint.avit_resolve.replace_reports", lambda *_args, **_kwargs: {})
+    result = sctask.close(INSTANCE, "t", "SCTASK14120565", yes=True, out=io.StringIO())
+    assert [item["avit"] for item in result["avits"]] == many
+
+    patches = [json.loads(data) for method, _url, data in fake.calls if method == "PATCH"]
+    comments = [patch["comments"] for patch in patches]
+    assert max(map(len, comments)) <= 3500
+    assert sn._AVIT_PATTERN.findall(" ".join(comments)) == many
+    assert [patch.get("state") for patch in patches] == [
+        *[None] * (len(patches) - 1),
+        sctask.CLOSED_STATE,
+    ], "the task closes with the last comment"
