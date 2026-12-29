@@ -1,26 +1,37 @@
 name: Desktop release for macOS
 
 # Adds the macOS files to the desktop release that desktop-release.yml published without them, as soon
-# as GitHub has a free Mac. GitHub ends a job for which it finds no machine after about 15 minutes, so
-# the first job looks again twice an hour. It asks for no Mac when nothing is missing.
+# as GitHub has a free Mac. The last job of desktop-release.yml starts it. GitHub ends a job for which it
+# finds no machine after about 15 minutes; the last job here then starts the next run, up to 48 starts
+# for one release, which is about half a day. It asks for no Mac when nothing is missing.
 #
-# Only the commit that desktop-latest names is built, and only when a Desktop release run of main,
-# with its security gate, has succeeded for it. When a newer release comes meanwhile, the files are
+# Only the commit that desktop-latest names is built, and only when a Desktop release run of main has
+# passed its security gate and published it. When a newer release comes meanwhile, the files are
 # dropped and the next run builds those of the newer one.
 #
-# After three builds of a release that failed on a Mac it stops: start this workflow by hand to try again.
+# A build that failed on a Mac starts no other run. After three of them for one release the workflow
+# builds nothing more by itself: start it by hand to try again. The runs that follow a start by hand
+# because no Mac was free count as by hand too, until one of them had a Mac.
 #
 # It does not start on workflow_run: such a run has main's rights whatever run set it off, so it must
-# not build a commit that it is told. The schedule finds a new release within half an hour.
+# not build a commit that it is told. A start names no commit either.
 on:
+  # Only a safety net, for a start that was lost: GitHub has started scheduled runs of this repository 9
+  # to 13 hours late, and leaves some out.
   schedule:
     - cron: '17,47 * * * *'
   workflow_dispatch:
+    inputs:
+      automatic:
+        description: Leave this off. The workflows set it for a start that nobody asked for by hand, which builds nothing after three builds that failed on a Mac
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# Not the group of desktop-release.yml: a newer release must not wait for a Mac.
+# Not the group of desktop-release.yml: a newer release must not wait for a Mac. One run works and one
+# waits, and a newer start replaces the one that waits, so there is never a second row of starts.
 concurrency:
   group: desktop-release-mac
   cancel-in-progress: false
@@ -47,6 +58,7 @@ jobs:
         id: look
         env:
           GH_TOKEN: ${{ github.token }}
+          BY_HAND: ${{ github.event_name == 'workflow_dispatch' && !inputs.automatic }}
         run: node .github/scripts/desktop-release.cjs look
 
   installers:
@@ -62,3 +74,26 @@ jobs:
       follows: true
     secrets:
       THREATLINT_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.THREATLINT_SUPABASE_PUBLISHABLE_KEY }}
+
+  again:
+    needs: [look, installers]
+    # After a build that did not succeed. Cancelling the whole run starts no other one.
+    if: github.repository_id == '1437248528' && github.ref == 'refs/heads/main' && !cancelled() && needs.look.outputs.commit != '' && needs.installers.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only this job may start a run. It runs the script of main, and nothing of the build.
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Start the next run when no Mac was free
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BY_HAND: ${{ github.event_name == 'workflow_dispatch' && !inputs.automatic }}
+        run: node .github/scripts/desktop-release.cjs again
