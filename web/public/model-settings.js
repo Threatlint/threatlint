@@ -650,7 +650,7 @@
     await takeStatus(answer, read);
   }
 
-  /** The error line is in the own card, which a suspended administrator does not have. */
+  /** The error line is in the own card, which a viewer does not have. */
   function sayFailure({ message }) {
     if ($('settings-form').hidden) toast(message, true);
     else $('settings-error').textContent = message;

@@ -60,6 +60,7 @@ function page(options = {}) {
       sessionStorage: sessionStore,
       storage: createStorage(local),
       permissions: { review: options.review !== false },
+      noConnection: () => options.noConnection ?? '',
     },
     ThreatlintScanners: { post: post => posts.push(post) },
     ...(options.confirm ? { confirm: options.confirm } : {}),
@@ -1703,6 +1704,18 @@ describe('Feature: what happens elsewhere never brings back, strands or misnames
       ],
     });
     assert.equal(f.pane().querySelector('#avit-AVIT0000001').dataset.result, 'closed');
+  });
+
+  it('Scenario: Given a suspended organization, when a set is dismissed, stopped or cleared, then the toast says the suspension', () => {
+    const noConnection = 'Acme is suspended by the library owner.';
+    const f = page({ noConnection });
+    f.receive({ type: 'avit_runs', runs: [finished('r-7', 7), summary('r-8', 8)], limits: LIMITS });
+    f.state.ws.readyState = 3;
+    actions(f, 'Set 7')[1].click();
+    actions(f, 'Set 8')[1].click();
+    f.node('review-sets-clear').click();
+    assert.deepEqual(f.toasts, Array(3).fill({ message: noConnection, error: true }));
+    assert.deepEqual(f.sent, []);
   });
 
   it('Scenario: Given the Workbench is not connected, when a set it may hold is dismissed or cleared, then the set stays and a toast says why; one only this session has goes', () => {

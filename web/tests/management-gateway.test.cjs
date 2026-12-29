@@ -389,7 +389,7 @@ it('Scenario: Given a worker whose answer comes byte by byte, when 30 s are over
   assert.equal(released, 1);
 });
 
-it('Scenario: Given an organization tracker connection on the gateway, when a member opens Metrics or triages tickets, then the member worker is handed the chosen tracker row first, other companies get none, and no browser sees the token', async t => {
+it('Scenario: Given an organization tracker connection on the gateway, when a member opens Metrics or triages tickets, then the member worker is handed the chosen tracker row first, that of a viewer only its name, other companies get none, and no browser sees the token', async t => {
   const f = await fixture(t);
   const admin = await f.signIn('admin', COMPANY.auth0OrganizationId, 'administrator');
   const analyst = await f.signIn('analyst');
@@ -421,6 +421,9 @@ it('Scenario: Given an organization tracker connection on the gateway, when a me
     f.seen.map(entry => entry.url),
     ['/internal/management/trackers', '/api/trackers'],
   );
+  const choices = [
+    { id: saved.body.connection.id, provider: 'jira', name: 'Security Jira', isDefault: true },
+  ];
   assert.deepEqual(f.seen[0].body, {
     connections: [
       {
@@ -436,10 +439,23 @@ it('Scenario: Given an organization tracker connection on the gateway, when a me
         isDefault: true,
       },
     ],
-    choices: [
-      { id: saved.body.connection.id, provider: 'jira', name: 'Security Jira', isDefault: true },
-    ],
+    choices,
   });
+  const viewer = await f.signIn('viewer', COMPANY.auth0OrganizationId, 'viewer');
+  for (const route of [
+    '/api/trackers',
+    '/api/metrics/trackers',
+    '/api/metrics/sources',
+    '/api/issue-trackers/jira/settings?connection=' + saved.body.connection.id,
+  ]) {
+    f.seen.length = 0;
+    await f.call(route, { cookie: viewer.cookie });
+    assert.deepEqual(
+      f.seen.map(({ url }) => url),
+      ['/internal/management/trackers', route],
+    );
+    assert.deepEqual(f.seen[0].body, { connections: [], choices }, route);
+  }
   f.seen.length = 0;
   await f.call('/api/issue-trackers/jira/triage', {
     method: 'POST',
@@ -906,6 +922,25 @@ describe('Feature: a change that waited is asked about again', () => {
 });
 
 describe('Feature: a worker that starts is handed only what its member may still use', () => {
+  it('Scenario: Given source connections that were allowed and minted, when the member may not review any more once their worker runs, then an empty list is handed over', async t => {
+    const f = await fixture(t);
+    const admin = await f.signIn('admin', COMPANY.auth0OrganizationId, 'administrator');
+    const other = await f.signIn('other');
+    const post = ({ cookie }, route, json) => f.call(route, { method: 'POST', cookie, json });
+    const source = { ...SOURCE, token: 'fixture-token-only' };
+    assert.equal((await post(admin, '/api/management/connections', source)).status, 200);
+    f.acquired.length = 0;
+    let release;
+    f.gate.start = new Promise(resolve => (release = resolve));
+    const job = post(other, '/api/sidekick/jobs', {});
+    while (!f.acquired.length) await new Promise(setImmediate);
+    const role = { userId: other.body.user.id, role: 'viewer' };
+    assert.equal((await post(admin, '/api/access/members', role)).status, 200);
+    release();
+    assert.equal((await job).status, 403);
+    assert.deepEqual(f.seen, [{ url: '/internal/management/scm', body: { connections: [] } }]);
+  });
+
   it('Scenario: Given an administrator whose worker starts for a triage, when they may only view from then on, then it is handed empty lists', async t => {
     const f = await fixture(t);
     const admin = await f.signIn('admin', COMPANY.auth0OrganizationId, 'administrator');

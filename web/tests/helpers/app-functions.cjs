@@ -5,6 +5,7 @@
  * it is about: the open organization's, the person's, or the computer's.
  *
  *   name METHOD /address[?query] [{"body"}] [:parameter=record] [shows=record] [web=...] [listed]
+ *     [refusedWhileSuspended]
  *
  * - The address is the same in both apps unless web= says another one for the web app. web=none and
  *   desktop=none: the app has no such route yet. When it gets one, its address goes here.
@@ -20,6 +21,9 @@
  * - shows= is the record that the function must know: a read shows it in its answer, and a change refuses
  *   something else than an id that is not there. A function of an organization's data has it, unless the
  *   organization has no such data yet.
+ * - refusedWhileSuspended: the function does not go on in a suspended organization. The web app says so before
+ *   it reads the request; the desktop app reads it first, so it says what is wrong with this one, and
+ *   work-scope-surfaces.test.cjs has one that is right for each of these functions.
  * - The model services of an organization have lines of their own beside its other connections: the web app
  *   has routes for them, while at the desktop's address it has a registry of its own.
  *
@@ -167,7 +171,7 @@ const FUNCTIONS = {
     cancel-runtime-scan POST /api/runtime/scans/:id/cancel {}
     export-runtime-scan GET /api/runtime/scans/:id/export
     imports GET /api/scan-import
-    import-report POST /api/scan-import {}
+    import-report POST /api/scan-import {} refusedWhileSuspended
     import GET /api/scan-import/:id
     cancel-import POST /api/scan-import/:id/cancel {}
     attach-import POST /api/scan-import/:id/upload {}
@@ -175,17 +179,17 @@ const FUNCTIONS = {
     post-import-to-scanner POST /api/scan-import/:id/scanner {}
     issue-tracker GET /api/issue-trackers/:id/settings
     remove-issue-tracker-settings DELETE /api/issue-trackers/:id/settings
-    triage-tickets POST /api/issue-trackers/:id/triage {}
+    triage-tickets POST /api/issue-trackers/:id/triage {} refusedWhileSuspended
     scanners GET /api/scanners
     scanner-settings GET /api/scanners/:tool/settings
     change-scanner-settings POST /api/scanners/:tool/settings {}
-    post-scanner-review POST /api/scanners/:tool/resolve {}
+    post-scanner-review POST /api/scanners/:tool/resolve {} refusedWhileSuspended
     scanner-tuning GET /api/triage/scanner-tuning
     tune-scanner POST /api/triage/scanner-tuning {}
-    attach-review POST /api/servicenow/attach-review {}
-    close-false-positive POST /api/servicenow/close-false-positive {}
+    attach-review POST /api/servicenow/attach-review {} refusedWhileSuspended
+    close-false-positive POST /api/servicenow/close-false-positive {} refusedWhileSuspended
     semgrep-matches POST /api/semgrep/false-positive/matches {}
-    ignore-semgrep-matches POST /api/semgrep/false-positive/ignore {}
+    ignore-semgrep-matches POST /api/semgrep/false-positive/ignore {} refusedWhileSuspended
     metrics-preferences GET /api/metrics/preferences
     change-metrics-preferences POST /api/metrics/preferences {"sources":["x"]}
     metrics-schema GET /api/metrics/schema
@@ -195,8 +199,8 @@ const FUNCTIONS = {
     finding GET /api/intelligence/findings/:id
     sync-ledger POST /api/intelligence/sync {}
     ingest-findings POST /api/intelligence/ingestions {}
-    review-finding POST /api/intelligence/findings/:id/reviews {}
-    resolve-findings POST /api/intelligence/findings/resolve {}
+    review-finding POST /api/intelligence/findings/:id/reviews {} refusedWhileSuspended
+    resolve-findings POST /api/intelligence/findings/resolve {} refusedWhileSuspended
     correlate-findings POST /api/intelligence/composites {}
     composite GET /api/intelligence/composites/:id
     preview-composite POST /api/intelligence/composites/:id/servicenow-preview {}
@@ -212,12 +216,12 @@ const FUNCTIONS = {
     trends GET /api/sidekick/trends
     sidekick-actions GET /api/sidekick/actions
     purge-sidekick-actions POST /api/sidekick/actions/purge {}
-    owner GET /api/sidekick/owner
+    owner GET /api/sidekick/owner refusedWhileSuspended
     clear-owners POST /api/sidekick/owner-cache/clear {}
-    stale-branches POST /api/sidekick/branches {}
+    stale-branches POST /api/sidekick/branches {} refusedWhileSuspended
     import-portfolio POST /api/sidekick/import {}
     search-tickets POST /api/sidekick/avit/search {}
-    start-sidekick-job POST /api/sidekick/jobs {}
+    start-sidekick-job POST /api/sidekick/jobs {} refusedWhileSuspended
     sidekick-job GET /api/sidekick/jobs/:id
     cancel-sidekick-job POST /api/sidekick/jobs/:id/cancel {}
   `,
@@ -260,18 +264,20 @@ const linesOf = text =>
     .split('\n')
     .map(line => line.trim());
 
-/** One line of FUNCTIONS as { name, whose, desktop, web, query, body, parameters, shows, isAsked }. */
+/** One line of FUNCTIONS as { name, whose, desktop, web, query, body, parameters, shows, isAsked, isRefusedWhileSuspended }. */
 function parsed(whose, line) {
   const [name, method, address, ...options] = line.split(' ');
   const [route, query = ''] = address.split('?');
   const body = options.find(option => option.startsWith('{'));
-  const rest = options.filter(option => option !== body && option !== 'listed');
+  const marks = ['listed', 'refusedWhileSuspended'];
+  const rest = options.filter(option => option !== body && !marks.includes(option));
   const named = Object.fromEntries(rest.map(option => option.split('=')));
   const { desktop = route, web = route, shows = null, ...parameters } = named;
   const at = place => (place === 'none' ? null : `${method} ${place}`);
   return {
     ...{ name, whose, desktop: at(desktop), web: at(web), query, shows, parameters },
     ...{ body: body && JSON.parse(body), isAsked: !options.includes('listed') },
+    isRefusedWhileSuspended: options.includes('refusedWhileSuspended'),
   };
 }
 

@@ -1599,7 +1599,7 @@ function scannersPage(table = [], settings = { model: 'm' }, profile = undefined
     await settle(4);
   };
   const steps = () => node('scanner-post-steps').children.map(step => step.textContent);
-  return { document, node, requests, item, start, reply, confirm, steps, socket, timers };
+  return { document, node, requests, item, start, reply, confirm, steps, socket, timers, context };
 }
 
 const report = { id: 'rep-1', sessionId: 's1', previewUrl: '/preview/rep-1' };
@@ -1634,6 +1634,22 @@ describe('Feature: DefectDojo and SonarQube settings load once the profile is re
     await settle(3);
     assert.deepEqual(settingsRequests(page.requests), []);
   });
+});
+
+describe('Feature: a DefectDojo or SonarQube review without a connection says why', () => {
+  for (const [what, noConnection, says] of [
+    ['a Workbench that is not connected', '', 'The Workbench is not connected.'],
+    ['a suspended organization', 'Acme is suspended.', 'Acme is suspended.'],
+  ])
+    it(`Scenario: Given ${what}, when a review is started, then nothing is sent and it says "${says}"`, async () => {
+      const page = scannersPage([], undefined, { noConnection: () => noConnection });
+      await settle(3);
+      page.context.connected = false;
+      page.node('dojoreview-references').value = '123';
+      page.start('dojo');
+      assert.equal(page.node('dojoreview-error').textContent, says);
+      assert.deepEqual(page.socket.sent, []);
+    });
 });
 
 describe('Feature: DefectDojo and SonarQube writes are confirmed, one request each', () => {

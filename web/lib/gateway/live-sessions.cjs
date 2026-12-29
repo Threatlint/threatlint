@@ -28,12 +28,18 @@ const profileChanged = () =>
  *   answer          session, requests    sockets             publishing   running worker
  *   member          stays                stay; closed for    yes          goes on; a viewer's working one
  *                                        a viewer                         is stopped
- *   suspended       stays, reads only    closed              no           goes on
+ *   suspended       stays, nothing       closed              no           ended once; a later one goes on
+ *                   starts
  *   not accepted,   ends                 closed              no           stopped
  *   lost
  *   paused          stays, 409           closed              no           goes on, at most an hour
  *   none            stays, 503           closed when the     no           goes on, at most an hour
  *                                        last one is too old
+ *
+ * In a suspended organization a viewer is a viewer. The worker of an administrator or analyst is ended as soon
+ * as anything here hears of the suspension, whatever it does: that stops the work in it, and with its memory go
+ * the sign-ins to sources and the tracker rows it was handed. One that starts later holds none, as every
+ * hand-over and start asks the same answers, so it is left alone for as long as the suspension goes on.
  *
  *   whileChanging(session, work)   a step that may change the session's own organization. The steps of one
  *       session take turns. Until it has ended the session is not ended for a loss: the step may be the
@@ -158,10 +164,34 @@ function createLiveSessions({
     return looks.get(id);
   }
 
+  /** By profile, the end of its worker for the suspension that goes on: a promise. */
+  const endings = new Map();
+  /** What the project says of the person. When it is the first word of a suspension, their worker ends. */
+  async function ask({ id, company }, organizationId, options) {
+    const answer = await membership.ask(id, organizationId, options);
+    // recheck() also asks about people who act in another organization or in none: that worker is not of this one.
+    if (company?.organizationId === organizationId) hear(id, answer);
+    return answer;
+  }
+  function hear(id, answer) {
+    if (answer.access === 'paused') return;
+    if (answer.access !== 'member' || !answer.suspended) return void endings.delete(id);
+    if (answer.role === 'viewer' || endings.has(id) || isClosing()) return;
+    // A worker that could not be stopped is tried again at the next answer.
+    const again = () => workers.runningIds().includes(id) && endings.delete(id);
+    endings.set(
+      id,
+      workers.stopProfile(id).then(isStopped => isStopped || again(), again),
+    );
+  }
+
   async function verifiedMember(req, { user, tokenHash }, fresh) {
     const { organizationId, name } = user.company;
-    let answer = await membership.ask(user.id, organizationId, { fresh });
-    if (answer.access === 'paused') answer = (await askAgain(user, organizationId)) ?? answer;
+    let answer = await ask(user, organizationId, { fresh });
+    if (answer.access === 'paused') {
+      answer = (await askAgain(user, organizationId)) ?? answer;
+      hear(user.id, answer);
+    }
     if (isClosing()) return null;
     // Read again: it may have ended meanwhile, and the answer has the organization's present name.
     if (answer.access === 'member') return activeSession(req);
@@ -174,7 +204,7 @@ function createLiveSessions({
 
   async function mayPublishNow(user) {
     const { organizationId } = user.company;
-    const answer = await membership.ask(user.id, organizationId);
+    const answer = await ask(user, organizationId);
     if (isClosing()) return false;
     if (hasEnded(answer)) tryEndAccess(user, organizationId);
     return answer.access === 'member' && !answer.suspended;
@@ -182,7 +212,7 @@ function createLiveSessions({
 
   async function lostByNow(user) {
     const { organizationId } = user.company;
-    const answer = await membership.ask(user.id, organizationId).catch(() => null);
+    const answer = await ask(user, organizationId).catch(() => null);
     if (answer && hasEnded(answer)) {
       tryEndAccess(user, organizationId);
       return 'membership';
@@ -197,7 +227,7 @@ function createLiveSessions({
     if (!user?.company) return;
     const { organizationId } = user.company;
     try {
-      const answer = await membership.ask(user.id, organizationId);
+      const answer = await ask(user, organizationId);
       if (hasEnded(answer)) tryEndAccess(user, organizationId);
     } catch {
       return; // The next sweep closes it once the last answer is too old.
@@ -222,7 +252,7 @@ function createLiveSessions({
     ];
     await Promise.all(
       [...new Map(people.map(user => [user.id, user])).values()].map(async user => {
-        const answer = await membership.ask(user.id, organizationId).catch(() => null);
+        const answer = await ask(user, organizationId).catch(() => null);
         if (answer && hasEnded(answer)) tryEndAccess(user, organizationId);
       }),
     );
@@ -232,7 +262,8 @@ function createLiveSessions({
     const late = new Promise(resolve => {
       timer = setTimeout(resolve, stopWaitMs);
     });
-    await Promise.race([Promise.all(running.map(({ id }) => stopIfLost(id))), late]);
+    const stops = running.flatMap(({ id }) => [endings.get(id), stopIfLost(id)]);
+    await Promise.race([Promise.all(stops), late]);
     clearTimeout(timer);
   }
 

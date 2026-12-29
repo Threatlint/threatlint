@@ -73,7 +73,7 @@
       : !context.ready
         ? 'Choose a model in Settings.'
         : !context.connected
-          ? 'Reconnecting to the local runner…'
+          ? window.ThreatlintProfile?.noConnection?.() || 'Reconnecting to the local runner…'
           : '';
     $('chat-send').disabled = !!blocked || !!state.pending;
     $('chat-input').disabled = !!blocked;

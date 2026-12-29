@@ -63,8 +63,9 @@ disabling or removing a provider's chosen connection also disconnects its Metric
 issues does not add them to Metrics or generate a review report. A `tracker-<id>.json` saved by an
 older build is read only when the provider has no enabled connection; nothing writes one any more.
 In the hosted web app, company members share their organization's connections: the gateway hands
-the chosen connection to the member's profile before each Metrics or triage request. An
-administrator is required to save integration credentials in a company profile; analysts can
+the chosen connection to the member's profile before each Metrics or triage request. The profile of a
+viewer, and of anybody in a suspended organization, gets only its name, so the page shows that it is
+connected, and no token. An administrator is required to save integration credentials in a company profile; analysts can
 refresh configured sources and viewers can read saved results.
 
 The all-AVIT filters are:

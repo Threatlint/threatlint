@@ -187,10 +187,12 @@ What the project says of a member holds within seconds. The gateway asks again a
 | The project says | Requests | Open sockets | Work that runs in the background |
 | --- | --- | --- | --- |
 | Member | By role | Stay; closed for a viewer | Goes on; a viewer's is stopped |
-| Member of a suspended organization | Reading only | Closed | Goes on; nothing is published |
+| Member of a suspended organization | By role, but nothing starts: 409, code `suspended` | Closed | Stopped; nothing is published |
 | No member any more, or not accepted | The session ends | Closed | Stopped |
 | Paused: GitHub has not confirmed the membership for an hour | 409, code `paused` | Closed | Goes on for at most an hour; nothing is published |
 | Nothing: the project does not answer | 503, code `access_unknown` | Closed after about 10 seconds | Goes on for at most an hour; nothing is published |
+
+**In a suspended organization** administrators and analysts keep their role, as in the desktop app. They can still read, cancel, remove, change their own settings and sign-ins, connect their own sources and clone a repository. Starting work, writing to a tracker, recording a decision and changing or using a connection of the organization are refused, and a line at the top of the page says why. When the gateway first sees the suspension it stops the person's runtime once, with everything it has only in memory: a clone or a Codex sign-in under way, connected sources and finished review sets. Saved reports stay. The page opens no socket until the suspension ends.
 
 A review or a chat that runs over a socket ends when that socket is closed. Review sets, scanner sets, imports and jobs are the work in the background. A change of a connection or a tracked finding that waits for another one, or for a provider, is asked about again before it is made. A pause or an outage ends no session: everything opens again when there is an answer, and personal workspaces are not touched by either. Somebody whose organization is paused can still open another one, or `/login?workspace=personal`. The gateway asks GitHub about people who use the web app every 20 minutes, so a membership through GitHub is not paused while GitHub answers.
 

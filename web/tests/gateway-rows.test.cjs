@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { createGatewayRows } = require('../lib/gateway-rows.cjs');
 const { HELD_MS, SCM_CREDENTIALS_ENV } = require('../lib/scm-handoff.cjs');
+const { isConnected, savedConnection } = require('../lib/ticket-ingestion.cjs');
 const { startWorkbench } = require('./helpers/workbench.cjs');
 
 const NOW = 1_800_000_000_000;
@@ -46,6 +47,26 @@ describe('Feature: a worker uses the last hand-off alone', () => {
     assert.deepEqual(rows.choices(), [choice]);
     assert.equal(rows.takeTrackers([], undefined), 0);
     assert.deepEqual([rows.trackers(), rows.choices()], [[], []]);
+  });
+
+  it('Scenario: Given choices without a row, as a viewer’s worker gets them, when the trackers are read, then they are connected by name, and none can be opened', async () => {
+    const rows = createGatewayRows();
+    const [first, second] = [
+      { id: 'j1', provider: 'jira', name: 'Jira', isDefault: true },
+      { id: 'g1', provider: 'github-issues', name: 'Issues', isDefault: false },
+    ];
+    assert.equal(rows.takeTrackers([TRACKER], [first, second]), 1);
+    assert.deepEqual(idsOf(rows.trackers()), ['j1', 'g1']);
+    assert.equal(rows.trackers()[0].token, TRACKER.token);
+    assert.equal(rows.takeTrackers([], [first, { ...second, token: 'fixture-token' }]), 0);
+    assert.deepEqual(idsOf(rows.trackers()), ['j1', 'g1']);
+    assert.doesNotMatch(JSON.stringify(rows.trackers()), /fixture-token/);
+    const connections = async () => rows.trackers();
+    for (const id of ['jira', 'github']) {
+      assert.equal(await isConnected(id, connections), true, id);
+      await assert.rejects(savedConnection(id, connections), { status: 403 }, id);
+    }
+    assert.equal(await isConnected('azure-devops', connections), false);
   });
 
   it('Scenario: Given a worker, when the gateway posts source-control rows, then it answers how many it kept, its CLI runs get them, and a body that is no list or too long is refused', async t => {

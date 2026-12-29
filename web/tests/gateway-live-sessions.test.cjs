@@ -595,9 +595,9 @@ describe('Feature: what the Supabase project says of a member holds for sessions
       ...{ auth, access, membership, freshness, workers: work.workers, isClosing: () => false },
       ...{ companies: null, organizations: null, stopWaitMs: 50 },
     });
-    /** Signs a person in, with an open socket and a worker in which work runs. */
+    /** Signs a person in, with an open socket and a worker in which work runs; without an organization for null. */
     async function enter(person, organizationId = ACME.organizationId, provider = 'github') {
-      const company = { slug: 'old', name: 'Old', organizationId };
+      const company = organizationId ? { slug: 'old', name: 'Old', organizationId } : undefined;
       const { token } = auth.establish({
         ...{ issuer: ISSUER, subject: `${provider}|${person}`, email: '', displayName: person },
         ...{ expiresAt: Date.now() + HOUR, company },
@@ -628,7 +628,12 @@ describe('Feature: what the Supabase project says of a member holds for sessions
     },
     {
       ...{ what: 'a suspended administrator', answer: { ...MEMBER, suspended: true } },
-      ...{ session: 'administrator', socketCloses: true },
+      ...{ session: 'administrator', socketCloses: true, workStops: true },
+    },
+    {
+      what: 'a viewer of a suspended organization',
+      answer: { ...MEMBER, role: 'viewer', suspended: true },
+      ...{ session: 'viewer', socketCloses: true, workStops: true },
     },
     ...['not_accepted', 'lost'].map(word => ({
       ...{ what: word, answer: { access: word }, session: null, ends: true },
@@ -689,17 +694,80 @@ describe('Feature: what the Supabase project says of a member holds for sessions
       for (const place of [request, sweep, sync, check]) assert.equal(place.alice.isLive(), !ends);
     });
 
-  it('Scenario: Given a viewer or a suspended member without running work, when the check runs, then their worker goes on', async t => {
+  it('Scenario: Given a viewer without running work, when the check runs, then their worker goes on, also in a suspended organization', async t => {
     const { says, enter, work, sessions, advance } = world(t);
     await enter(ALICE);
     await enter(BOB);
     work.working.clear();
     says(ALICE, { ...MEMBER, role: 'viewer' });
-    says(BOB, { ...MEMBER, suspended: true });
+    says(BOB, { ...MEMBER, role: 'viewer', suspended: true });
     advance(3000);
     await sessions.stopLostWork();
     assert.deepEqual(work.stopped, []);
   });
+
+  for (const [how, hear] of [
+    ['a request', ({ sessions, analyst }) => sessions.verifiedSession(analyst.req)],
+    ['the check of the sockets', ({ sessions }) => sessions.expireTunnels()],
+    ['a sync', ({ sessions, analyst }) => sessions.mayPublish(analyst.user)],
+    ['the check of the workers', ({ sessions }) => sessions.stopLostWork()],
+    ['a change that is looked at', ({ sessions }) => sessions.recheck(ACME.organizationId)],
+  ])
+    it(`Scenario: Given an analyst whose organization is suspended, when ${how} hears of it first, then their worker ends once although nothing runs in it, one that starts later works on, and the next suspension ends that`, async t => {
+      const place = world(t);
+      const { says, enter, sessions, work, advance } = place;
+      const analyst = await enter(ALICE);
+      const { id } = analyst.user;
+      work.working.clear();
+      const answer = { ...MEMBER, role: 'analyst' };
+      says(ALICE, { ...answer, suspended: true });
+      advance(3000);
+      await hear({ ...place, analyst });
+      assert.deepEqual(work.stopped, [id]);
+      // A clone is allowed there, and runs in a worker that has just started.
+      work.add(analyst.user);
+      work.working.add(id);
+      const laterChecks = async () => {
+        advance(3000);
+        await sessions.verifiedSession(analyst.req);
+        await sessions.stopLostWork();
+        await sessions.recheck(ACME.organizationId);
+      };
+      await laterChecks();
+      // No answer and a pause say nothing about the suspension.
+      for (const unclear of [{ access: 'paused' }, FAILS]) {
+        says(ALICE, unclear);
+        advance(3000);
+        await sessions.stopLostWork();
+      }
+      says(ALICE, { ...answer, suspended: true });
+      await laterChecks();
+      assert.deepEqual(work.stopped, [id]);
+      says(ALICE, answer);
+      await laterChecks();
+      says(ALICE, { ...answer, suspended: true });
+      await laterChecks();
+      assert.deepEqual(work.stopped, [id, id]);
+      assert.equal(work.openLeases(), 0);
+    });
+
+  for (const [how, stop] of [
+    ['answers that it did not', async () => false],
+    ['fails', () => Promise.reject(new Error('no answer'))],
+  ])
+    it(`Scenario: Given a suspension, when the stop of a worker ${how}, then it is tried again, and requests go on meanwhile`, async t => {
+      const { says, enter, sessions, work, advance } = world(t);
+      const alice = await enter(ALICE);
+      const { stopProfile } = work.workers;
+      let tries = 0;
+      work.workers.stopProfile = id => (++tries === 1 ? stop() : stopProfile(id));
+      says(ALICE, { ...MEMBER, suspended: true });
+      advance(3000);
+      assert.equal((await sessions.verifiedSession(alice.req)).user.id, alice.user.id);
+      await new Promise(setImmediate);
+      await sessions.stopLostWork();
+      assert.deepEqual([tries, work.stopped], [2, [alice.user.id]]);
+    });
 
   it('Scenario: Given a sign-in without GitHub that says it is in an organization, when it is used, then it ends and nobody is asked', async t => {
     const { enter, sessions, state } = world(t);
@@ -877,6 +945,32 @@ describe('Feature: what the Supabase project says of a member holds for sessions
     says(ALICE, { access: 'lost' });
     await sessions.whileChanging(acting, () => sessions.recheck(ACME.organizationId));
     assert.deepEqual([acting.isLive(), other.isLive()], [true, false]);
+  });
+
+  for (const [where, organizationId] of [
+    ['another organization', BETA],
+    ['their personal workspace', null],
+  ])
+    it(`Scenario: Given somebody who acts in ${where}, when a suspended organization of theirs is looked at, then the worker they act in goes on`, async t => {
+      const { says, enter, sessions, work, advance } = world(t);
+      const acting = await enter(ALICE, organizationId);
+      says(ALICE, { ...MEMBER, suspended: true });
+      advance(3000);
+      await sessions.whileChanging(acting, () => sessions.recheck(ACME.organizationId));
+      assert.deepEqual(work.stopped, []);
+    });
+
+  it('Scenario: Given somebody who acts in a suspended organization, when another one of theirs is looked at, then the worker that started later is not ended again', async t => {
+    const { says, enter, sessions, work, advance } = world(t);
+    const acting = await enter(ALICE);
+    says(ALICE, { ...MEMBER, suspended: true });
+    advance(3000);
+    await sessions.verifiedSession(acting.req);
+    work.add(acting.user);
+    await sessions.whileChanging(acting, () => sessions.recheck(BETA));
+    await sessions.verifiedSession(acting.req);
+    await sessions.stopLostWork();
+    assert.deepEqual(work.stopped, [acting.user.id]);
   });
 
   it('Scenario: Given roles from the project, when this gateway is asked to keep some of its own, then it writes none and a configured administrator has no say', async t => {

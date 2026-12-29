@@ -13,8 +13,8 @@ const { auth0Configuration } = require('./lib/auth0-config.cjs');
 const { createAuth0Api } = require('@auth0/auth0-express-api');
 const { AuthClient } = require('@auth0/auth0-auth-js');
 const { createCompanies } = require('./lib/companies.cjs');
-const { createAccessControl, requiredPermission } = require('./lib/rbac.cjs');
-const { roleRefusal } = require('./lib/permissions.cjs');
+const { createAccessControl } = require('./lib/rbac.cjs');
+const { requestRefusal } = require('./lib/permissions.cjs');
 const { registerGatewayManagement } = require('./lib/management-gateway.cjs');
 const { createAuth0Management } = require('./lib/auth0-management.cjs');
 const { createOrganizationService } = require('./lib/organization-service.cjs');
@@ -509,10 +509,8 @@ function createWebApp(options = {}) {
           const { pathname, search } = requestPath(req.method, req.originalUrl);
           req.workbenchPath = pathname + withoutParameter(search, '_profile');
         }
-        const current = access.permissionsFor(session.user);
-        const permission = requiredPermission(req.method, req.path);
-        if (!current.permissions[permission])
-          return res.status(403).json(roleRefusal(current.role));
+        const refused = requestRefusal(access.permissionsFor(session.user), req.method, req.path);
+        if (refused) return res.status(refused.status).json(refused.body);
       }
       req.threatlintSession = session;
       next();
@@ -537,7 +535,7 @@ function createWebApp(options = {}) {
       tenantOrigin,
       secure,
     });
-  // Source-control credentials reach only a worker whose member may start the runs that use them.
+  // The credentials of connections reach only a worker whose member may start the runs that use them.
   const mayUseScm = req =>
     access.permissionsFor(req.threatlintSession.user).permissions.review === true;
   /** Fails when the person of req may not make it any more. It may have waited since the gate. */
@@ -549,9 +547,12 @@ function createWebApp(options = {}) {
       throw Object.assign(new HttpError(error.message, error.status), { code: error.code });
     });
     if (!session) throw new HttpError('Sign in to continue', 401);
-    const { permissions } = access.permissionsFor(session.user);
-    if (!permissions[requiredPermission(req.method, req.path)])
-      throw new HttpError('Your role changed. Reload this page.', 403);
+    const refused = requestRefusal(access.permissionsFor(session.user), req.method, req.path);
+    if (refused?.status === 403) throw new HttpError('Your role changed. Reload this page.', 403);
+    if (refused) {
+      const { error, code } = refused.body;
+      throw Object.assign(new HttpError(error, refused.status), { code });
+    }
   }
   // Organization management routes share their own verified tenant scope, before personal-worker proxying.
   const gatewayManagement = registerGatewayManagement(app, {
