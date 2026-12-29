@@ -108,4 +108,26 @@ function createRepositoryDirectory(prefix = 'threatlint-', options = {}) {
   return filesystem.mkdtempSync(path.join(options.temporary || os.tmpdir(), prefix));
 }
 
-module.exports = { repoStoreBase, createRepositoryDirectory, mountedStorageDirectory };
+/**
+ * What tells whether two workspaces are one folder: its real path. Of a folder that is missing it is the real path of the
+ * nearest parent there is and the rest as it was named, so a folder keeps its key when it goes, and two missing ones
+ * beside each other are not taken for one.
+ */
+function folderKey(folder) {
+  const missing = [];
+  for (let found = path.resolve(folder); ; found = path.dirname(found)) {
+    try {
+      return path.join(fs.realpathSync(found), ...missing);
+    } catch {
+      if (path.dirname(found) === found) return path.resolve(folder);
+      missing.unshift(path.basename(found));
+    }
+  }
+}
+
+module.exports = {
+  repoStoreBase,
+  createRepositoryDirectory,
+  mountedStorageDirectory,
+  folderKey,
+};

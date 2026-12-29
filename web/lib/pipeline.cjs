@@ -15,6 +15,7 @@ const { runCodex } = require('./codex.cjs');
 const { HttpError } = require('./http.cjs');
 const { OWN_WORK, sameScope } = require('./work-scope.cjs');
 const { requireRepository } = require('./working-copies.cjs');
+const { folderKey } = require('./repo-store.cjs');
 const servicenow = require('./servicenow.cjs');
 const tickets = require('./ticket-ingestion.cjs');
 const scanners = require('./scanners.cjs');
@@ -460,11 +461,11 @@ function createPipeline({
   function isSessionBusy(sessionId) {
     if (active.has(sessionId)) return true;
     const session = sessions.get(sessionId);
-    if (!session || !fs.existsSync(session.repoPath)) return false;
-    const real = fs.realpathSync(session.repoPath);
+    if (!session) return false;
+    const key = folderKey(session.repoPath);
     return [...active.keys()].some(id => {
       const other = sessions.get(id);
-      return other && fs.existsSync(other.repoPath) && fs.realpathSync(other.repoPath) === real;
+      return other && folderKey(other.repoPath) === key;
     });
   }
 
