@@ -214,10 +214,12 @@ function createProjectLink({
           query_timeout: connectMs,
         }),
     });
-    // An idle connection that breaks says so here; without a listener the process would end.
-    pool.on('error', error =>
-      log(`Shared library: an idle database connection ended (${stateOf(error) ?? 'network'}).`),
-    );
+    // An idle connection that breaks says so here; without a listener the process would end. While the
+    // link closes, its connections end anyway.
+    pool.on('error', error => {
+      if (closed) return;
+      log(`Shared library: an idle database connection ended (${stateOf(error) ?? 'network'}).`);
+    });
     return pool;
   }
   const { connectMs, statementMs, accessMs } = settings;
@@ -400,7 +402,7 @@ function createProjectLink({
     });
   }
 
-  /** No further call. Those that run end within their time limits; ends when their connections have. */
+  /** No further call. Those that run end within their time limits; idle connections may end a moment later. */
   async function close() {
     if (closed) return;
     closed = true;

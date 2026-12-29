@@ -9,7 +9,9 @@ const path = require('node:path');
 const { createSandboxRuntime } = require('../lib/runtime-sandbox.cjs');
 const { AUTH_TYPES } = require('../lib/runtime.cjs');
 const { pythonPath } = require('../lib/avit-batch.cjs');
+const { temporaryDirectory, withEnvironment } = require('./helpers/fs-env.cjs');
 const { VALID_AUTH } = require('./helpers/runtime-auth-fixtures.cjs');
+const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
 
 const BRIDGE = path.join(__dirname, '..', '..', 'src', 'threatlint', 'runtime_workbench.py');
 // python() would otherwise probe every interpreter on PATH; the fake spawn never runs it.
@@ -39,7 +41,7 @@ afterEach(() => {
   }
 });
 
-function harness() {
+function harness({ diskLimits = fullDisk({ room: Infinity }) } = {}) {
   const children = [];
   const liveCalls = [];
   const live = {
@@ -87,6 +89,7 @@ function harness() {
     live,
     store,
     spawnImpl,
+    diskLimits,
     resolveSource: async () => {
       throw new Error('resolveSource is not used by these scenarios');
     },
@@ -303,6 +306,61 @@ describe('Feature: isolated scan admission rules and resource bounds', () => {
     complete(children[0]);
     t.mock.timers.tick(30 * 60_000);
     assert.deepEqual(children[0].kills, []);
+  });
+});
+
+describe('Feature: the copy of a workspace that an isolated scan makes stays within the disk limits', () => {
+  /** The folders of scans in a temporary folder of this test. */
+  function folders(t) {
+    const temporary = temporaryDirectory(t, 'sandbox-folders-');
+    withEnvironment(t, { TMPDIR: temporary, TEMP: temporary, TMP: temporary });
+    return () => fs.readdirSync(temporary);
+  }
+
+  it('Scenario: Given a full disk when an isolated scan starts then it is refused before the bridge runs and nothing is left', async t => {
+    const left = folders(t);
+    const { runtime, children } = harness({ diskLimits: fullDisk() });
+    await assert.rejects(runtime.start(config()), { status: 507, message: FULL });
+    assert.deepEqual([children.length, left()], [0, []]);
+    assert.equal(runtime.active, false);
+  });
+
+  it('Scenario: Given a scan whose copy is made when it is cancelled twice then its folder is gone once the bridge has ended, which closing waits for', async t => {
+    const left = folders(t);
+    const { runtime, children } = harness();
+    const { id } = await runtime.start(config());
+    const folder = children[0].options.env.THREATLINT_REPO_STORE;
+    assert.deepEqual(left(), [path.basename(folder)]);
+    fs.mkdirSync(path.join(folder, 'src-abcdefgh', 'repo'), {
+      recursive: true,
+    });
+    runtime.cancel(id);
+    runtime.cancel(id);
+    assert.deepEqual(left(), [path.basename(folder)]);
+    children[0].emit('close', null);
+    await runtime.close();
+    assert.deepEqual(left(), []);
+    assert.equal(runtime.get(id).status, 'cancelled');
+  });
+
+  it('Scenario: Given a scan that runs when the room ends then the bridge is stopped and the scan says why', async () => {
+    let refuse;
+    const diskLimits = {
+      async within(_directory, work) {
+        const controller = new AbortController();
+        refuse = () => controller.abort();
+        await work(controller.signal);
+        throw new Error(FULL);
+      },
+    };
+    const { runtime, children } = harness({ diskLimits });
+    const { id } = await runtime.start(config());
+    refuse();
+    assert.deepEqual(children[0].kills, ['SIGTERM']);
+    children[0].emit('close', 1);
+    await runtime.close();
+    const { status, events } = runtime.get(id);
+    assert.deepEqual([status, events.at(-1).message], ['failed', FULL]);
   });
 });
 

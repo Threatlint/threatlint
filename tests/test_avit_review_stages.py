@@ -92,6 +92,7 @@ def test_given_the_write_back_request_when_listed_then_it_has_exactly_today_s_fi
         "report",
         "document",
         "checkout",
+        "no_clone",
         "attachment_name",
         "snow_instance",
         "aws_profile",

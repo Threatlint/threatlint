@@ -8,6 +8,10 @@ const { createSecurityScanner } = require('../lib/security-scanner.cjs');
 const { createWorkScope } = require('../lib/work-scope.cjs');
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
+/** Waits for a scan to end, its temporary folder removed. */
+async function ended(scanner, id) {
+  while (scanner.get(id).status === 'running') await tick();
+}
 function fixture(t, options = {}) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'security-scanner-test-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
@@ -67,7 +71,7 @@ test('session binding, explicit engine selection, and completion ingestion', asy
   assert.throws(() => scanner.start({ sessionId: 'session', engines: ['arbitrary'] }), /supported/);
   const { id } = scanner.start({ sessionId: 'session' });
   assert.throws(() => scanner.start({ sessionId: 'alias' }), /active scan/);
-  await tick();
+  await ended(scanner, id);
   assert.equal(scanner.get(id).status, 'partial');
   assert.equal(finished.length, 1);
   assert.equal(scanner.list('session').length, 1);
@@ -80,7 +84,7 @@ test('session binding, explicit engine selection, and completion ingestion', asy
 test('server-owned proposal prevents arbitrary client edits and applies only after confirmation', async t => {
   const { scanner, calls } = fixture(t);
   const { id } = scanner.start({ sessionId: 'session' });
-  await tick();
+  await ended(scanner, id);
   const plan = await scanner.propose(id, { findingId: 'finding' });
   await assert.rejects(scanner.apply(plan.id, {}), /confirm/);
   const result = await scanner.apply(plan.id, {
@@ -98,7 +102,7 @@ test('session repo changes and active reviews reject fix execution', async t => 
   let busy = false;
   const { scanner, store } = fixture(t, { isSessionBusy: () => busy });
   const { id } = scanner.start({ sessionId: 'session' });
-  await tick();
+  await ended(scanner, id);
   busy = true;
   await assert.rejects(scanner.propose(id, { findingId: 'finding' }), /active scan/);
   busy = false;
@@ -129,6 +133,24 @@ test('shutdown aborts and drains a native scanner before resolving', async t => 
   assert.throws(() => scanner.start({ sessionId: 'session' }), /closing/);
 });
 
+test('a command that is killed leaves nothing of its snapshot', async t => {
+  let folder;
+  const { scanner } = fixture(t, {
+    cli: async (_args, { env }) => {
+      folder = env.TMPDIR;
+      fs.mkdirSync(path.join(folder, 'src-abcdefgh', 'src'), {
+        recursive: true,
+      });
+      throw Object.assign(new Error('Run cancelled'), { name: 'AbortError' });
+    },
+  });
+  const { id } = scanner.start({ sessionId: 'session' });
+  await ended(scanner, id);
+  assert.equal(scanner.get(id).status, 'failed');
+  assert.equal(path.dirname(folder), path.resolve(os.tmpdir()));
+  assert.equal(fs.existsSync(folder), false);
+});
+
 test('shutdown drains apply and never asserts rollback when interrupted', async t => {
   const { scanner, scan, plan } = fixture(t);
   await scanner.close();
@@ -148,7 +170,7 @@ test('shutdown drains apply and never asserts rollback when interrupted', async 
     },
   });
   const { id } = source.start({ sessionId: 'session' });
-  await tick();
+  await ended(source, id);
   const proposed = await source.propose(id, { findingId: 'finding' });
   const applying = source.apply(proposed.id, { confirm: true });
   const rejected = assert.rejects(applying, /No completed validation/);
@@ -169,7 +191,7 @@ test('automatic policy must explicitly name the proposed supported rule', async 
   plan.before = 'value = yaml.load(data)';
   plan.after = 'value = yaml.safe_load(data)';
   const { id } = scanner.start({ sessionId: 'session' });
-  await tick();
+  await ended(scanner, id);
   const proposed = await scanner.propose(id, { findingId: 'finding' });
   await assert.rejects(
     scanner.apply(proposed.id, { policy: { autoApply: true, rules: ['TL-DEBUG-ENABLED'] } }),
@@ -196,7 +218,7 @@ test('unsupported local application remains a reviewable proposal and never invo
   plan.applyUnavailableReason =
     'Safe directory-relative replacement is unavailable; apply the reviewed diff manually. No files were changed.';
   const { id } = scanner.start({ sessionId: 'session' });
-  await tick();
+  await ended(scanner, id);
   const proposed = await scanner.propose(id, { findingId: 'finding' });
   assert.equal(proposed.after, 'DEBUG = False');
   assert.equal(proposed.canApply, false);
@@ -218,7 +240,7 @@ test('a scan and its fix proposal belong to the organization they were made in',
   const { scanner, calls, store } = fixture(t, { work });
   store.sessions.get('session').organization = acme;
   const { id } = scanner.start({ sessionId: 'session' });
-  await tick();
+  await ended(scanner, id);
   const plan = await scanner.propose(id, { findingId: 'finding' });
   assert.equal(scanner.list().length, 1);
   assert.equal(scanner.get(id).organization, undefined);

@@ -22,6 +22,7 @@ const {
   isolateEnvironment,
   avitReviewFixture: fixture,
 } = require('./helpers/avit-review-fixture.cjs');
+const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
 
 isolateEnvironment(after);
 
@@ -38,6 +39,16 @@ function terminal(f, id = ID) {
   assert.ok(done, JSON.stringify(f.items(id)));
   return done;
 }
+
+describe('Feature: a review needs room on the disk for its checkout', () => {
+  it('Scenario: Given a full disk, when an AVIT is reviewed, then it ends with the reason before anything is cloned, no model runs, and nothing is left', async t => {
+    const f = fixture(t, { diskLimits: fullDisk() });
+    await f.run();
+    const done = terminal(f);
+    assert.deepEqual([done.stage, done.detail], ['error', FULL]);
+    assert.deepEqual([f.command('checkout'), f.models, f.cleaned()], [[], [], CLEAN]);
+  });
+});
 
 describe('Feature: a false positive closed with resolve exit code 5 keeps its terminal stage', () => {
   it('Scenario: Given the tuning proposal failed validation, when resolve exits 5, then the stage is rule-not-tuned with the tuning reason and the follow-up becomes the triage reason', async t => {
@@ -225,7 +236,7 @@ describe('Feature: Semgrep tuning decisions keep their precedence', () => {
     assert.equal(done.detail, reason);
     assert.equal(f.models.length, 1);
     const resolve = f.command('resolve')[0].args;
-    assert.deepEqual(resolve.slice(resolve.indexOf('--skip-rule-tuning'), -3), [
+    assert.deepEqual(resolve.slice(resolve.indexOf('--skip-rule-tuning'), -4), [
       '--skip-rule-tuning',
       '--tuning-reason',
       reason,
@@ -826,6 +837,7 @@ describe('Feature: resolve receives exactly today’s arguments', () => {
       option(args, '--attachment-name'),
       '--checkout',
       repo,
+      '--no-clone',
       '--yes',
       '--aws-profile',
       PROFILE,
@@ -840,7 +852,13 @@ describe('Feature: resolve receives exactly today’s arguments', () => {
     });
     await f.run();
     const { args } = f.command('resolve')[0];
-    assert.deepEqual(args.slice(11), ['--skip-semgrep', '--yes', '--aws-profile', PROFILE]);
+    assert.deepEqual(args.slice(11), [
+      '--skip-semgrep',
+      '--no-clone',
+      '--yes',
+      '--aws-profile',
+      PROFILE,
+    ]);
   });
 
   it('Scenario: Given a 2,000-character tuning reason, when resolve runs, then the reason sent is its first 1,500 characters', async t => {
@@ -854,6 +872,7 @@ describe('Feature: resolve receives exactly today’s arguments', () => {
       '--skip-rule-tuning',
       '--tuning-reason',
       reason.slice(0, 1500),
+      '--no-clone',
       '--yes',
       '--aws-profile',
       PROFILE,
@@ -869,7 +888,13 @@ describe('Feature: resolve receives exactly today’s arguments', () => {
     });
     await f.run();
     const { args } = f.command('resolve')[0];
-    assert.deepEqual(args.slice(11), ['--keep-checkout', '--yes', '--aws-profile', PROFILE]);
+    assert.deepEqual(args.slice(11), [
+      '--keep-checkout',
+      '--no-clone',
+      '--yes',
+      '--aws-profile',
+      PROFILE,
+    ]);
     const fix = f.command('fix-pr')[0];
     assert.equal(fix.options.signal, undefined);
     assert.deepEqual(fix.args.slice(0, 3), ['avit', 'fix-pr', ID]);

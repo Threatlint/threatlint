@@ -2,6 +2,7 @@
 
 // A Workbench has process-global CLI credentials and caches. Never multiplex users inside it.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const http = require('node:http');
@@ -16,9 +17,14 @@ const IDLE_TIMEOUT_MS = 15 * 60_000;
 const BEFORE_RETIRE_TIMEOUT_MS = 30_000;
 const PROFILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // Operator limits a worker reads when it starts, with the largest value it accepts for each: review sets at once
-// (ServiceNow, DefectDojo and SonarQube together) and the review slots they share. Plain integers, never credentials.
+// (ServiceNow, DefectDojo and SonarQube together), the review slots they share, and the GB of disk a profile may use
+// (disk-limits.cjs). Plain integers, never credentials.
 // A worker refuses to start with a value out of range, so the gateway checks them itself when it starts.
-const WORKER_TUNING = Object.freeze({ THREATLINT_REVIEW_SETS: 8, THREATLINT_REVIEW_SLOTS: 16 });
+const WORKER_TUNING = Object.freeze({
+  THREATLINT_REVIEW_SETS: 8,
+  THREATLINT_REVIEW_SLOTS: 16,
+  THREATLINT_PROFILE_DISK_GB: 1000,
+});
 
 /**
  * The operator limits every worker gets, checked by the rule a worker applies: a value it would refuse throws here,
@@ -33,6 +39,25 @@ function workerTuning(parent = process.env) {
   if (parent.THREATLINT_SCM_ALLOW_PRIVATE_HOSTS === '1')
     tuning.THREATLINT_SCM_ALLOW_PRIVATE_HOSTS = '1';
   return tuning;
+}
+
+/** The memory of one profile's container in whole GB: THREATLINT_PROFILE_MEMORY_GB, 2 when unset or empty. */
+function profileMemory(parent = process.env) {
+  const key = 'THREATLINT_PROFILE_MEMORY_GB';
+  return parent[key] ? environmentLimit(key, undefined, 16, parent, 2) : 2;
+}
+
+// What the system, the gateway and its database need beside the profiles, in GB.
+const REST_MEMORY = 2;
+/**
+ * What to tell the operator when every profile together, at its full memory, does not fit in this computer; null when
+ * it does. A system reports a little less memory than is built in, so totalBytes is rounded up to a whole GB.
+ */
+function memoryWarning({ maxWorkers, memory, totalBytes }) {
+  const needed = maxWorkers * memory + REST_MEMORY;
+  const available = Math.ceil(totalBytes / 1024 ** 3);
+  if (needed <= available) return null;
+  return `Warning: the profiles can need more memory than this computer has. THREATLINT_MAX_PROFILES (${maxWorkers}) x THREATLINT_PROFILE_MEMORY_GB (${memory} GB), plus ${REST_MEMORY} GB for the rest, is ${needed} GB; this computer has ${available} GB. Lower one of the two settings, or give the computer more memory.`;
 }
 const pendingCleanup = cleanup =>
   Object.assign(new Error('Profile startup cleanup could not be confirmed'), {
@@ -248,6 +273,9 @@ function profileEnvironment(directory, parent = process.env) {
  * forwardedServiceNowSettings validates are passed on, and of its operator limits, those workerTuning
  * checks (a value a worker would refuse throws, naming it). The gateway's environment is the second
  * argument, or the parent option, or process.env.
+ *
+ * --memory-swap is the same as --memory, so the container gets no swap: a profile that needs more fails alone and
+ * does not slow the whole server down on its disk. Threads count towards --pids-limit.
  */
 function containerArguments(
   { name, network, volume, image, parent: parentOption = process.env },
@@ -257,6 +285,7 @@ function containerArguments(
     ...forwardedServiceNowSettings(parent),
     ...workerTuning(parent),
   }).flatMap(([variable, value]) => ['--env', `${variable}=${value}`]);
+  const memory = `${profileMemory(parent)}g`;
   return [
     'run',
     '--rm',
@@ -272,9 +301,11 @@ function containerArguments(
     '--security-opt',
     'no-new-privileges',
     '--pids-limit',
-    '256',
+    '512',
     '--memory',
-    '2g',
+    memory,
+    '--memory-swap',
+    memory,
     '--cpus',
     '2',
     '--tmpfs',
@@ -329,10 +360,14 @@ function createProfileWorkers({
   // false: a process-mode worker skips the CLI part of its start's sealing pass (a test's gateway, whose
   // workers must start no Python; profile-worker.cjs reads THREATLINT_WORKER_SEAL_CLI).
   sealCli = true,
+  // Told, as one line, when the profiles do not fit in totalMemory, the bytes of memory of this computer.
+  log = () => {},
+  totalMemory = os.totalmem(),
 }) {
   if (!['docker', 'process'].includes(mode)) throw new Error('Unknown profile worker mode');
   // A limit every worker would refuse stops the gateway now, with its name, not each user's Workbench later.
   workerTuning();
+  const memory = profileMemory();
   if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(namespace)) throw new Error('Invalid profile namespace');
   if (!Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 100)
     throw new Error('Invalid profile worker limit');
@@ -353,6 +388,10 @@ function createProfileWorkers({
     throw new Error('Invalid profile runtime adapter');
   if (!Number.isSafeInteger(beforeRetireTimeoutMs) || beforeRetireTimeoutMs < 1)
     throw new Error('Invalid profile retirement timeout');
+  // A warning only: a server that runs today still starts after an update.
+  const warning =
+    mode === 'docker' && memoryWarning({ maxWorkers, memory, totalBytes: totalMemory });
+  if (warning) log(warning);
   const workers = new Map();
   /** Settles when close() begins, so a beforeRetire hook in flight never holds the shutdown. */
   let markClosed;

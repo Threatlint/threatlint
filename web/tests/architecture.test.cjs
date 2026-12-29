@@ -1233,7 +1233,6 @@ const WORKER_QUESTIONS = Object.freeze([
   },
   { file: 'lib/capabilities.cjs', count: 1, reason: 'server.js asks it once what this app can do' },
   { file: 'lib/concurrency.cjs', count: 1, reason: `${CHOICE}the number of review slots` },
-  { file: 'lib/review-set-registry.cjs', count: 1, reason: `${CHOICE}the number of review sets` },
 ]);
 
 /** lib/** plus the entry files and desktop/*.cjs, keyed by forward-slash paths relative to web/. */

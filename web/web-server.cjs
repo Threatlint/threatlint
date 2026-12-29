@@ -309,6 +309,7 @@ function createWebApp(options = {}) {
         mode,
         image: process.env.THREATLINT_PROFILE_IMAGE || 'threatlint-profile:local',
         maxWorkers: places,
+        log: logLine,
         ...(process.env.THREATLINT_PROFILE_NAMESPACE
           ? { namespace: process.env.THREATLINT_PROFILE_NAMESPACE }
           : {}),

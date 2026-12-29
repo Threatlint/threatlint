@@ -2,7 +2,7 @@
 
 /**
  * Feature: a finished AVIT review whose ServiceNow update did not complete is kept, and only its write-back is
- * retried later, without a new review or a checkout, on the instance it was reviewed for and under the attachment
+ * retried later, without a new review, on the instance it was reviewed for and under the attachment
  * name of its first attempt. A newer review of the AVIT replaces it, and it is removed only once a retry updates
  * ServiceNow.
  *
@@ -27,6 +27,7 @@ const {
   isolateEnvironment,
   avitReviewFixture: fixture,
 } = require('./helpers/avit-review-fixture.cjs');
+const { fullDisk } = require('./helpers/full-disk.cjs');
 
 isolateEnvironment(after);
 
@@ -34,6 +35,7 @@ const { KEPT_NOTE, WRITE_BACK_INCOMPLETE } = require('../lib/avit-review.cjs');
 const { createAvitBatch } = require('../lib/avit-batch.cjs');
 const { createPendingWritebacks, RETENTION_DAYS } = require('../lib/pending-writebacks.cjs');
 const { createStore } = require('../lib/store.cjs');
+const { createDiskLimits } = require('../lib/disk-limits.cjs');
 const { createReportWriter } = require('../lib/report-writer.cjs');
 
 const CLEAN = { works: true, sessions: 0, reports: 0 };
@@ -519,13 +521,19 @@ describe('Feature: a write-back that ServiceNow did not complete keeps the finis
 });
 
 describe('Feature: retrying the ServiceNow update of a kept review', () => {
-  it('Scenario: Given a kept false positive, when its update is retried, then resolve gets the kept report and PDF, the first attempt’s attachment name, --unless-newer-report and no checkout', async t => {
+  it('Scenario: Given a kept false positive, when its update is retried, then resolve gets the kept report and PDF, the first attempt’s attachment name, --unless-newer-report and a new checkout, which is removed afterwards', async t => {
     const { f, reviewed, id } = await keptReview(t);
     const kept = f.batch.keptReview(id);
     await retry(f, id);
     const calls = f.command('resolve');
     assert.equal(calls.length, 2);
     const { args, options } = calls[1];
+    // Only its clone can be stopped.
+    const [, checkout] = f.command('checkout');
+    const repo = option(checkout.args, '--dir');
+    assert.deepEqual(checkout.args.slice(0, 5), ['avit', 'checkout', ID, '--aws-profile', PROFILE]);
+    assert.equal(checkout.options.signal.aborted, false);
+    assert.equal(fs.existsSync(path.dirname(repo)), false);
     const name = option(reviewed.args, '--attachment-name');
     assert.deepEqual(args, [
       'avit',
@@ -538,22 +546,23 @@ describe('Feature: retrying the ServiceNow update of a kept review', () => {
       '--attachment-name',
       name,
       '--unless-newer-report',
+      '--checkout',
+      repo,
+      '--no-clone',
       '--yes',
       '--aws-profile',
       PROFILE,
     ]);
-    assert.equal(args.includes('--checkout'), false);
-    assert.equal(args.includes('--keep-checkout'), false);
     assert.match(name, ATTACHMENT);
     assert.equal(name, kept.attachmentName);
     assert.equal(options.signal, undefined);
     assert.equal(options.env.THREATLINT_SNOW_INSTANCE, INSTANCE);
     assert.equal(options.env.THREATLINT_SNOW_CLIENT_ID, 'synthetic-client');
     assert.equal(options.env.THREATLINT_SNOW_CLIENT_SECRET, 'synthetic-secret');
-    // A retry is only the write-back: no fetch, checkout, model or preparation runs again.
+    // A retry is only the write-back: no fetch, model or preparation runs again.
     assert.deepEqual(
-      f.calls.slice(f.calls.indexOf(calls[1])).map(call => call.command),
-      ['resolve'],
+      f.calls.slice(f.calls.indexOf(calls[0]) + 1).map(call => call.command),
+      ['checkout', 'resolve'],
     );
     assert.equal(f.models.length, 1);
   });
@@ -954,6 +963,75 @@ describe('Feature: retrying the ServiceNow update of a kept review', () => {
     assert.deepEqual(f.batch.keptReviews(), []);
   });
 
+  it('Scenario: Given a disk that fills while a retry clones the branch, when the clone is stopped, then resolve never runs, the review stays kept with the reason, and nothing is left of the clone', async t => {
+    const disk = { free: 50 };
+    const GB = 1024 ** 3;
+    const { f, id } = await keptReview(t, {
+      diskLimits: createDiskLimits({
+        checkMs: 1,
+        statfs: async () => ({ bsize: GB, blocks: 100, bavail: disk.free }),
+      }),
+      cli: {
+        checkout: [
+          undefined,
+          (args, { signal }) => {
+            fs.mkdirSync(option(args, '--dir'));
+            disk.free = 0;
+            return new Promise((_resolve, reject) =>
+              signal.addEventListener('abort', () => reject(new Error('Run cancelled'))),
+            );
+          },
+        ],
+      },
+    });
+    const { result } = await retry(f, id);
+    assert.equal(result.kept, true);
+    assert.equal(result.updated, false);
+    assert.match(result.detail, /^The ServiceNow update did not complete: The disk is almost full/);
+    assert.equal(f.batch.keptReviews()[0].outcomeUnknown, false);
+    assert.equal(f.command('resolve').length, 1);
+    const [, checkout] = f.command('checkout');
+    assert.equal(fs.existsSync(path.dirname(option(checkout.args, '--dir'))), false);
+  });
+
+  for (const [what, answer] of [
+    ['a branch that cannot be cloned again', failed('ERROR: repository not found')],
+    [
+      'a branch that was deleted, so that the default branch is cloned',
+      ok({ kind: 'sast', name: 'svc', branch: '', branch_deleted: 'main' }),
+    ],
+    ['a clone that does not say its branch', ok('')],
+  ])
+    it(`Scenario: Given ${what}, when a kept false positive is retried, then resolve runs without a checkout, and may not clone it either`, async t => {
+      const { f, id } = await keptReview(t, { cli: { checkout: [undefined, answer] } });
+      const { result } = await retry(f, id);
+      assert.equal(result.updated, true);
+      const { args } = f.command('resolve')[1];
+      assert.deepEqual(args.slice(9, 12), ['--unless-newer-report', '--no-clone', '--yes']);
+    });
+
+  it('Scenario: Given a disk too full for the folder of the clone, when a kept false positive is retried, then it stays kept and nothing says that ServiceNow may have changed', async t => {
+    const { f, id } = await keptReview(t);
+    const make = fs.mkdtempSync;
+    t.mock.method(fs, 'mkdtempSync', (prefix, ...rest) => {
+      if (path.basename(prefix) === 'threatlint-avit-')
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      return make(prefix, ...rest);
+    });
+    const { result } = await retry(f, id);
+    assert.equal(result.kept, true);
+    assert.match(result.detail, /ENOSPC/);
+    assert.equal(result.detail.includes(MAY_BE_APPLIED), false);
+    assert.equal(f.batch.keptReviews()[0].outcomeUnknown, false);
+    assert.equal(f.command('resolve').length, 1);
+  });
+
+  it('Scenario: Given a kept false positive of another scanner than Semgrep, when it is retried, then nothing is cloned for it', async t => {
+    const { f, id } = await keptReview(t, { target: { code_security: false } });
+    await retry(f, id);
+    assert.equal(f.command('checkout').length, 1);
+  });
+
   it('Scenario: Given a kept true positive without a planned fix PR, when the retry succeeds, then no fix PR note is sent', async t => {
     const { f, id } = await keptReview(t, {
       disposition: 'TRUE POSITIVE',
@@ -972,20 +1050,26 @@ describe('Feature: retrying the ServiceNow update of a kept review', () => {
       cli: { 'prepare-tuning': ok({ status: 'blocked', disposition: 'FALSE POSITIVE', reason }) },
       retries: [ok(FP_RESOLVED)],
     });
-    const flags = ['--skip-rule-tuning', '--tuning-reason', reason, '--yes'];
+    const flags = ['--skip-rule-tuning', '--tuning-reason', reason, '--no-clone'];
     assert.deepEqual(reviewed.args.slice(11, 15), flags);
     const { result } = await retry(f, id);
     assert.equal(f.command('resolve')[1].args[9], '--unless-newer-report');
-    assert.deepEqual(f.command('resolve')[1].args.slice(10, 14), flags);
+    assert.deepEqual(f.command('resolve')[1].args.slice(12, 16), flags);
     assert.equal(result.stage, 'rule-not-tuned');
     assert.equal(result.detail, reason);
   });
 
   it('Scenario: Given a kept false positive reviewed without a Semgrep token, when the update is retried, then resolve skips Semgrep again and the verdict matches an uninterrupted update', async t => {
     const setup = [{ name: 'Semgrep API token', configured: false, fix: 'add it' }];
-    const { f, id, reviewed } = await keptReview(t, { setup, retries: [ok(FP_RESOLVED)] });
+    // Room for the first checkout only: without Semgrep the retry clones nothing, so it needs none.
+    const diskLimits = fullDisk({ room: 1 });
+    const { f, id, reviewed } = await keptReview(t, {
+      setup,
+      diskLimits,
+      retries: [ok(FP_RESOLVED)],
+    });
     const { result } = await retry(f, id);
-    const flags = ['--skip-semgrep', '--yes', '--aws-profile', PROFILE];
+    const flags = ['--skip-semgrep', '--no-clone', '--yes', '--aws-profile', PROFILE];
     assert.deepEqual(reviewed.args.slice(11), flags);
     assert.deepEqual(f.command('resolve')[1].args.slice(9), ['--unless-newer-report', ...flags]);
     // The same review whose first update succeeds ends the same way.
@@ -1239,6 +1323,7 @@ describe('Feature: kept reviews can live outside the Workbench store', () => {
     assert.deepEqual(calls[0].args.slice(9), [
       '--unless-newer-report',
       '--skip-semgrep',
+      '--no-clone',
       '--yes',
       '--aws-profile',
       PROFILE,

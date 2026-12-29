@@ -585,6 +585,18 @@ def test_given_the_update_script_when_preflight_runs_then_root_and_clean_tree_co
     assert root < first_change < clean < fetch
 
 
+def test_given_the_update_script_when_the_release_runs_then_only_old_build_cache_is_pruned():
+    lines = _update_lines()
+
+    healthy = _index_of(lines, 'healthy || { echo "Health check failed for $RELEASE"; rollback; }')
+    disarmed = len(lines) - 1 - lines[::-1].index("trap - ERR")
+    pruned = _index_of(lines, "prune_build_cache || echo")
+    prunes = [line.strip() for line in lines if re.search(r"docker.* prune", line)]
+
+    assert healthy < disarmed < pruned
+    assert prunes == ["docker builder prune --all --force --filter until=168h | tail -n1"]
+
+
 def test_given_the_update_script_when_it_checks_the_release_then_the_workbench_still_matches():
     text = UPDATE.read_text(encoding="utf-8")
     marker = re.search(r"grep \"\$NEW_IMAGE\" -c '([^']+)' (\S+)", text)

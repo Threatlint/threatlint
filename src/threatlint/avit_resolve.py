@@ -639,6 +639,14 @@ def _verified_tuning_match(
     )
 
 
+def _require_clone_allowed(args) -> None:
+    """Refuse a clone under --no-clone: the Workbench makes every clone itself, where its disk limits watch it."""
+    if getattr(args, "no_clone", False):
+        raise ResolveError(
+            "No checkout of the AVIT branch has the flagged file, and this run may not clone it (--no-clone)"
+        )
+
+
 @contextmanager
 def _tuning_checkout(
     args, markdown: str, avit: str, context: dict[str, str], target: dict[str, str]
@@ -662,6 +670,7 @@ def _tuning_checkout(
         if not flagged.is_relative_to(checkout):
             raise ResolveError("The AVIT flagged path escapes the repository checkout")
         if not flagged.is_file():
+            _require_clone_allowed(args)
             checkout = Path(temporary) / "repo"
             sn.checkout_repository(target, str(checkout), path)
             flagged = (checkout / path).resolve()
@@ -778,6 +787,7 @@ def _locate_scanner_snippet(record, args):
     if checkout:
         corroborate(Path(checkout))
     else:
+        _require_clone_allowed(args)
         from threatlint import runtime_env as rt
 
         with rt.temporary_repo(prefix="threatlint-avit-line-") as work:

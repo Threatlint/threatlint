@@ -52,6 +52,7 @@ const { parseReport } = require('../lib/reports.cjs');
 const { templateFinding } = require('./helpers/finding-review-template.cjs');
 const { avit, bounded, abortable, fixture } = require('./helpers/avit-batch-fixture.cjs');
 const { scanners } = require('./helpers/scanner-batch-fixture.cjs');
+const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
 const { startWorkbench } = require('./helpers/workbench.cjs');
 
 const WAITING_FOR_SLOT = 'Waiting for a free review slot (shared by all review sets)';
@@ -810,7 +811,7 @@ describe('Feature: scanner sets share review slots and finding claims with every
 
 describe('Feature: a post to the scanner closes only what the saved report may close', () => {
   /** The post of a report with these findings (templateFinding), with a CLI that answers a resolve. */
-  function posting(t, tool, reference, findings) {
+  function posting(t, tool, reference, findings, diskLimits) {
     const f = fixture(t);
     const calls = [];
     const original = `${reference}; rule.x; a.js:1`;
@@ -828,6 +829,7 @@ describe('Feature: a post to the scanner closes only what the saved report may c
         read: () => parseReport(`# Finding Review\n\n${text}`, agentId),
       },
       override: scanners(f).model,
+      diskLimits,
       integrations: {
         threatlintCli: async args => {
           calls.push(args);
@@ -838,6 +840,20 @@ describe('Feature: a post to the scanner closes only what the saved report may c
     const body = { reportId: 'r1', reference, confirm: true };
     return { calls, resolve: () => batch.resolve(tool, body) };
   }
+  it('Scenario: Given a full disk, when a finding is reviewed, or a false positive that needs a checkout for its tuning is posted, then each says why, and no CLI checkout or resolve runs', async t => {
+    const f = fixture(t);
+    const s = scanners(f, { diskLimits: fullDisk() });
+    await s.run(['DOJO-1']);
+    const done = f.events.findLast(event => event.reference === 'DOJO-1' && event.done);
+    assert.deepEqual([done.stage, done.detail], ['error', FULL]);
+    assert.deepEqual(
+      f.calls.map(call => call.args[1]),
+      ['fetch'],
+    );
+    const post = posting(t, 'dojo', 'DOJO-1', [{ disposition: 'FALSE POSITIVE' }], fullDisk());
+    await assert.rejects(post.resolve(), { code: 'storage_full', message: FULL });
+    assert.deepEqual(post.calls, []);
+  });
   for (const [tool, reference] of [
     ['dojo', 'DOJO-1'],
     ['sonar', 'SONAR-fixture_issue_0001'],

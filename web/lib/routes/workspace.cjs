@@ -20,7 +20,10 @@ const { secretFromBody } = require('../secret-source.cjs');
 const EXAMPLES = path.join(__dirname, '../../examples');
 const expandHome = value => value.replace(/^~(?=\/|$)/, os.homedir());
 
-function registerWorkspaceRoutes(app, { store, reports, build, integrations = {}, terminal }) {
+function registerWorkspaceRoutes(
+  app,
+  { store, reports, build, integrations = {}, terminal, diskLimits },
+) {
   const credentialSources = integrations.credentialSources || catalog.credentialSources;
   // A hosted profile worker refuses Parameter Store references (secret-source.cjs).
   const secrets = { readParameters: integrations.readParameters };
@@ -54,7 +57,7 @@ function registerWorkspaceRoutes(app, { store, reports, build, integrations = {}
     }
   }
   const { sessions } = store;
-  const workspaces = createWorkspaces({ store, integrations });
+  const workspaces = createWorkspaces({ store, integrations, diskLimits });
   const sessionFor = id =>
     sessions.get(id) ||
     (() => {

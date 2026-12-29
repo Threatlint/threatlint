@@ -7,6 +7,7 @@ const path = require('node:path');
 const { createWorkspaces } = require('../lib/workspaces.cjs');
 const { createStore } = require('../lib/store.cjs');
 const { withEnvironment } = require('./helpers/fs-env.cjs');
+const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
 const { gitConfig } = require('./helpers/scm-fixture.cjs');
 
 test('local workspaces normalize folders, reuse existing sessions and reject missing/file targets', t => {
@@ -63,6 +64,27 @@ test('HTTPS clone reuses safe git flags, suppresses interactive credentials and 
     await assert.rejects(workspaces.clone(input));
   }
   assert.equal(calls.length, 1);
+});
+
+test('Given a full disk, when a repository is cloned, then git never runs, the refusal says why, and no folder or workspace is left', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-workspace-full-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const store = createStore(root),
+    owned = path.join(root, 'owned');
+  const workspaces = createWorkspaces({
+    store,
+    diskLimits: fullDisk(),
+    integrations: {
+      createRepositoryDirectory: () => {
+        fs.mkdirSync(owned);
+        return owned;
+      },
+      execFile: async () => assert.fail('git ran'),
+    },
+  });
+  const clone = workspaces.clone({ url: 'https://example.test/repo' });
+  await assert.rejects(clone, { status: 507, code: 'storage_full', message: FULL });
+  assert.deepEqual([fs.existsSync(owned), store.sessions.size], [false, 0]);
 });
 
 test('failed clone cleans only its managed temporary folder and creates no workspace', async t => {

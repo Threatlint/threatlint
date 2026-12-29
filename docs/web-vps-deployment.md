@@ -18,7 +18,7 @@ npm --version
 sudo docker info
 ```
 
-Ensure the Node executable is available in `/usr/local/bin` or `/usr/bin`, which are in the service's PATH. Allow inbound ports 80 and 443; keep port 3000 and profile-worker ports bound to loopback. Retain your administrative access path when changing firewall rules. Size the host and `THREATLINT_MAX_PROFILES` together: each worker currently has a 2 GiB memory limit, in addition to the gateway, operating system and build requirements.
+Ensure the Node executable is available in `/usr/local/bin` or `/usr/bin`, which are in the service's PATH. Allow inbound ports 80 and 443; keep port 3000 and profile-worker ports bound to loopback. Retain your administrative access path when changing firewall rules. Size the host and `THREATLINT_MAX_PROFILES` together: each profile may use `THREATLINT_PROFILE_MEMORY_GB` of memory (2 GB by default), and the system, the gateway and its database need about 2 GB more. See [Profiles, memory and the size of the server](web-app.md#profiles-memory-and-the-size-of-the-server). Each profile may also use 10 GB of disk space (`THREATLINT_PROFILE_DISK_GB`), and profiles keep their volumes when their workers stop, so size the disk for all profiles, not only the active ones.
 
 ## Install the release and service
 
@@ -55,13 +55,14 @@ THREATLINT_PROFILE_MODE=docker
 THREATLINT_PROFILE_IMAGE=threatlint-profile:local
 THREATLINT_PROFILE_NAMESPACE=threatlint-production
 THREATLINT_MAX_PROFILES=3
+THREATLINT_PROFILE_MEMORY_GB=2
 THREATLINT_WEB_HOST=127.0.0.1
 THREATLINT_WEB_TRUST_PROXY=1
 PORT=3000
 THREATLINT_DATABASE_URL=postgres://threatlint:<password>@127.0.0.1:5432/threatlint
 ```
 
-The three-worker example leaves operating-system and gateway headroom on the selected 8 GiB server; adjust `THREATLINT_MAX_PROFILES` to the actual server's capacity. Keep the namespace stable across updates and migrations. Do not put integration credentials or an Auth0 client secret in the profile image.
+Three profiles of 2 GB, plus 2 GB for the rest, fit the selected 8 GB server; adjust both settings to the actual server's memory. When they do not fit, the gateway starts and writes a warning to its log. Keep the namespace stable across updates and migrations. Do not put integration credentials or an Auth0 client secret in the profile image.
 
 For company entry points, create the service-owned registry only after creating the corresponding Auth0 Organizations and adding their members:
 
@@ -280,7 +281,7 @@ npm 12 runs dependency install scripts only for packages on its `allow-scripts` 
 
 ### Update to a release
 
-The reviewed script `scripts/update-app-server.sh` does all of this in one run, including the Node.js and npm upgrade, and rolls the app back to the previous release, dependencies and profile image if the new one fails its health check. It builds the profile image as `threatlint-profile:<commit>`, points `THREATLINT_PROFILE_IMAGE` in `web.env` at it (keeping a timestamped `web.env.bak-*`), and after a successful update removes older `threatlint-profile` images, keeping the new one and one version back for a revert. Run it as root with the release's full commit SHA:
+The reviewed script `scripts/update-app-server.sh` does all of this in one run, including the Node.js and npm upgrade, and rolls the app back to the previous release, dependencies and profile image if the new one fails its health check. It builds the profile image as `threatlint-profile:<commit>`, points `THREATLINT_PROFILE_IMAGE` in `web.env` at it (keeping a timestamped `web.env.bak-*`), and after a successful update removes older `threatlint-profile` images, keeping the new one and one version back for a revert, and the Docker build cache that no build used for a week. Run it as root with the release's full commit SHA:
 
 ```sh
 sudo git -C /opt/threatlint/current fetch origin main

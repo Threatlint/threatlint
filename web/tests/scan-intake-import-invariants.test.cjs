@@ -17,6 +17,7 @@ const { detect, extract } = require('../lib/scan-import/intake.cjs');
 const { parseAbapXlsx } = require('../lib/scan-import/parse-code-findings.cjs');
 const { scanImportBodyParsers } = require('../lib/routes/scan-import.cjs');
 const { parseReport } = require('../lib/reports.cjs');
+const { createDiskLimits } = require('../lib/disk-limits.cjs');
 const { makeZip } = require('./helpers/zip-fixture.cjs');
 const { startWorkbench } = require('./helpers/workbench.cjs');
 // Stands in for the Python PDF export, so no interpreter is started.
@@ -603,6 +604,73 @@ describe('Feature: the Semgrep AVIT bridge to the Python CLI', () => {
       },
     );
   }
+
+  const GB = 1024 ** 3;
+  /** A review whose CLI clones on a disk that a scenario fills; cli gets the folder, the signal and the disk. */
+  async function reviewOnDisk(cli) {
+    const disk = { free: 50, used: 0 };
+    let folder;
+    const diskLimits = createDiskLimits({
+      budget: 10 * GB,
+      checkMs: 1,
+      statfs: async () => ({ bsize: GB, blocks: 100, bavail: disk.free }),
+      measure: async directory => {
+        await disk.looking;
+        return (directory === folder ? disk.used : 0) * GB;
+      },
+    });
+    const threatlintCli = async (_args, { env, signal, onStdout }) => {
+      folder = env.THREATLINT_REPO_STORE;
+      assert.equal(fs.existsSync(folder), true);
+      const stopped = new Promise((_resolve, reject) =>
+        signal.addEventListener('abort', () => reject(new Error('Run cancelled'))),
+      );
+      await Promise.race([stopped, cli(disk, onStdout, signal)]);
+      return { code: 0, stdout: completed, stderr: '' };
+    };
+    try {
+      return await scan.reviewSemgrepAvit(AVIT, {
+        body: { provider: 'claude-code' },
+        credentials: CREDENTIALS,
+        integrations: { threatlintCli },
+        diskLimits,
+      });
+    } finally {
+      assert.equal(fs.existsSync(folder), false);
+    }
+  }
+  const CLONED = `\n${AVIT}: fetching evidence and checking out the AVIT branch\n  Reviewing SAST with codex\n`;
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  it('Scenario: Given a shared review, when the disk fills while it clones, then the review is stopped with the reason, whatever it still prints, and its folder is gone', async () => {
+    const clone = reviewOnDisk((disk, onStdout, signal) => {
+      signal.addEventListener('abort', () => onStdout(CLONED));
+      disk.free = 0;
+      return new Promise(() => {});
+    });
+    await assert.rejects(clone, { code: 'disk_full' });
+  });
+
+  for (const [when, atTheLine, later] of [
+    ['the disk fills', () => {}, disk => (disk.free = 0)],
+    ['the clone turns out to be over the budget', disk => (disk.used = 11), () => {}],
+    [
+      'the disk fills while the clone is still measured',
+      disk => (disk.looking = wait(60)),
+      disk => (disk.free = 0),
+    ],
+  ])
+    it(`Scenario: Given a shared review whose clone is made, when ${when}, then it is not stopped, because it may be writing to ServiceNow`, async () => {
+      const result = await reviewOnDisk(async (disk, onStdout, signal) => {
+        atTheLine(disk);
+        onStdout(CLONED);
+        await wait(20);
+        later(disk);
+        await wait(20);
+        assert.equal(signal.aborted, false);
+      });
+      assert.equal(result.disposition, 'TRUE POSITIVE');
+    });
 
   it(
     'Scenario: Given an AWS profile that starts with "-", when the shared review is asked for, ' +

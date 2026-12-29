@@ -289,8 +289,8 @@ describe('Feature: scanner review batches', () => {
         if (args.userMessage.includes('DOJO-1202')) throw new Error('synthetic model failure');
         return report('DOJO-1201');
       };
-      // Records each deletion and passes it through to the real fs.rmSync.
-      const removals = t.mock.method(fs, 'rmSync');
+      // Records each deletion and passes it through to the real fs.promises.rm.
+      const removals = t.mock.method(fs.promises, 'rm');
       const { harness, calls, events } = await runBatch(t, { references: '1201,1202' }, provider);
       const items = events.filter(event => event.type === 'scanner_item' && event.done);
       const final = Object.fromEntries(items.map(event => [event.reference, event]));
@@ -308,7 +308,7 @@ describe('Feature: scanner review batches', () => {
         const deletions = removals.mock.calls
           .filter(call => path.resolve(String(call.arguments[0])) === work)
           .map(call => call.arguments[1] || {});
-        assert.ok(deletions.length >= 1, `${work} was never passed to fs.rmSync`);
+        assert.ok(deletions.length >= 1, `${work} was never passed to fs.promises.rm`);
         for (const options of deletions) {
           assert.equal(options.recursive, true);
           assert.equal(options.force, true);

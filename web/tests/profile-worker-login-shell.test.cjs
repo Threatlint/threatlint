@@ -98,7 +98,9 @@ describe('Feature: a profile worker starts no login shell', () => {
     it(`Scenario: Given the worker entry with fake server.js, system-env, seal-at-start and python-cli modules and THREATLINT_WORKER_SEAL_CLI ${switchValue ?? 'unset'} when it boots and closes then it extends PATH without the login shell before it loads server.js, seals secrets after listen, and ${cli.length ? 'aborts its seal CLI on close' : 'starts no seal CLI'}`, t => {
       const dir = temporaryFolder(t, 'threatlint-worker-entry-');
       const home = path.join(dir, 'home');
-      fs.mkdirSync(home);
+      // Without a container an earlier worker may still run, so nothing is removed as its leftover.
+      const checkout = path.join(home, 'tmp', 'threatlint-avit-Ab12Cd');
+      fs.mkdirSync(checkout, { recursive: true });
       const program = path.join(dir, 'harness.cjs');
       fs.writeFileSync(program, harness());
       const env = {
@@ -131,6 +133,7 @@ describe('Feature: a profile worker starts no login shell', () => {
         { event: 'seal secrets' },
         ...cli,
       ]);
+      assert.equal(fs.existsSync(checkout), true);
     });
 
   it(
