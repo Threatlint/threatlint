@@ -67,25 +67,21 @@ function registerLibraryRoutes(app, { library }) {
 }
 
 /**
- * The worker-only routes: 404 Not found unless this Workbench is a profile worker, whose requests
- * already passed the private worker credential check (lib/http.cjs localRequest).
+ * The worker-only routes, through which the gateway publishes a profile's reports to the company library:
+ * the manifest of { id, version }, each published report with artifact hashes, the raw artifact bytes, and
+ * deleting the local copy when the owner deletes the shared one. server.js registers them in a profile
+ * worker alone, whose requests already passed the private worker credential check (lib/http.cjs localRequest).
  */
 function registerInternalLibraryRoutes(app, { library }) {
-  const workerOnly = (_req, res, next) =>
-    process.env.THREATLINT_PROFILE_WORKER === '1'
-      ? next()
-      : res.status(404).json({ error: 'Not found' });
   app.get(
     '/internal/library/manifest',
-    workerOnly,
     handle(() => library.manifest()),
   );
   app.get(
     '/internal/library/report/:id',
-    workerOnly,
     handle(req => library.published(req.params.id)),
   );
-  app.get('/internal/library/report/:id/:format', workerOnly, (req, res) => {
+  app.get('/internal/library/report/:id/:format', (req, res) => {
     let file;
     try {
       file = library.bytes(req.params.id, req.params.format);
@@ -98,7 +94,6 @@ function registerInternalLibraryRoutes(app, { library }) {
   });
   app.delete(
     '/internal/library/report/:id',
-    workerOnly,
     handle(req => library.remove(req.params.id)),
   );
 }

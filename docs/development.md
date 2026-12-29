@@ -282,7 +282,13 @@ only get smaller: a new page takes what it can do from the server's answer.
 
 The guards in R4 stay on the environment on purpose: which networks a worker
 may reach, whether it reads a stored secret and whose requests it answers
-must not depend on a caller that can forget to say so.
+must not depend on a caller that can forget to say so. What the app offers or
+says comes from `hostCapabilities()` in `lib/capabilities.cjs`, which
+`server.js` asks once for each Workbench. Name a new capability by what the
+person can do, never by the app, pass a service only the one it needs, and let
+it compare with `=== true`. A capability protects nothing. A test starts a
+Workbench of the kind it needs: changing the variable while one runs changes
+the guards alone.
 
 `tests/test_architecture.py` parses every module under `src/threatlint`
 (except `data/`, the shipped scripts) with `ast`, without importing

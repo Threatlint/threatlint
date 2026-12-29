@@ -139,6 +139,16 @@ function and writes its answer. No service asks which app it is in. A capability
 check: the project's database decides the role again. The older parts do not all follow this yet;
 the tests list each one that does not, and the lists only get shorter.
 
+The Workbench server asks its host once, when it is made
+([capabilities.cjs](../web/lib/capabilities.cjs)): is it on the person's own computer or a profile
+worker of the web gateway, and what can the person do there (`terminal`: install the command line
+tools and sign in to them). It gives each service the one answer that it needs, and a service that
+is told nothing takes it for no. Only a worker has the gateway's routes below `/internal`
+([routes/worker.cjs](../web/lib/routes/worker.cjs)) and holds the connections that the gateway hands
+over, in memory ([gateway-rows.cjs](../web/lib/gateway-rows.cjs)). Everywhere else `/internal` and
+all below it is 404. The checks that protect the process still read its environment themselves
+([rule R4](development.md#layers-and-the-architecture-tests)).
+
 Integrations plug in through registries. Each closed registry is a literal table in code with
 its lookups, its contract and a conformance suite, all listed once in
 [Registries at a glance](../CONTRIBUTING.md#registries-at-a-glance), which also describes the one

@@ -25,8 +25,9 @@ const {
   localRequest,
   activeRequestCount,
   changingRequestCount,
-  handle,
 } = require('./lib/http.cjs');
+const { hostCapabilities } = require('./lib/capabilities.cjs');
+const { createGatewayRows } = require('./lib/gateway-rows.cjs');
 const { registerPageFiles, registerPageShell } = require('./lib/routes/page-files.cjs');
 const { registerWorkspaceRoutes } = require('./lib/routes/workspace.cjs');
 const { registerModelPreferenceRoutes } = require('./lib/routes/model-preferences.cjs');
@@ -67,16 +68,9 @@ const { registerManagementRoutes } = require('./lib/routes/management.cjs');
 const {
   registerOrganizationIntegrationRoutes,
 } = require('./lib/routes/organization-integrations.cjs');
-const { createSavedSourceActivator, pickActivation } = require('./lib/saved-sources.cjs');
+const { createSavedSourceActivator } = require('./lib/saved-sources.cjs');
 const { activationInput, activationAuth } = require('./lib/connection-activation.cjs');
-const {
-  scmHandoff,
-  azureOrganizations,
-  handoffFor,
-  heldRows,
-  acceptHandoff,
-  NO_HANDOFF,
-} = require('./lib/scm-handoff.cjs');
+const { scmHandoff, azureOrganizations, handoffFor, NO_HANDOFF } = require('./lib/scm-handoff.cjs');
 const { privateHostsAllowed } = require('./lib/pinned-https.cjs');
 const { sealSecretsAtStart } = require('./lib/seal-at-start.cjs');
 const { createSecurityScanner } = require('./lib/security-scanner.cjs');
@@ -92,6 +86,7 @@ const {
   registerLibraryRoutes,
   registerInternalLibraryRoutes,
 } = require('./lib/routes/library.cjs');
+const { registerWorkerRoutes } = require('./lib/routes/worker.cjs');
 const { sharedLibraryConfig } = require('./lib/shared-library/config.cjs');
 const { pauseStoredGitHubSession } = require('./lib/shared-library/session-file.cjs');
 const { registerSharedStatusRoutes } = require('./lib/routes/shared-status.cjs');
@@ -147,13 +142,17 @@ function buildInfo() {
 function createWorkbench(options = {}) {
   // OS certificate store and the user's PATH, so gateways behind TLS inspection and CLIs like `gh` work from the Dock.
   prepareProcess();
+  // What this app can do, asked here and nowhere below. gateway holds what the web gateway hands to its
+  // worker, and is null on the person's own computer.
+  const host = hostCapabilities();
+  const gateway = host.handOff ? createGatewayRows() : null;
   const app = express();
   app.disable('x-powered-by');
   // Before the first route: the router reads it once. Express otherwise answers /API/x as /api/x; the
   // launch guard ignores case either way, and this turns a mixed-case API path into a 404 as well. A
   // profile worker has no launch secret and keeps today's routing, so the web portal answers the
   // mixed-case paths it answers now (ui-preferences.test.cjs sends PUT /API/UI-PREFERENCES/).
-  if (process.env.THREATLINT_PROFILE_WORKER !== '1') app.set('case sensitive routing', true);
+  if (!host.handOff) app.set('case sensitive routing', true);
   const server = http.createServer(app);
   const mcpAccess = createMcpAccess();
   const launch = createLaunchGuard({ secret: options.launchSecret, mcp: mcpAccess });
@@ -203,7 +202,7 @@ function createWorkbench(options = {}) {
   /** The open organization's connections (shared-library/organization-connections.cjs), or null. */
   const organizationRows = async asked => (shared ? shared.connections.rows(asked) : null);
   // A worker has no organizations: the web gateway knows whose it is, and comes for these questions.
-  const questions = process.env.THREATLINT_PROFILE_WORKER === '1' ? createModelQuestions() : null;
+  const questions = gateway ? createModelQuestions() : null;
   const organizationModel = questions
     ? createWorkerModel(questions)
     : createOrganizationModel(() => shared);
@@ -301,7 +300,7 @@ function createWorkbench(options = {}) {
       });
       void shared.start().catch(() => {});
     });
-  } else if (store.directory && process.env.THREATLINT_PROFILE_WORKER !== '1') {
+  } else if (store.directory && !host.handOff) {
     // No team library this launch (no project, or settings that are not valid: a rollback release
     // carries none). Nobody shows as signed in, so a GitHub sign-in saved here is marked paused once
     // the server listens: when GitHub mode takes it up again, what was saved meanwhile is shared only
@@ -321,14 +320,11 @@ function createWorkbench(options = {}) {
   let management = null;
   // The source-control hand-off of each CLI run that reaches a repository (scm-handoff.cjs): a local
   // Workbench resolves its own Integrations rows for every run, minting Entra and GitHub App tokens in this
-  // process; a hosted profile worker uses the rows the gateway resolved and posted for the request (POST
-  // /internal/management/scm, below), held in memory only, replaced on every post and used only while
-  // fresh (heldRows: no expired token, nothing older than HELD_MS).
-  let hostedScm = { rows: [], at: 0 };
+  // process; a profile worker uses the rows the gateway resolved and handed over (gateway-rows.cjs).
   const scmCredentials =
     options.integrations?.scmCredentials ||
     (async ({ work: started } = {}) => {
-      if (process.env.THREATLINT_PROFILE_WORKER === '1') return handoffFor(heldRows(hostedScm));
+      if (gateway) return handoffFor(gateway.scm());
       const auth = activationAuth(network);
       const rows = await organizationRows({ kind: 'scm', purpose: 'checkout', work: started });
       // One that cannot be opened refuses the run: this computer's own sign-ins never take its place.
@@ -345,8 +341,7 @@ function createWorkbench(options = {}) {
     });
   /** The Azure DevOps organizations scmCredentials() would serve, by name: it opens no secret. */
   const sourceOrganizations = async () => {
-    if (process.env.THREATLINT_PROFILE_WORKER === '1')
-      return azureOrganizations(heldRows(hostedScm).map(row => ({ ...row, kind: 'scm' })));
+    if (gateway) return azureOrganizations(gateway.scm().map(row => ({ ...row, kind: 'scm' })));
     const rows = await organizationRows({ kind: 'scm' });
     if (rows) return azureOrganizations(rows) ?? [];
     return management
@@ -426,13 +421,7 @@ function createWorkbench(options = {}) {
     // With settings that are not valid, a sign-in with an organization open may be saved here. A
     // Workbench that does not listen (stdio) has none, and in a worker the gateway decides.
     scopeKnown: () =>
-      shared
-        ? shared.scopeKnown()
-        : !(
-            sharedConfig?.error &&
-            server.listening &&
-            process.env.THREATLINT_PROFILE_WORKER !== '1'
-          ),
+      shared ? shared.scopeKnown() : !(sharedConfig?.error && server.listening && !host.handOff),
     signedIn: options.requireSignIn === true ? () => shared?.signedIn() ?? false : null,
   });
   app.use(access.middleware);
@@ -458,11 +447,13 @@ function createWorkbench(options = {}) {
     reports: shownReports,
     build: buildInfo(),
     integrations: secretIntegrations,
+    terminal: host.capabilities.terminal,
   });
   // A sign-in signs Codex out, so it waits for every review, review set and agent job in this
   // worker, not only a Codex child running now. Read at request time: some are registered below.
   const codexLogin = require('./lib/codex-login.cjs').registerCodexLoginRoutes(app, {
     ...options.integrations?.codexLogin,
+    terminal: host.capabilities.terminal,
     reviewsActive: () =>
       sets.active ||
       socketOperations > 0 ||
@@ -477,7 +468,7 @@ function createWorkbench(options = {}) {
   // loads on its first request, and a profile worker's rows stay with the gateway. Only an array lets the
   // source routes disconnect the session of a row that is gone.
   const managedSources = () => {
-    if (process.env.THREATLINT_PROFILE_WORKER === '1' || !management) return null;
+    if (gateway || !management) return null;
     void management.storeFor({}).catch(() => {});
     return management.stores.get(store.directory || 'memory')?.liveConnections() || null;
   };
@@ -493,14 +484,11 @@ function createWorkbench(options = {}) {
   });
   registerRuntimeRoutes(app, { runtime, history });
   // Ticket triage and Metrics use the encrypted Integrations connections (routes/management.cjs,
-  // registered below). A hosted profile worker cannot read its organization's registry, which the
-  // gateway keeps: before each request that may need a tracker, the gateway hands the worker the rows
-  // triage and Metrics use (POST /internal/management/trackers, below), held in memory only. A legacy
-  // tracker-<id>.json is still read when there is no row.
-  let hostedTrackers = [],
-    hostedTrackerChoices = [];
+  // registered below). A profile worker cannot read its organization's registry, which the gateway
+  // keeps: before each request that may need a tracker, the gateway hands the worker the rows triage and
+  // Metrics use (gateway-rows.cjs). A legacy tracker-<id>.json is still read when there is no row.
   const trackerConnections = async ({ provider, work: started } = {}) => {
-    if (process.env.THREATLINT_PROFILE_WORKER === '1') return hostedTrackers;
+    if (gateway) return gateway.trackers();
     const asked = { kind: 'tracker', provider, purpose: 'tickets', work: started };
     const rows = await organizationRows(asked);
     if (rows) return rows;
@@ -537,9 +525,7 @@ function createWorkbench(options = {}) {
     scanImports,
     integrations: options.integrations,
     connections: trackerConnections,
-    ...(process.env.THREATLINT_PROFILE_WORKER === '1'
-      ? { choices: async () => hostedTrackerChoices }
-      : {}),
+    ...(gateway ? { choices: async () => gateway.choices() } : {}),
   });
   registerDesignInputRoutes(app, { designInputs });
   registerScannerRoutes(app, { scannerBatch, scannerRuns, integrations: secretIntegrations });
@@ -595,6 +581,7 @@ function createWorkbench(options = {}) {
     twoShellFleet,
     integrations: options.integrations,
     trackerConnections,
+    terminal: host.capabilities.terminal,
   };
   app.get('/api/mcp', mcpAccess.prove);
   require('./lib/mcp.cjs').registerMcpRoutes(app, mcpDependencies);
@@ -615,93 +602,6 @@ function createWorkbench(options = {}) {
     activateSource: (_req, input, activation) => activateSavedSource(input, activation),
   });
 
-  // Only the gateway can call these endpoints, using the private worker transport credential.
-  // Never expose local report paths or source credentials in the response.
-  app.get('/internal/management/report/:id', (req, res) => {
-    if (process.env.THREATLINT_PROFILE_WORKER !== '1')
-      return res.status(404).json({ error: 'Not found' });
-    const located = reports.find(req.params.id);
-    if (!located) return res.status(404).json({ error: 'Report not found' });
-    res.json({ report: reports.metadata(located.report), parsed: reports.read(located.report) });
-  });
-  // The gateway publishes this profile's reports to the company library through these: the
-  // manifest of { id, version }, each published report with artifact hashes, the raw artifact
-  // bytes, and deleting the local copy when the owner deletes the shared one.
-  registerInternalLibraryRoutes(app, { library });
-  registerModelQuestionRoutes(app, { questions });
-  app.post('/internal/management/source', async (req, res) => {
-    if (process.env.THREATLINT_PROFILE_WORKER !== '1')
-      return res.status(404).json({ error: 'Not found' });
-    try {
-      // The gateway's activation input (management-gateway.cjs): only the activation fields are read.
-      res.json(await activateSavedSource(pickActivation(req.body || {})));
-    } catch {
-      res.status(502).json({
-        error: 'Source connection could not be activated. Check its credentials and permissions.',
-      });
-    }
-  });
-  // The gateway's organization trackers for ticket triage and Metrics, replaced on every hand-off (an
-  // empty list clears them). Never returned, written to disk or logged.
-  app.post('/internal/management/trackers', (req, res) => {
-    if (process.env.THREATLINT_PROFILE_WORKER !== '1')
-      return res.status(404).json({ error: 'Not found' });
-    const rows = req.body?.connections;
-    if (!Array.isArray(rows) || rows.length > 10)
-      return res.status(400).json({ error: 'Invalid tracker connections' });
-    hostedTrackers = issueTrackers.handoffRows(rows);
-    hostedTrackerChoices = issueTrackers.acceptChoices(req.body?.choices);
-    res.json({ ok: true, count: hostedTrackers.length });
-  });
-  // The gateway's source-control connections for this profile's CLI runs, already resolved (a minted token,
-  // never a password or private key), replaced on every hand-off (an empty list clears them). Never
-  // returned, written to disk or logged.
-  app.post('/internal/management/scm', (req, res) => {
-    if (process.env.THREATLINT_PROFILE_WORKER !== '1')
-      return res.status(404).json({ error: 'Not found' });
-    const rows = req.body?.connections;
-    if (!Array.isArray(rows) || rows.length > 64)
-      return res.status(400).json({ error: 'Invalid source-control connections' });
-    hostedScm = { rows: acceptHandoff({ connections: rows }), at: Date.now() };
-    res.json({ ok: true, count: hostedScm.rows.length });
-  });
-  app.get('/internal/management/servicenow/source', (_req, res) => {
-    if (process.env.THREATLINT_PROFILE_WORKER !== '1')
-      return res.status(404).json({ error: 'Not found' });
-    try {
-      const credentials = require('./lib/servicenow.cjs').validateCredentials({});
-      res.json({ instance: credentials.instance, available: true });
-    } catch {
-      res.json({ available: false });
-    }
-  });
-  app.post(
-    '/internal/management/servicenow/page',
-    handle(async (req, res) => {
-      if (process.env.THREATLINT_PROFILE_WORKER !== '1')
-        return res.status(404).json({ error: 'Not found' });
-      try {
-        const serviceNow = require('./lib/servicenow.cjs'),
-          credentials = serviceNow.validateCredentials({});
-        if (credentials.instance !== req.body?.instance)
-          return res.status(409).json({ error: 'ServiceNow instance changed' });
-        res.json(
-          await serviceNow.fetchAvitPage(credentials, {
-            filters: req.body?.filters || {},
-            offset: req.body?.offset ?? 0,
-            fetchImpl: options.integrations?.fetchImpl || fetch,
-            signal: AbortSignal.timeout(25_000),
-          }),
-        );
-      } catch {
-        res.status(502).json({
-          error:
-            'ServiceNow issues could not be read. Check this profile’s ServiceNow Settings and filters.',
-        });
-      }
-    }),
-  );
-
   // What a person who may only view could not have started: the gateway stops it when a role ends
   // (lib/gateway/live-sessions.cjs). Reading keeps a worker busy too, but is no such work.
   const working = () =>
@@ -716,15 +616,21 @@ function createWorkbench(options = {}) {
     [...store.sessions.keys()].some(id => securityScanner.isBusy(id)) ||
     sidekick.active ||
     runtime.active === true;
-  // Only the gateway's private worker credential can reach this endpoint. Desktop does not expose it.
-  app.get('/internal/activity', (_req, res) => {
-    if (process.env.THREATLINT_PROFILE_WORKER !== '1')
-      return res.status(404).json({ error: 'Not found' });
-    res.json({
-      busy: working() || activeRequestCount() > 0 || wss.clients.size > 0,
-      working: working(),
+  // Only a worker has these, and only the gateway holds the credential that they need.
+  if (gateway) {
+    registerWorkerRoutes(app, {
+      rows: gateway,
+      reports,
+      activateSavedSource,
+      fetchImpl: options.integrations?.fetchImpl,
+      activity: () => ({
+        busy: working() || activeRequestCount() > 0 || wss.clients.size > 0,
+        working: working(),
+      }),
     });
-  });
+    registerInternalLibraryRoutes(app, { library });
+    registerModelQuestionRoutes(app, { questions });
+  }
 
   // `npm start` only: the page exchanges the one-time token of its launch link for the secret (the
   // one request the launch guard lets through without it), and a tab that has the secret asks for a
@@ -740,12 +646,14 @@ function createWorkbench(options = {}) {
     res.json({ link: launchLink() });
   });
 
-  // Every other API path, in any case: routing is case-sensitive, so /API/x reaches no route above and
-  // must not fall through to the page shell either.
+  // Every other API path, and what is left of /internal (all of it outside a worker), in any case: routing
+  // is case-sensitive, so /API/x reaches no route above and must not fall through to the page shell either.
   app.use((req, res, next) => {
     const lower = req.path.toLowerCase();
     if (lower === '/api' || lower.startsWith('/api/'))
       return res.status(404).json({ error: 'Unknown API route' });
+    if (lower === '/internal' || lower.startsWith('/internal/'))
+      return res.status(404).json({ error: 'Not found' });
     return next();
   });
   registerPageShell(app, { webRoot: __dirname });

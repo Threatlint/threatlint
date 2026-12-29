@@ -367,6 +367,7 @@ function createMcpServer(dependencies) {
     z,
     id,
     integrations: dependencies.integrations,
+    terminal: dependencies.terminal,
   });
   require('./mcp-findings.cjs').registerFindingTools({
     tool,

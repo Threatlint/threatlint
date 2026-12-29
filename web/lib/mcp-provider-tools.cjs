@@ -2,7 +2,7 @@
 
 const { MODEL_PROVIDERS, providerSources, listConfiguredModels } = require('./model-discovery.cjs');
 
-function registerProviderTools({ tool, z, integrations = {} }) {
+function registerProviderTools({ tool, z, integrations = {}, terminal }) {
   const externalRead = { readOnly: true, openWorld: true };
   // What the Workbench shows every member: which sign-ins and settings there are, never their use.
   const shown = { ...externalRead, permission: 'read' };
@@ -23,7 +23,7 @@ function registerProviderTools({ tool, z, integrations = {} }) {
       foundryResource: z.string().max(64).optional(),
       baseUrl: z.string().min(1).max(2048).optional(),
     },
-    input => listConfiguredModels(input, integrations),
+    input => listConfiguredModels(input, integrations, { terminal }),
     externalRead,
   );
   tool(

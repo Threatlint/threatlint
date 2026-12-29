@@ -1136,20 +1136,25 @@ const WORKER_QUESTIONS = Object.freeze([
     count: 1,
     reason: 'only the words of a remedy, used deep in three modules; it guards nothing',
   },
-  { file: 'lib/aws-login.cjs', count: 1, reason: `${CHOICE}the AWS sign-in in a browser` },
-  { file: 'lib/codex-login.cjs', count: 1, reason: `${CHOICE}the Codex sign-in` },
+  {
+    file: 'lib/aws-login.cjs',
+    count: 1,
+    reason: `${GUARD}a worker starts no AWS sign-in and reads no AWS profile`,
+  },
+  {
+    file: 'lib/routes/github-sign-in.cjs',
+    count: 1,
+    reason: `${GUARD}a worker answers no start link or callback of a GitHub sign-in`,
+  },
+  {
+    file: 'lib/routes/management.cjs',
+    count: 1,
+    reason: `${GUARD}a worker imports no settings of the command line`,
+  },
+  { file: 'lib/capabilities.cjs', count: 1, reason: 'server.js asks it once what this app can do' },
   { file: 'lib/codex.cjs', count: 1, reason: `${CHOICE}where to sign in to Codex` },
   { file: 'lib/concurrency.cjs', count: 1, reason: `${CHOICE}the number of review slots` },
-  { file: 'lib/model-discovery.cjs', count: 3, reason: `${CHOICE}where to install and sign in` },
   { file: 'lib/review-set-registry.cjs', count: 1, reason: `${CHOICE}the number of review sets` },
-  { file: 'lib/routes/github-sign-in.cjs', count: 1, reason: `${CHOICE}the GitHub sign-in` },
-  { file: 'lib/routes/library.cjs', count: 1, reason: `${CHOICE}the gateway's internal routes` },
-  { file: 'lib/routes/management.cjs', count: 1, reason: `${CHOICE}the import of CLI settings` },
-  {
-    file: 'server.js',
-    count: 16,
-    reason: `${CHOICE}server.js serves both, and asks at each difference instead of once`,
-  },
 ]);
 
 /** lib/** plus the entry files and desktop/*.cjs, keyed by forward-slash paths relative to web/. */

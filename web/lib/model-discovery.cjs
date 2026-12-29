@@ -30,8 +30,15 @@ async function providerSources(integrations = {}) {
 /**
  * Compatible with POST /api/models and GET /api/lmstudio/models request/response fields. refreshCli is set
  * only by POST /api/models (the page's Load models), never from the request body or the MCP list_models tool.
+ * terminal: the person can install the command line tools here and sign in to them (capabilities.cjs); without
+ * it a message names Settings and the administrator instead.
  */
-async function listConfiguredModels(input = {}, integrations = {}, { refreshCli = false } = {}) {
+async function listConfiguredModels(
+  input = {},
+  integrations = {},
+  { refreshCli = false, terminal } = {},
+) {
+  const hasTerminal = terminal === true;
   const provider = input.provider;
   if (!MODEL_PROVIDERS.includes(provider)) throw new HttpError('Unknown model provider');
   if (input.key !== undefined && (typeof input.key !== 'string' || input.key.length > 4096))
@@ -90,19 +97,18 @@ async function listConfiguredModels(input = {}, integrations = {}, { refreshCli 
       const status = await (integrations.claudeCodeStatus || require('./claude-code.cjs').status)(
         token ? { token } : undefined,
       );
-      const web = (integrations.env || process.env).THREATLINT_PROFILE_WORKER === '1';
       if (!status.installed)
         throw new HttpError(
-          web
-            ? 'Claude Code is not installed in your profile runtime. Ask your administrator to rebuild it from the Threatlint web image.'
-            : 'Claude Code is not installed. Install it, run `claude` once to sign in, then reload.',
+          hasTerminal
+            ? 'Claude Code is not installed. Install it, run `claude` once to sign in, then reload.'
+            : 'Claude Code is not installed in your profile runtime. Ask your administrator to rebuild it from the Threatlint web image.',
           401,
         );
       if (!status.loggedIn)
         throw new HttpError(
-          web
-            ? 'Claude Code is not signed in. Run `claude setup-token` on your own computer, paste the token it prints into the Claude Code token field, then press Load models again.'
-            : 'Claude Code is not signed in. Run `claude` in a terminal and sign in, or paste the token `claude setup-token` prints, then reload.',
+          hasTerminal
+            ? 'Claude Code is not signed in. Run `claude` in a terminal and sign in, or paste the token `claude setup-token` prints, then reload.'
+            : 'Claude Code is not signed in. Run `claude setup-token` on your own computer, paste the token it prints into the Claude Code token field, then press Load models again.',
           401,
         );
       return publicResult({
@@ -113,19 +119,18 @@ async function listConfiguredModels(input = {}, integrations = {}, { refreshCli 
     if (provider === 'codex') {
       const status = await (integrations.codexStatus || require('./codex.cjs').status)();
       // The web version signs Codex in from Settings (codex-login.cjs): there is no terminal to run it in.
-      const web = (integrations.env || process.env).THREATLINT_PROFILE_WORKER === '1';
       if (!status.installed)
         throw new HttpError(
-          web
-            ? 'Codex CLI is not installed in your profile runtime. Ask your administrator to rebuild it from the Threatlint web image.'
-            : 'Codex CLI is not installed. Install it, run `codex login`, then retry.',
+          hasTerminal
+            ? 'Codex CLI is not installed. Install it, run `codex login`, then retry.'
+            : 'Codex CLI is not installed in your profile runtime. Ask your administrator to rebuild it from the Threatlint web image.',
           401,
         );
       if (!status.loggedIn)
         throw new HttpError(
-          web
-            ? 'Codex CLI is not signed in. Press Sign in to Codex in Settings, approve the code at auth.openai.com, then try again.'
-            : 'Codex CLI is not signed in. Run `codex login` in a terminal and retry.',
+          hasTerminal
+            ? 'Codex CLI is not signed in. Run `codex login` in a terminal and retry.'
+            : 'Codex CLI is not signed in. Press Sign in to Codex in Settings, approve the code at auth.openai.com, then try again.',
           401,
         );
       return publicResult({ source: status.source, models: [] });
@@ -141,19 +146,18 @@ async function listConfiguredModels(input = {}, integrations = {}, { refreshCli 
     secrets.push(credential.key);
     if (provider === 'daybreak' && !credential.key) {
       const status = await (integrations.codexStatus || require('./codex.cjs').status)();
-      const web = (integrations.env || process.env).THREATLINT_PROFILE_WORKER === '1';
       if (!status.installed)
         throw new HttpError(
-          web
-            ? 'Daybreak Blue needs your Codex login or an OpenAI API key. Codex is not installed in your profile runtime; enter an API key in Settings, or ask your administrator.'
-            : 'Daybreak Blue needs your Codex login or an OpenAI API key. Install Codex and sign in, or enter an API key in Settings.',
+          hasTerminal
+            ? 'Daybreak Blue needs your Codex login or an OpenAI API key. Install Codex and sign in, or enter an API key in Settings.'
+            : 'Daybreak Blue needs your Codex login or an OpenAI API key. Codex is not installed in your profile runtime; enter an API key in Settings, or ask your administrator.',
           401,
         );
       if (!status.loggedIn)
         throw new HttpError(
-          web
-            ? 'Sign in to Codex with your Daybreak Blue account (Sign in to Codex in Settings), or enter an OpenAI API key in Settings.'
-            : 'Sign in to Codex with your Daybreak Blue account (`codex login`), or enter an OpenAI API key in Settings.',
+          hasTerminal
+            ? 'Sign in to Codex with your Daybreak Blue account (`codex login`), or enter an OpenAI API key in Settings.'
+            : 'Sign in to Codex with your Daybreak Blue account (Sign in to Codex in Settings), or enter an OpenAI API key in Settings.',
           401,
         );
       return publicResult({
