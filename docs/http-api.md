@@ -5736,7 +5736,7 @@ Only an administrator can, also while the organization is suspended. A review th
 | --- | --- |
 | 200 | The same answer as GET /api/organization-model. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. |
+| 403 | `forbidden`: the team library says that you are not an administrator. |
 | 409 | `organization_changed`: another organization is open in this session, or none. `paused`: GitHub does not confirm now that you are a member. `library_outdated`: the team library is too old for this. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
 | 503 | `list_not_read`: it was ended and only the state could not be read again. `access_unknown` or `library_unavailable`: the team library could not be reached. |
@@ -5798,7 +5798,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 400 | A field is missing or not valid. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -5845,7 +5845,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 400 | A field is missing or not valid. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -5884,7 +5884,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | 200 | `models` (at most 2000 objects with `id` and `name`) and `manual`. The key is never returned. |
 | 400 | A field is missing or not valid. `not_listed`: the service gave no list for this key and address. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -5915,7 +5915,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | --- | --- |
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -5946,7 +5946,7 @@ To allow it needs a sign-in with GitHub of the last 8 hours that the server stil
 | --- | --- |
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -5988,7 +5988,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | --- | --- |
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
@@ -6011,7 +6011,7 @@ It needs a sign-in with GitHub of the last 8 hours that the server still has. Ot
 | --- | --- |
 | 200 | The same answer as GET /api/shared-library/connections. |
 | 401 | Nobody is signed in. |
-| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |

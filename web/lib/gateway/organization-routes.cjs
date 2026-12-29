@@ -10,8 +10,9 @@
  *     /api/shared-library/…   the status and the steps of ../routes/shared-status.cjs,
  *       shared-organizations.cjs, shared-members.cjs, shared-github-access.cjs and shared-connections.cjs.
  *       They need a session, and no membership: who is paused or suspended must still see that, and open
- *       another organization. The project checks the membership and the role in every call. Every other
- *       path below it is 404, so none reaches a worker. The answers about a GitHub organization also say
+ *       another organization. A member whose role does not allow a step is refused before its form is read
+ *       (refuseForRole() below), and the project checks the membership and the role in every call. Every
+ *       other path below it is 404, so none reaches a worker. The answers about a GitHub organization also say
  *       how many places this server has. Connecting one needs the person's own fresh sign-in as well
  *       (provePerson() below). Every other step that changes a connection, or says who may do what, needs
  *       the sign-in of the last hours that kept-tokens.cjs has: else it is 403 sign_in_again, and the
@@ -32,6 +33,7 @@
 const express = require('express');
 const { PROFILE_WORKER } = require('../capabilities.cjs');
 const { HttpError } = require('../http.cjs');
+const { PERMISSIONS, requiredPermission, roleRefusal } = require('../permissions.cjs');
 const { sessionCookie } = require('../web-auth.cjs');
 const { signInClaimsAccepted } = require('../auth0-config.cjs');
 const { signInAgain } = require('../shared-library/github-access.cjs');
@@ -117,6 +119,27 @@ function registerOrganizationRoutes(
         .json({ error: 'Too many organization requests. Try again later.', code: 'rate_limited' });
     req.threatlintSession = session;
     next();
+  }
+
+  /**
+   * Refuses a member of the open organization whose role does not allow the step, before the form or a
+   * sign-in is looked at, as the gate does for the routes after it. Only the role counts here: the project
+   * says what a suspension allows. Whoever is no member, and a role that cannot be read, go on to the step,
+   * which says what happened. What concerns only the person, such as to open or leave an organization, is
+   * for every role and asks nothing.
+   * The page reads the status after a refusal: when that still shows another role, a sync comes first.
+   */
+  async function refuseForRole(req, res, next) {
+    const { id, company } = req.threatlintSession.user;
+    const permission = requiredPermission(req.method, req.baseUrl + req.path);
+    if (!company || permission === 'read') return next();
+    const { role } = await membership.ask(id, company.organizationId).catch(() => ({}));
+    if (!role || PERMISSIONS[role][permission]) return next();
+    const shared = sharedFor(req);
+    const shown = (await shared.status()).organization?.active?.role;
+    // Not { check: true }: that asks nothing when the page has just had its check of the minute.
+    if (shown && shown !== role) await shared.organizations.refresh({ now: true });
+    res.status(403).json(roleRefusal(role));
   }
 
   /**
@@ -307,7 +330,7 @@ function registerOrganizationRoutes(
   );
   app.use('/auth/organizations', underWorkspaces);
   app.use('/auth/invitations', underWorkspaces);
-  app.use(SHARED, admit, express.json({ limit: '8kb' }));
+  app.use(SHARED, admit, refuseForRole, express.json({ limit: '8kb' }));
   // The router only attaches the client that verifies.
   app.post(`${SHARED}/github-access/connect`, auth0Router, provePerson);
   app.use(

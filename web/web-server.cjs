@@ -14,6 +14,7 @@ const { createAuth0Api } = require('@auth0/auth0-express-api');
 const { AuthClient } = require('@auth0/auth0-auth-js');
 const { createCompanies } = require('./lib/companies.cjs');
 const { createAccessControl, requiredPermission } = require('./lib/rbac.cjs');
+const { roleRefusal } = require('./lib/permissions.cjs');
 const { registerGatewayManagement } = require('./lib/management-gateway.cjs');
 const { createAuth0Management } = require('./lib/auth0-management.cjs');
 const { createOrganizationService } = require('./lib/organization-service.cjs');
@@ -511,10 +512,7 @@ function createWebApp(options = {}) {
         const current = access.permissionsFor(session.user);
         const permission = requiredPermission(req.method, req.path);
         if (!current.permissions[permission])
-          return res.status(403).json({
-            error: `Your ${current.role} role cannot perform this action`,
-            code: 'role_forbidden',
-          });
+          return res.status(403).json(roleRefusal(current.role));
       }
       req.threatlintSession = session;
       next();

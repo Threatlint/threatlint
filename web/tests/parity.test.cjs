@@ -146,16 +146,6 @@ const EXCEPTIONS = [
     why: 'The web app wants a sign-in that is minutes old first, and the desktop app a yes in its dialog.',
   },
   {
-    ...{ part: 'functions', only: 'web', step: 6 },
-    what: [
-      ...['delete-organization', 'find-member', 'add-member', 'invite-member'],
-      ...['revoke-invitation', 'change-role', 'remove-member'],
-      ...['change-github-role', 'disconnect-github', 'confirm-member'],
-      ...['default-model-service', 'remove-model-service'],
-    ].map(name => `${name} (analyst, viewer)`),
-    why: 'The desktop app asks for the role before it reads the form. On the web the form is read first, and the project refuses a complete one.',
-  },
-  {
     ...{ part: 'functions', only: 'desktop', step: 6 },
     what: ['review', 'manageSettings'].map(
       permission => `${permission} in a suspended organization`,
@@ -201,7 +191,7 @@ const EXCEPTIONS = [
   },
 ];
 /** How many names EXCEPTIONS may have. A step lowers it; a change that raises it needs a reason. */
-const AT_MOST = 82;
+const AT_MOST = 70;
 
 /** Who asks. Alice is there twice: at last the owner of the library has suspended the organization. */
 const STATES = {

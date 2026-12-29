@@ -498,7 +498,7 @@ describe('Feature: the gateway registers its routes and middleware in the securi
     assert.deepEqual(theirs.slice(0, 6), [
       'USE /auth/organizations [2]',
       'USE /auth/invitations [2]',
-      `USE ${own} [3,3]`,
+      `USE ${own} [3,3,3]`,
       `POST ${own}/github-access/connect [3,3]`,
       `USE ${needsSignIn.join(' ')} [3,3]`,
       `GET ${own} [2]`,
