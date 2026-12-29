@@ -187,7 +187,7 @@ const ENDINGS = { error: { result: 'error' }, cancelled: { result: 'skipped' } }
  * Workbench's, shared with every other kind of set; `updateLane` (concurrency.cjs createUpdateLane) is the
  * Workbench's too, shared with the writes a person makes outside the sets (manual-writes.cjs). Without them (tests,
  * older callers) the runner makes its own: `slots` review slots (default THREATLINT_REVIEW_SLOTS), claims among its
- * own sets and a lane of its own.
+ * own sets and a lane of its own. `diskLimits` (disk-limits.cjs) decides whether a checkout has room.
  */
 function createAvitBatch({
   store,
@@ -200,13 +200,14 @@ function createAvitBatch({
   updateLane: writeback = createUpdateLane(),
   work = OWN_WORK,
   organizationModel,
+  diskLimits,
 }) {
   const cli = integrations.threatlintCli || runCli;
   const cleanup = require('./temp-cleanup.cjs').createTempCleanup({
     directory: store.directory,
     remove: integrations.removeAvitTemporaryDirectory,
   });
-  // Finished reviews whose ServiceNow update did not complete, kept for a write-back retry (no checkout, no secrets).
+  // Finished reviews whose ServiceNow update did not complete, kept for a write-back retry (without the checkout and without secrets).
   const pending = require('./pending-writebacks.cjs').createPendingWritebacks({
     directory: integrations.pendingWritebacksDirectory ?? store.directory,
   });
@@ -234,7 +235,15 @@ function createAvitBatch({
     } catch {
       throw new HttpError(REVIEW_UNAVAILABLE, 500);
     }
-    reviewer = createAvitReview({ cli, store, reports, override, cleanup, pending });
+    reviewer = createAvitReview({
+      cli,
+      store,
+      reports,
+      override,
+      cleanup,
+      pending,
+      diskLimits,
+    });
     return reviewer;
   }
 

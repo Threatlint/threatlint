@@ -1,6 +1,10 @@
 'use strict';
 
-/** Source-backed scans reuse the Python sandbox, while live URL scans keep their existing transport. */
+/**
+ * Source-backed scans reuse the Python sandbox, while live URL scans keep their existing transport.
+ * The sandbox works on a copy of the workspace, which it makes in a folder of the scan: diskLimits (disk-limits.cjs)
+ * decides whether there is room for it, and the folder is removed here once the sandbox has ended, however it ended.
+ */
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -9,6 +13,9 @@ const { validateConfig, analyzeResponse, markdownExport, htmlExport } = require(
 const { redactText } = require('./scan-import/redaction.cjs');
 const { HttpError } = require('./http.cjs');
 const { requireRepository } = require('./working-copies.cjs');
+const { createDiskLimits } = require('./disk-limits.cjs');
+const { createRepositoryDirectory } = require('./repo-store.cjs');
+const { discardFolder } = require('./remove-folder.cjs');
 
 const AUTH = new Set(['none', 'basic', 'bearer', 'cookie', 'api-key', 'headers']);
 const REDACTED = '<redacted credential>';
@@ -153,9 +160,17 @@ function redactValues(value, secrets) {
   return value;
 }
 
-function createSandboxRuntime({ live, store, resolveSource, spawnImpl = spawn }) {
+function createSandboxRuntime({
+  live,
+  store,
+  resolveSource,
+  spawnImpl = spawn,
+  diskLimits = createDiskLimits(),
+}) {
   const scans = new Map(),
-    children = new Map();
+    children = new Map(),
+    // Each scan until its folder is gone.
+    running = new Set();
   let starting = 0;
   const publicScan = scan => structuredClone(scan);
   const event = (scan, message) => scan.events.push({ at: Date.now(), message });
@@ -299,6 +314,28 @@ function createSandboxRuntime({ live, store, resolveSource, spawnImpl = spawn })
     }
     if (scan.status !== 'cancelling') scan.status = 'complete';
   }
+  /**
+   * Runs launch(folder), which starts the sandbox's process and answers it, within the disk limits. started() is
+   * called once it runs; a refusal before that rejects, and one that stops it is an event of the scan.
+   */
+  async function withinDisk(scan, launch, started) {
+    const folder = createRepositoryDirectory('threatlint-rt-');
+    try {
+      await diskLimits.within(folder, async stopped => {
+        stopped.throwIfAborted();
+        const child = launch(folder);
+        const closed = new Promise(resolve => child.once('close', resolve));
+        stopped.addEventListener('abort', () => child.kill('SIGTERM'), { once: true });
+        started();
+        await closed;
+      });
+    } catch (error) {
+      if (scan.status === 'failed') event(scan, error.message);
+      throw error;
+    } finally {
+      await discardFolder(folder);
+    }
+  }
   return {
     get active() {
       return starting > 0 || children.size > 0 || live.active === true;
@@ -386,83 +423,93 @@ function createSandboxRuntime({ live, store, resolveSource, spawnImpl = spawn })
             environment: 'ephemeral Docker sandbox',
           },
         };
-        const child = spawnImpl(python(), pythonArgs(['-m', 'threatlint.runtime_workbench']), {
-          windowsHide: true,
-          env: {
-            ...process.env,
-            PYTHONPATH: childPythonPath(process.env.PYTHONPATH),
-            PYTHONIOENCODING: 'utf-8',
-          },
-        });
-        scans.set(scan.id, scan);
-        children.set(scan.id, child);
-        const secrets = scopeSecrets(scope);
-        let pending = '',
-          failure = false,
-          received = false;
-        const timer = setTimeout(() => child.kill('SIGTERM'), 30 * 60000);
-        child.stdout.on('data', chunk => {
-          pending += chunk;
-          if (pending.length > 20 * 1024 * 1024) {
-            failure = true;
-            child.kill('SIGTERM');
-            return;
-          }
-          const lines = pending.split('\n');
-          pending = lines.pop();
-          for (const line of lines) {
-            try {
-              const data = JSON.parse(line);
-              if (data.stage)
-                event(scan, redactText(withoutSecrets(data.stage, secrets)).slice(0, 200));
-              if (data.error) {
-                failure = true;
-                event(scan, redactText(withoutSecrets(data.error, secrets)).slice(0, 200));
-              }
-              if (data.result) {
-                finish(scan, data.result, scope);
-                received = true;
-              }
-            } catch {
+        const launch = folder => {
+          const child = spawnImpl(python(), pythonArgs(['-m', 'threatlint.runtime_workbench']), {
+            windowsHide: true,
+            env: {
+              ...process.env,
+              PYTHONPATH: childPythonPath(process.env.PYTHONPATH),
+              PYTHONIOENCODING: 'utf-8',
+              THREATLINT_REPO_STORE: folder,
+            },
+          });
+          scans.set(scan.id, scan);
+          children.set(scan.id, child);
+          const secrets = scopeSecrets(scope);
+          let pending = '',
+            failure = false,
+            received = false;
+          const timer = setTimeout(() => child.kill('SIGTERM'), 30 * 60000);
+          child.stdout.on('data', chunk => {
+            pending += chunk;
+            if (pending.length > 20 * 1024 * 1024) {
               failure = true;
+              child.kill('SIGTERM');
+              return;
             }
-          }
+            const lines = pending.split('\n');
+            pending = lines.pop();
+            for (const line of lines) {
+              try {
+                const data = JSON.parse(line);
+                if (data.stage)
+                  event(scan, redactText(withoutSecrets(data.stage, secrets)).slice(0, 200));
+                if (data.error) {
+                  failure = true;
+                  event(scan, redactText(withoutSecrets(data.error, secrets)).slice(0, 200));
+                }
+                if (data.result) {
+                  finish(scan, data.result, scope);
+                  received = true;
+                }
+              } catch {
+                failure = true;
+              }
+            }
+          });
+          // Build stderr can contain credentials or repository scripts; never return it as evidence.
+          child.stderr.on('data', () => {});
+          child.on('error', () => {
+            failure = true;
+            scan.status = 'failed';
+            event(scan, 'Python runtime bridge could not start');
+          });
+          child.on('close', code => {
+            clearTimeout(timer);
+            children.delete(scan.id);
+            scan.finishedAt = Date.now();
+            scan.status =
+              scan.status === 'cancelling'
+                ? 'cancelled'
+                : code !== 0 || failure || !received
+                  ? 'failed'
+                  : 'complete';
+            if (!received) {
+              scan.coverage.cleanup = 'unverified';
+              event(
+                scan,
+                'Scan incomplete. Verify Docker build/start configuration and labelled resource cleanup.',
+              );
+            }
+          });
+          child.stdin.end(
+            JSON.stringify({
+              repoPath: workspace.repoPath,
+              paths: scope.paths,
+              auth: scope.auth,
+              roles: scope.roles,
+              checks: { compareAnonymous: scope.compareAnonymous },
+              limits: scope.limits,
+            }),
+          );
+          return child;
+        };
+        await new Promise((resolve, reject) => {
+          const run = withinDisk(scan, launch, resolve)
+            .catch(reject)
+            .finally(() => running.delete(run));
+          running.add(run);
         });
-        // Build stderr can contain credentials or repository scripts; never return it as evidence.
-        child.stderr.on('data', () => {});
-        child.on('error', () => {
-          failure = true;
-          scan.status = 'failed';
-          event(scan, 'Python runtime bridge could not start');
-        });
-        child.on('close', code => {
-          clearTimeout(timer);
-          children.delete(scan.id);
-          scan.finishedAt = Date.now();
-          scan.status =
-            scan.status === 'cancelling'
-              ? 'cancelled'
-              : code !== 0 || failure || !received
-                ? 'failed'
-                : 'complete';
-          if (!received) {
-            scan.coverage.cleanup = 'unverified';
-            event(
-              scan,
-              'Scan incomplete. Verify Docker build/start configuration and labelled resource cleanup.',
-            );
-          }
-        });
-        child.stdin.end(
-          JSON.stringify({
-            repoPath: workspace.repoPath,
-            paths: scope.paths,
-            auth: scope.auth,
-            roles: scope.roles,
-            checks: { compareAnonymous: scope.compareAnonymous },
-            limits: scope.limits,
-          }),
-        );
         return { id: scan.id };
       } finally {
         starting--;
@@ -492,14 +539,8 @@ function createSandboxRuntime({ live, store, resolveSource, spawnImpl = spawn })
     startBrowser: config => live.startBrowser(config),
     finishBrowser: id => live.finishBrowser(id),
     async close() {
-      const stopped = [...children.values()].map(
-        child =>
-          new Promise(resolve => {
-            child.once('close', resolve);
-            child.kill('SIGTERM');
-          }),
-      );
-      await Promise.all([live.close?.(), ...stopped]);
+      for (const child of children.values()) child.kill('SIGTERM');
+      await Promise.all([live.close?.(), ...running]);
     },
   };
 }

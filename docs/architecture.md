@@ -215,6 +215,13 @@ invalid limits, and cycles are rejected before provider or integration work star
 | `THREATLINT_BATCH_CONCURRENCY` | 3 | 1–8 | Workbench scan-import batch work, and the default `execution.maxConcurrency` of each review set: **Parallel reviews** for AVIT sets, **Parallel reviewers** for DefectDojo and SonarQube sets |
 | `THREATLINT_REVIEW_SETS` | 4; 2 in a hosted per-user worker | 1–8 | ServiceNow, DefectDojo, and SonarQube review sets active at once in one Workbench, counted together; a further start is refused |
 | `THREATLINT_REVIEW_SLOTS` | 8; 4 in a hosted per-user worker | 1–16 | AVIT and DefectDojo/SonarQube finding reviews in progress across all review sets in one Workbench; each set also stays within its own `execution.maxConcurrency` |
+| Clones and checkouts | 2 | Fixed | Typed addresses and source checkouts running at once in one Workbench; a third is refused (`clone_limit`) |
+| Free disk space | 2 GB, or 5 % of the disk when that is less | Fixed | Every clone and checkout, those of reviews included, and the copy a sandbox runtime scan makes; refused, or stopped while it runs (`disk_full`) |
+| `THREATLINT_PROFILE_DISK_GB` | 10 | 1–1000 | Hosted per-user worker only: the disk space of one profile. A clone, checkout or such a copy beyond it is refused or stopped (`storage_full`) |
+
+One module, [disk-limits.cjs](../web/lib/disk-limits.cjs), decides about disk space for every clone and checkout, in both
+apps. What a stopped one wrote is removed. The budget of a profile is a limit of a server that people share, like the memory
+of its container, so a person's own computer has none; it is not a difference in what the apps can do.
 
 Advanced batch requests can select a per-run concurrency and model-run budget. The CLI's
 `run --targets-file targets.json --workers N --max-model-runs N` reviews explicitly supplied
@@ -257,9 +264,10 @@ requirements, or write authorization.
 
 Native Codex, Claude Code, and Python-workflow subprocesses retain their temporary inputs and
 admission slots until the child closes. On cancellation/timeout, the host requests termination,
-then escalates from TERM to KILL after a five-second grace period if needed. This supervises
-the direct child; platform-specific behavior and complete descendant-process cleanup are not
-established by unit tests. See [child-lifecycle.cjs](../web/lib/child-lifecycle.cjs).
+then escalates from TERM to KILL after a five-second grace period if needed. A stop of the
+Python CLI or of a clone ends its whole process tree, so the Git and Semgrep processes it started
+end too: its process group on macOS and Linux, `taskkill /T /F` on Windows. Codex, Claude Code and
+the runtime sandbox are ended by themselves. Unit tests end a real tree on macOS and Linux only. See [child-lifecycle.cjs](../web/lib/child-lifecycle.cjs).
 
 **Implementation:** [workflow-plan.cjs](../web/lib/workflow-plan.cjs),
 [concurrency.cjs](../web/lib/concurrency.cjs), [avit-batch.cjs](../web/lib/avit-batch.cjs),

@@ -18,7 +18,7 @@ npm --version
 sudo docker info
 ```
 
-Ensure the Node executable is available in `/usr/local/bin` or `/usr/bin`, which are in the service's PATH. Allow inbound ports 80 and 443; keep port 3000 and profile-worker ports bound to loopback. Retain your administrative access path when changing firewall rules. Size the host and `THREATLINT_MAX_PROFILES` together: each worker currently has a 2 GiB memory limit, in addition to the gateway, operating system and build requirements.
+Ensure the Node executable is available in `/usr/local/bin` or `/usr/bin`, which are in the service's PATH. Allow inbound ports 80 and 443; keep port 3000 and profile-worker ports bound to loopback. Retain your administrative access path when changing firewall rules. Size the host and `THREATLINT_MAX_PROFILES` together: each worker currently has a 2 GiB memory limit, in addition to the gateway, operating system and build requirements. Each profile may also use 10 GB of disk space (`THREATLINT_PROFILE_DISK_GB`), and profiles keep their volumes when their workers stop, so size the disk for all profiles, not only the active ones.
 
 ## Install the release and service
 

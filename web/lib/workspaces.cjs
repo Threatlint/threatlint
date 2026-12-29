@@ -5,13 +5,13 @@ const { lookup: nativeLookup } = require('node:dns');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
 const { HttpError } = require('./http.cjs');
 const { resolveHost, privateHostsAllowed } = require('./pinned-https.cjs');
 const { createRepositoryDirectory } = require('./repo-store.cjs');
+const { createDiskLimits, DiskLimitError } = require('./disk-limits.cjs');
+const { execFileTree } = require('./child-lifecycle.cjs');
+const { discardFolder } = require('./remove-folder.cjs');
 const { pinnedGitEnvironment } = require('./scm.cjs');
-const execFileAsync = promisify(execFile);
 const CLONE_FAILED =
   'Clone failed. Verify the HTTPS URL, network access, and existing Git credentials.';
 
@@ -53,7 +53,7 @@ const redirected = error => /returned error: 3\d\d\b/.test(String(error?.stderr)
 const absoluteFolder = folder => path.resolve(folder.replace(/^~(?=[\\/]|$)/, os.homedir()));
 
 /** store is the one of the current scope (work-scope.cjs): a folder opened in one organization is another workspace elsewhere. */
-function createWorkspaces({ store, integrations = {} }) {
+function createWorkspaces({ store, integrations = {}, diskLimits = createDiskLimits() }) {
   function get(sessionId) {
     const session = store.sessions.get(sessionId);
     if (!session) throw new HttpError('Session not found', 404);
@@ -63,6 +63,55 @@ function createWorkspaces({ store, integrations = {} }) {
       reportCount: session.reports.length,
       provenance: session.provenance || null,
     };
+  }
+  async function cloneInto({ url, branch, organization }) {
+    const environment = await cloneEnvironment(url, integrations.lookup);
+    let tempDir;
+    try {
+      tempDir = (integrations.createRepositoryDirectory || createRepositoryDirectory)(
+        'threatlint-',
+      );
+    } catch {
+      throw new HttpError(
+        'Repository storage is unavailable. Check local disk space and folder permissions.',
+        503,
+      );
+    }
+    const repoPath = path.join(tempDir, 'repo');
+    const gitClone = (address, signal) =>
+      (integrations.execFile || execFileTree)(
+        'git',
+        [
+          '-c',
+          'core.hooksPath=',
+          'clone',
+          '--depth=20',
+          ...(branch ? ['--branch', branch] : []),
+          '--',
+          address.toString(),
+          repoPath,
+        ],
+        {
+          signal,
+          timeout: 300_000,
+          maxBuffer: 1024 * 1024,
+          env: environment(tempDir),
+          windowsHide: true,
+        },
+      );
+    try {
+      await diskLimits.within(tempDir, signal =>
+        gitClone(url, signal).catch(error => {
+          const address = redirected(error) && dotGitAddress(url);
+          if (!address) throw error;
+          return gitClone(address, signal);
+        }),
+      );
+    } catch (error) {
+      await discardFolder(tempDir);
+      throw error instanceof DiskLimitError ? error : new HttpError(CLONE_FAILED);
+    }
+    return { sessionId: store.create(repoPath, true, tempDir, organization), repoPath };
   }
   return {
     get,
@@ -105,54 +154,7 @@ function createWorkspaces({ store, integrations = {} }) {
       )
         throw new HttpError('Invalid branch name');
       const organization = store.scope();
-      const environment = await cloneEnvironment(url, integrations.lookup);
-      let tempDir;
-      try {
-        tempDir = (integrations.createRepositoryDirectory || createRepositoryDirectory)(
-          'threatlint-',
-        );
-      } catch {
-        throw new HttpError(
-          'Repository storage is unavailable. Check local disk space and folder permissions.',
-          503,
-        );
-      }
-      const repoPath = path.join(tempDir, 'repo');
-      const gitClone = address =>
-        (integrations.execFile || execFileAsync)(
-          'git',
-          [
-            '-c',
-            'core.hooksPath=',
-            'clone',
-            '--depth=20',
-            ...(branch ? ['--branch', branch] : []),
-            '--',
-            address.toString(),
-            repoPath,
-          ],
-          {
-            timeout: 300_000,
-            maxBuffer: 1024 * 1024,
-            env: environment(tempDir),
-            windowsHide: true,
-          },
-        );
-      try {
-        await gitClone(url).catch(error => {
-          const address = redirected(error) && dotGitAddress(url);
-          if (!address) throw error;
-          return gitClone(address);
-        });
-      } catch {
-        try {
-          fs.rmSync(tempDir, { recursive: true, force: true });
-        } catch {
-          /* Preserve clone failure. */
-        }
-        throw new HttpError(CLONE_FAILED);
-      }
-      return { sessionId: store.create(repoPath, true, tempDir, organization), repoPath };
+      return diskLimits.cloning(() => cloneInto({ url, branch, organization }));
     },
   };
 }

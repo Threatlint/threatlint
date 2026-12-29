@@ -11,6 +11,7 @@ require('./lib/program-search.cjs');
 const express = require('express');
 const http = require('node:http');
 const { createStore } = require('./lib/store.cjs');
+const { createDiskLimits, profileBudget } = require('./lib/disk-limits.cjs');
 const { createSourceManagers } = require('./lib/scm.cjs');
 const { createRuntimeScanner } = require('./lib/runtime.cjs');
 const { createDashboardStore } = require('./lib/metrics.cjs');
@@ -135,6 +136,7 @@ function buildInfo() {
  * requireSignIn (the desktop app: nothing is started or changed while nobody is signed in to the team
  * library, lib/desktop-access.cjs; off by default, so `npm start` and a profile worker work without),
  * claims and updateLane (test seams: the record claims and update lane every set and every manual write share),
+ * diskLimits (test seam: what decides whether a clone or checkout may start, lib/disk-limits.cjs),
  * runProvider (replaces model calls for reviews and conversations in tests/recordings),
  * integrations ({ semgrepVersion, fetchImpl, readParameters, semgrepToken, threatlintCli, convertToPdf } for external I/O;
  * scmCredentials replaces the source-control hand-off of CLI runs, managedSources the saved source rows).
@@ -172,7 +174,10 @@ function createWorkbench(options = {}) {
   // the scope open now sees them; what runs keeps the real ones.
   const shownStore = work.store(store);
   const shownReports = work.reports(reports);
-  const scm = options.sourceManagers || createSourceManagers();
+  // One for everything here that clones or checks out. Only a server that people share gives a profile a budget.
+  const diskLimits =
+    options.diskLimits || createDiskLimits({ budget: host.handOff ? profileBudget() : null });
+  const scm = options.sourceManagers || createSourceManagers({ diskLimits });
   const activateSavedSource = createSavedSourceActivator(scm);
   const resolveSource = require('./lib/source-context.cjs').createSourceResolver({ scm, store });
   const runtime = createScopedRuntime(
@@ -181,6 +186,7 @@ function createWorkbench(options = {}) {
       store: shownStore,
       resolveSource,
       spawnImpl: options.integrations?.runtimeSpawn,
+      diskLimits,
     }),
     { work },
   );
@@ -248,6 +254,7 @@ function createWorkbench(options = {}) {
     work,
   });
   const scanImports = createScanImports({
+    diskLimits,
     store,
     reports,
     override: options.runProvider,
@@ -350,6 +357,7 @@ function createWorkbench(options = {}) {
   };
   const runIntegrations = { ...options.integrations, scmCredentials, sourceOrganizations };
   const scannerBatch = createScannerBatch({
+    diskLimits,
     store,
     reports,
     override: options.runProvider,
@@ -361,6 +369,7 @@ function createWorkbench(options = {}) {
     organizationModel,
   });
   const avitBatch = createAvitBatch({
+    diskLimits,
     store,
     reports,
     override: options.runProvider,
@@ -383,6 +392,7 @@ function createWorkbench(options = {}) {
   });
   const workspaces = require('./lib/workspaces.cjs').createWorkspaces({
     store: shownStore,
+    diskLimits,
     integrations: options.integrations,
   });
   // A disconnected socket can leave an aborting provider operation in flight, and MCP jobs run reviews
@@ -447,6 +457,7 @@ function createWorkbench(options = {}) {
     store: shownStore,
     reports: shownReports,
     build: buildInfo(),
+    diskLimits,
     integrations: secretIntegrations,
     terminal: host.capabilities.terminal,
   });
@@ -512,6 +523,7 @@ function createWorkbench(options = {}) {
     trackerConnections,
   });
   registerTriageRoutes(app, {
+    diskLimits,
     reports: shownReports,
     scannerPolicies,
     integrations: options.integrations,
@@ -535,6 +547,7 @@ function createWorkbench(options = {}) {
   registerScannerRoutes(app, { scannerBatch, scannerRuns, integrations: secretIntegrations });
   registerSecurityScannerRoutes(app, { securityScanner });
   const twoShellFleet = require('./lib/two-shell-fleet.cjs').createTwoShellFleet({
+    diskLimits,
     sources,
     store,
     pipeline,
@@ -552,6 +565,7 @@ function createWorkbench(options = {}) {
         reports: shownReports,
         library: shared.library,
         work,
+        diskLimits,
       }),
   });
   registerOrganizationDecisionRoutes(app, {
@@ -761,6 +775,7 @@ function createWorkbench(options = {}) {
     awsLogin.close();
     codexLogin.close();
     pipeline.abortAll();
+    diskLimits.close();
     // Every set of every kind, and a kept review's ServiceNow update retry (avit-runs.cjs).
     const setsClosing = Promise.all([sets.close(), avitRuns.closeRetries()]);
     unsubscribe();

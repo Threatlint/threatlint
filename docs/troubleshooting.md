@@ -31,6 +31,15 @@ If you were invited but cannot open the organization:
 - "An administrator of this organization needs to confirm this account" means the email of the account you signed in with is not the invited address, is missing, or is not verified, or the invitation is for the Administrator role. Ask an administrator to approve it under **Pending invitations**.
 - If the invitation email did not arrive, check your spam folder, then ask the administrator to choose **Resend**.
 
+## A clone or checkout is refused, or stops
+
+A runtime scan of a workspace copies its files, so the reasons about disk space apply to it too.
+
+- **Two are running already:** wait until one has finished.
+- **The disk is almost full:** free some space on the computer, then try again. On a shared server, ask its administrator.
+- **Your storage on the server is full:** delete reports you no longer need. Cloned repositories take the most space and cannot be deleted in the Workbench yet; an administrator of the server can remove old ones or [allow more storage](web-app.md#build-and-start).
+- **The size of your storage could not be read:** try again. A repository with paths that are too long for the server is refused with this too, and what was cloned is removed.
+
 ## A model review cannot start
 
 Open **Settings → General** and read the card marked **In use**, or the one with a warning:

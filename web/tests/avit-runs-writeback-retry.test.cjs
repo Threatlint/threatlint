@@ -748,7 +748,6 @@ describe('Feature: the real batch retries a kept review through the review sets'
     });
     assert.deepEqual(runs.keptReviews(), []);
     assert.equal(f.command('resolve').length, 2);
-    assert.equal(f.command('resolve')[1].args.includes('--checkout'), false);
     assert.ok(f.command('resolve')[1].args.includes('--unless-newer-report'));
     const replay = runs.attach(runId);
     const complete = replay.events.findIndex(event => event.type === 'avit_batch_complete');

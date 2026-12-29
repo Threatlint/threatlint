@@ -13,6 +13,7 @@ const path = require('node:path');
 const { parseReport } = require('../lib/reports.cjs');
 const { computer, MODEL, OCTOCAT, ALICE_GITHUB } = require('./helpers/organizations-computer.cjs');
 const { publishedReport } = require('./helpers/library-conformance.cjs');
+const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
 const { verifiedEvidence } = require('./helpers/intelligence-ledger.cjs');
 
 const REVIEWER = 'appsec-findings-reviewer';
@@ -41,9 +42,10 @@ Evidence: api.js:10
 const ID = 'cccccccc-0000-4000-8000-000000000001';
 
 /** The octocat has Acme open, in whose library Alice has a report: { ..., publish, work, ok }. */
-async function withHerReport(t) {
+async function withHerReport(t, options = {}) {
   const prompts = [];
   const c = await computer(t, {
+    ...options,
     runProvider: async options => {
       prompts.push(options.userMessage);
       return TRIAGE;
@@ -204,6 +206,16 @@ describe('Feature: a member works on another member’s report', () => {
     });
     assert.notEqual(attached.status, 404);
     assert.match(attached.body.error, /ServiceNow/);
+  });
+
+  it('Scenario: Given a full disk, when the octocat works on Alice’s report, then no copy is made and the answer says why', async t => {
+    const here = await withHerReport(t, { diskLimits: fullDisk() });
+    refusedAs(await here.work(), [507, 'storage_full'], new RegExp(FULL));
+    const folders = fs.readdirSync(here.harness.storage, { recursive: true });
+    assert.deepEqual(
+      folders.filter(name => name.includes('copy-of-')),
+      [],
+    );
   });
 
   it('Scenario: Given a newer version, when the octocat works on it again, then there is a copy of that one, the older says so, and what was made from it stays', async t => {

@@ -108,6 +108,11 @@ def add_resolve_parsers(actions) -> None:
         help="The AVIT checkout (from `avit checkout`); used to validate the tuned rule, then deleted",
     )
     resolve.add_argument(
+        "--no-clone",
+        action="store_true",
+        help="Never clone the AVIT branch: without the flagged file in --checkout, the Semgrep step is logged for repair later",
+    )
+    resolve.add_argument(
         "--keep-checkout", action="store_true", help="Do not delete the checkout after resolving"
     )
     resolve.add_argument(

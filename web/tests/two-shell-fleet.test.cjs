@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const express = require('express');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
@@ -18,6 +19,7 @@ const { registerTwoShellRoutes } = require('../lib/routes/two-shell.cjs');
 const { createMcpServer } = require('../lib/mcp.cjs');
 const { createStore } = require('../lib/store.cjs');
 const { createWorkScope, sameScope } = require('../lib/work-scope.cjs');
+const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
 
 const FAKE = path.join(__dirname, 'fixtures', 'fake-xshell-cli.cjs');
 const GITHUB = {
@@ -114,7 +116,13 @@ function fixture(t, { mode = 'ok', outcome = 'report', ...options } = {}) {
     sources: options.sources || sources(),
     store,
     pipeline,
-    integrations: { twoShellCommand: [process.execPath, FAKE], tmpdir: directory },
+    integrations: {
+      twoShellCommand: [process.execPath, FAKE],
+      // On Windows a cancelled collector ends through its own kill(): taskkill is not for tests.
+      ...(process.platform === 'win32' ? { twoShellSpawn: (...args) => spawn(...args) } : {}),
+      tmpdir: directory,
+    },
+    ...(options.diskLimits ? { diskLimits: options.diskLimits } : {}),
     ...(options.work ? { work: options.work } : {}),
     ...(options.organizationModel ? { organizationModel: options.organizationModel } : {}),
   });
@@ -390,6 +398,16 @@ test('a failing collection or model run is reported without echoing tokens, keys
   assert.equal(failed.status, 'failed');
   assert.match(failed.error, /Provider rejected/);
   assert.equal(JSON.stringify(failed).includes(MODEL_KEY), false);
+});
+
+test('Given a full disk, when a review starts, then nothing is collected, the review says why and its folder is gone', async t => {
+  const { fleet, record, directory, store } = fixture(t, { diskLimits: fullDisk() });
+  const { id } = await fleet.start({ ...MODEL, connections: [{ connectionId: GITHUB.id }] });
+  const job = await settle(fleet, id);
+  assert.equal(job.status, 'failed');
+  assert.ok(job.error.includes(FULL), job.error);
+  assert.equal(fs.existsSync(record), false);
+  assert.deepEqual([fs.readdirSync(directory), store.sessions.size], [[], 0]);
 });
 
 test('cancel stops collection or the model run; at most two reviews run and finished reviews are retained up to 25', async t => {

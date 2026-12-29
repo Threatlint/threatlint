@@ -182,13 +182,17 @@ def redact_responses(responses, secrets, identities):
     ]
 
 
-def run(config: dict, *, provider=None, progress=lambda stage: None) -> dict:
+def run(config: dict, *, provider=None, progress=lambda stage: None, cleaning=lambda: None) -> dict:
+    """One scan on a copy of config["repoPath"]. cleaning is called before what the scan made is removed: nothing may
+    interrupt it from then on."""
     limits = Limits(
         max_requests=config["limits"]["maxRequests"],
         request_timeout=max(1, config["limits"]["timeoutMs"] // 1000),
     )
     env = provider or DockerProvider(limits)
-    work = scratch_dir(prefix="threatlint-workbench-runtime-")
+    env.available()  # Without Docker nothing is copied.
+    # Short, as it lies in the folder that the Workbench made for this scan: Windows limits the length of a path.
+    work = scratch_dir(prefix="src-")
     state = {"run_id": DockerProvider.new_run_id(), "work": work}
     result = {}
     try:
@@ -262,6 +266,7 @@ def run(config: dict, *, provider=None, progress=lambda stage: None) -> dict:
             "isolation": "Docker internal network; bounded resources; no host mounts",
         }
     finally:
+        cleaning()
         progress("Removing ephemeral environment")
         try:
             env.teardown(state)
@@ -282,7 +287,12 @@ def main() -> None:
     signal.signal(signal.SIGTERM, interrupted)
     config = json.load(sys.stdin)
     try:
-        result = run(config, progress=lambda stage: print(json.dumps({"stage": stage}), flush=True))
+        result = run(
+            config,
+            progress=lambda stage: print(json.dumps({"stage": stage}), flush=True),
+            # Another cancel must not stop the removal. Not SIG_IGN, which the docker commands would inherit.
+            cleaning=lambda: signal.signal(signal.SIGTERM, lambda *_: None),
+        )
         print(json.dumps({"result": result}), flush=True)
     except Exception:
         # Provider exceptions may contain build output or secret configuration.

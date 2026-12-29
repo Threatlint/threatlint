@@ -106,7 +106,10 @@ function sharesRecord(report, finding, avit) {
   };
 }
 
-/** `manualWrites` (manual-writes.cjs) is the Workbench's; without it the routes get a lane and claims of their own. */
+/**
+ * `manualWrites` (manual-writes.cjs) is the Workbench's; without it the routes get a lane and claims of their own.
+ * `diskLimits` (disk-limits.cjs) decides whether the clone of a code-scanner review has room.
+ */
 function registerTriageRoutes(
   app,
   {
@@ -116,6 +119,7 @@ function registerTriageRoutes(
     manualWrites = createManualWrites(),
     organizationModel,
     work = OWN_WORK,
+    diskLimits,
   },
 ) {
   const fetchImpl = integrations.fetchImpl;
@@ -501,6 +505,7 @@ function registerTriageRoutes(
                 integrations,
                 organizationModel,
                 work: organization,
+                diskLimits,
               }),
           },
         ),

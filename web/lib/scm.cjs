@@ -2,7 +2,7 @@
 
 /**
  * Cloud-only, read-only source managers. No routes, persistence, or token refresh.
- * Export: createSourceManagers({ fetch?, execFile?, lookup? }) and frozen
+ * Export: createSourceManagers({ fetch?, execFile?, lookup?, diskLimits? }) and frozen
  * SOURCE_MANAGER_CAPABILITIES; and pinnedGitEnvironment, the environment of a clone, which workspaces.cjs
  * shares. Dependencies are trusted transport/process seams:
  * fetch follows the Fetch/Response contract (including a streaming body);
@@ -20,6 +20,7 @@
  *   provenance: { provider, repository: fullName, branch, commit, webUrl } }>.
  * Failed/in-flight checkouts are removed on failure/disconnect. Successful
  * checkouts survive disconnect; the caller MUST remove tempDir after session use.
+ * checkout asks diskLimits (disk-limits.cjs, the Workbench's own) for a place and for room on the disk.
  * Errors expose only static message/code/status/statusCode, never a raw cause.
  *
  * Supply a GitHub fine-grained PAT or installation token with Contents: read and
@@ -45,12 +46,13 @@
  */
 
 const { randomUUID } = require('node:crypto');
-const { execFile: nativeExecFile } = require('node:child_process');
 const { lookup: nativeLookup } = require('node:dns');
-const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { createRepositoryDirectory } = require('./repo-store.cjs');
+const { createDiskLimits, DiskLimitError } = require('./disk-limits.cjs');
+const { execFileTree } = require('./child-lifecycle.cjs');
+const { discardFolder } = require('./remove-folder.cjs');
 const { withProgramSearch } = require('./program-search.cjs');
 const { invoke, resolveHost, httpsFetch, privateHostsAllowed } = require('./pinned-https.cjs');
 const {
@@ -80,9 +82,9 @@ const API_MAX_BYTES = 4 * 1024 * 1024;
 const AZURE_INVENTORY_MAX_BYTES = 32 * 1024 * 1024;
 const AZURE_INVENTORY_TIMEOUT_MS = 120_000;
 const GIT_TIMEOUT_MS = 120_000;
+const GIT_STEP_MS = 10_000;
 const GIT_MAX_BUFFER = 1024 * 1024;
 const MAX_CONNECTIONS = 16;
-const MAX_CHECKOUTS = 4;
 
 const SOURCE_MANAGER_CAPABILITIES = Object.freeze({
   providers: Object.freeze({
@@ -489,7 +491,9 @@ function publicAsync(work, code = 'SCM_PROVIDER_FAILED') {
     try {
       return await work(...args);
     } catch (error) {
-      throw error instanceof SourceManagerError ? error : failure(code);
+      throw error instanceof SourceManagerError || error instanceof DiskLimitError
+        ? error
+        : failure(code);
     }
   };
 }
@@ -589,8 +593,10 @@ function createSourceManagers(options = {}) {
     'lookup',
     'createRepositoryDirectory',
     'allowPrivateHosts',
+    'diskLimits',
   ]);
-  for (const [key, value] of Object.entries(options)) {
+  const { diskLimits = createDiskLimits(), ...seams } = options;
+  for (const [key, value] of Object.entries(seams)) {
     if (
       value !== undefined &&
       (key === 'allowPrivateHosts' ? typeof value !== 'boolean' : typeof value !== 'function')
@@ -603,11 +609,10 @@ function createSourceManagers(options = {}) {
   const allowPrivateHosts = options.allowPrivateHosts ?? privateHostsAllowed();
   const lookup = options.lookup || nativeLookup;
   const fetch = options.fetch || ((url, init) => httpsFetch(lookup, url, init));
-  const execFile = options.execFile || nativeExecFile;
+  const execFile = options.execFile || execFileTree;
   const allocateDirectory = options.createRepositoryDirectory || createRepositoryDirectory;
   const connections = new Map();
-  let pendingConnections = 0,
-    activeCheckouts = 0;
+  let pendingConnections = 0;
 
   function connectionFor(id) {
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id))
@@ -875,28 +880,36 @@ function createSourceManagers(options = {}) {
     return commit.toLowerCase();
   }
 
-  async function runGit(connection, tempDir, cwd, args, env, timeoutMs = 10_000) {
+  async function runGit(connection, tempDir, cwd, args, env, stopped, timeoutMs = GIT_STEP_MS) {
+    let run;
     try {
-      return await deadline(connection, timeoutMs, async signal => {
-        const result = await invoke(execFile, [
-          'git',
-          ['--no-pager', '--no-optional-locks', ...args],
-          {
-            cwd,
-            env,
-            signal,
-            timeout: timeoutMs,
-            maxBuffer: GIT_MAX_BUFFER,
-            encoding: 'utf8',
-            shell: false,
-            windowsHide: true,
-            killSignal: 'SIGKILL',
-          },
-        ]);
-        const stdout = Array.isArray(result) ? result[0] : result?.stdout;
-        return typeof stdout === 'string' ? stdout : '';
-      });
+      return await deadline(
+        connection,
+        timeoutMs,
+        async signal => {
+          run = invoke(execFile, [
+            'git',
+            ['--no-pager', '--no-optional-locks', ...args],
+            {
+              cwd,
+              env,
+              signal,
+              timeout: timeoutMs,
+              maxBuffer: GIT_MAX_BUFFER,
+              encoding: 'utf8',
+              shell: false,
+              windowsHide: true,
+            },
+          ]);
+          const result = await run;
+          const stdout = Array.isArray(result) ? result[0] : result?.stdout;
+          return typeof stdout === 'string' ? stdout : '';
+        },
+        stopped,
+      );
     } catch (error) {
+      // A stopped git writes until it has ended: only then can its folder be removed and its place be given away.
+      await run?.catch(() => {});
       if (
         error instanceof SourceManagerError &&
         ['SCM_CONNECTION_NOT_FOUND', 'SCM_TIMEOUT'].includes(error.code)
@@ -930,12 +943,46 @@ function createSourceManagers(options = {}) {
     }
   }
 
-  const checkout = publicAsync(async (id, input = {}) => {
-    objectInput(input, ['repositoryId', 'branch']);
-    const connection = connectionFor(id),
-      repo = repositoryFor(connection, input.repositoryId);
-    if (activeCheckouts >= MAX_CHECKOUTS) throw failure('SCM_LIMIT');
-    activeCheckouts++;
+  /** Clones the branch and pins it to the verified commit, which it answers. stopped ends it (disk-limits.cjs). */
+  async function cloneAndPin(connection, { repo, branch, expectedCommit, tempDir, env }, stopped) {
+    const repoPath = path.join(tempDir, 'repository');
+    await runGit(
+      connection,
+      tempDir,
+      tempDir,
+      [
+        'clone',
+        '--quiet',
+        '--no-progress',
+        '--depth=1',
+        '--single-branch',
+        '--no-tags',
+        '--no-recurse-submodules',
+        '--template=',
+        '--branch',
+        branch,
+        '--',
+        repo.cloneUrl,
+        repoPath,
+      ],
+      env,
+      stopped,
+      GIT_TIMEOUT_MS,
+    );
+    const cleanEnv = gitEnvironment(tempDir);
+    const inside = args => runGit(connection, tempDir, repoPath, args, cleanEnv, stopped);
+    const commit = (await inside(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+    const actualBranch = (await inside(['symbolic-ref', '--quiet', '--short', 'HEAD'])).trim();
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commit) || actualBranch !== branch)
+      throw failure('SCM_CHECKOUT_FAILED');
+    if (commit.toLowerCase() !== expectedCommit) throw failure('SCM_BRANCH_MOVED');
+    // Pin the local review to the verified object, never to a moving branch ref.
+    // This host-owned setup does not grant an agent permission to mutate source.
+    await inside(['checkout', '--quiet', '--detach', expectedCommit, '--']);
+    return { repoPath, commit };
+  }
+
+  async function checkoutInto(connection, repo, input) {
     let tempDir;
     try {
       const adapter = scmAdapter(connection.provider);
@@ -964,62 +1011,11 @@ function createSourceManagers(options = {}) {
       } catch {
         throw failure('SCM_STORAGE_UNAVAILABLE');
       }
-      const repoPath = path.join(tempDir, 'repository');
       // Git over HTTPS: a header scoped to the clone URL, never a URL credential.
       const authorization = adapter.gitAuthorization(connection);
       const env = pinnedGitEnvironment(tempDir, addresses, repo.cloneUrl, authorization);
-      await runGit(
-        connection,
-        tempDir,
-        tempDir,
-        [
-          'clone',
-          '--quiet',
-          '--no-progress',
-          '--depth=1',
-          '--single-branch',
-          '--no-tags',
-          '--no-recurse-submodules',
-          '--template=',
-          '--branch',
-          branch,
-          '--',
-          repo.cloneUrl,
-          repoPath,
-        ],
-        env,
-        GIT_TIMEOUT_MS,
-      );
-      const cleanEnv = gitEnvironment(tempDir);
-      const commit = (
-        await runGit(
-          connection,
-          tempDir,
-          repoPath,
-          ['rev-parse', '--verify', 'HEAD^{commit}'],
-          cleanEnv,
-        )
-      ).trim();
-      const actualBranch = (
-        await runGit(
-          connection,
-          tempDir,
-          repoPath,
-          ['symbolic-ref', '--quiet', '--short', 'HEAD'],
-          cleanEnv,
-        )
-      ).trim();
-      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commit) || actualBranch !== branch)
-        throw failure('SCM_CHECKOUT_FAILED');
-      if (commit.toLowerCase() !== expectedCommit) throw failure('SCM_BRANCH_MOVED');
-      // Pin the local review to the verified object, never to a moving branch ref.
-      // This host-owned setup does not grant an agent permission to mutate source.
-      await runGit(
-        connection,
-        tempDir,
-        repoPath,
-        ['checkout', '--quiet', '--detach', expectedCommit, '--'],
-        cleanEnv,
+      const { repoPath, commit } = await diskLimits.within(tempDir, stopped =>
+        cloneAndPin(connection, { repo, branch, expectedCommit, tempDir, env }, stopped),
       );
       assertNonsecret(connection, commit);
       assertActive(connection);
@@ -1035,11 +1031,16 @@ function createSourceManagers(options = {}) {
         },
       };
     } catch (error) {
-      if (tempDir) await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      if (tempDir) await discardFolder(tempDir);
       throw error;
-    } finally {
-      activeCheckouts--;
     }
+  }
+
+  const checkout = publicAsync(async (id, input = {}) => {
+    objectInput(input, ['repositoryId', 'branch']);
+    const connection = connectionFor(id),
+      repo = repositoryFor(connection, input.repositoryId);
+    return diskLimits.cloning(() => checkoutInto(connection, repo, input));
   }, 'SCM_CHECKOUT_FAILED');
 
   function list() {

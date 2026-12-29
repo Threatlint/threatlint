@@ -490,6 +490,7 @@ describe('Feature: the avit resolve arguments', () => {
       'avit',
       'resolve',
       ...head,
+      '--no-clone',
       '--yes',
       '--aws-profile',
       'p',
@@ -498,7 +499,7 @@ describe('Feature: the avit resolve arguments', () => {
   it('Scenario: Given a missing token and a tuning reason, when the arguments are built, then --skip-semgrep wins and no tuning flag is sent', () => {
     assert.deepEqual(
       policy.resolveArgs({ ...base, missingSemgrepToken: true, tuningReason: 'x' }).slice(11),
-      ['--skip-semgrep', '--yes', '--aws-profile', 'p'],
+      ['--skip-semgrep', '--no-clone', '--yes', '--aws-profile', 'p'],
     );
   });
   it('Scenario: Given a 2,000-character tuning reason, when the arguments are built, then the reason sent is its first 1,500 characters', () => {
@@ -512,6 +513,7 @@ describe('Feature: the avit resolve arguments', () => {
   it('Scenario: Given a fix PR to open, when the arguments are built, then --keep-checkout comes before --yes', () => {
     assert.deepEqual(policy.resolveArgs({ ...base, createFixPr: true, profile: [] }).slice(11), [
       '--keep-checkout',
+      '--no-clone',
       '--yes',
     ]);
   });
@@ -529,6 +531,7 @@ describe('Feature: the avit resolve arguments', () => {
         ...head.slice(0, 7),
         '--unless-newer-report',
         '--skip-semgrep',
+        '--no-clone',
         '--yes',
         '--aws-profile',
         'p',
