@@ -46,7 +46,7 @@ const CONTENT_TYPES = Object.freeze({
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 });
 const FORMAT_NAMES = Object.freeze({ md: 'Markdown', pdf: 'PDF', docx: 'Word' });
-const UPLOAD_STATES = Object.freeze(['pending', 'uploading', 'succeeded', 'failed']);
+const UPLOAD_STATES = Object.freeze(['pending', 'uploading', 'succeeded', 'failed', 'skipped']);
 const LIMITS = Object.freeze({
   findings: 5000,
   evidence: 50,

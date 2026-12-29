@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from threatlint.finding_review import FindingReviewError, normalize_verdict
+from threatlint.finding_review import FindingReviewError, _structure, normalize_verdict
 
 _DISPOSITION = re.compile(r"TRUE POSITIVE|FALSE POSITIVE|AMBIGUOUS", re.IGNORECASE)
 
@@ -20,18 +20,23 @@ def mentions(text: str, reference: str) -> bool:
 def candidates(
     report: str, *, disposition_pattern: re.Pattern[str] = _DISPOSITION
 ) -> list[tuple[str, dict[str, str]]]:
-    """Return each finding's original reference text (or heading) and parsed verdict fields."""
-    sections = re.split(r"(?m)^#{2,6}\s+(?=\[[A-Z][A-Z0-9]*-\d+\])", report)
+    """Return each finding's original reference text (or heading) and parsed verdict fields.
+
+    Headings and fields inside fenced code are quoted text, not the review's own."""
+    structural = _structure(report)
+    headings = list(re.finditer(r"(?m)^#{2,6}\s+(?=\[[A-Z][A-Z0-9]*-\d+\])", structural))
     parsed = []
-    for section in sections[1:]:
-        header, _, body = section.partition("\n")
-        original = re.search(r"(?im)^\**Original finding\**\s*:\s*(.+)$", body)
+    for heading, following in zip(headings, [*headings[1:], None]):
+        section = slice(heading.end(), following.start() if following else None)
+        header, _, fields = structural[section].partition("\n")
+        body = report[section].partition("\n")[2]
+        original = re.search(r"(?im)^\**Original finding\**\s*:\s*(.+)$", fields)
 
         def field(name: str) -> str:
-            match = re.search(rf"(?im)^\**(?:{name})\**\s*:\s*(.+)$", body)
+            match = re.search(rf"(?im)^\**(?:{name})\**\s*:\s*(.+)$", fields)
             return match.group(1).replace("*", "").strip() if match else ""
 
-        stated = re.findall(r"(?im)^\**(?:Disposition|Verdict)\**\s*:\s*(.+)$", body)
+        stated = re.findall(r"(?im)^\**(?:Disposition|Verdict)\**\s*:\s*(.+)$", fields)
         values = [value if disposition_pattern.search(value) else "" for value in stated]
         normalized = [normalize_verdict({"disposition": value}) for value in values]
         if len({item["disposition"] for item in normalized}) > 1:

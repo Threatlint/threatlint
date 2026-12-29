@@ -50,7 +50,8 @@ function tuningRepairContext(markdown, reason) {
 
 /** What `threatlint avit resolve` reported, from its output lines. */
 function resolveOutcome(output) {
-  const text = String(output);
+  // Model text (a finding's title) is in this output: its Unicode line separators must not start a line of their own.
+  const text = String(output).replace(/[\u2028\u2029]/g, ' ');
   return {
     attached: /^\s*✓ (?:Attached .+|.+ is already attached)\s*$/m.test(text),
     replaced: Number(
@@ -62,6 +63,8 @@ function resolveOutcome(output) {
         ? 'state not applied'
         : false,
     leftOpen: /^\s*✓ Work note added; AVIT left open\b/m.test(text),
+    // Another writer closed or changed the AVIT first, so nothing was written (closing_skip in avit_resolve.py).
+    skipped: text.match(/^\s*SKIPPED: (.+)$/m)?.[1].trim() || '',
     information:
       text.match(
         /^\s*INFO: (AVIT is already closed in ServiceNow; work note added and report attached\.)\s*$/m,

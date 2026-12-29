@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * resolveAvit: the only ServiceNow flow that changes an AVIT's fields. It attaches the report first,
- * refuses a code-scanner false positive without the Semgrep review, and reports the state
- * ServiceNow stored. Mirrors src/threatlint/avit_resolve.py. servicenow.cjs loads this file
- * on first use.
+ * resolveAvit: the only ServiceNow flow that changes an AVIT's fields. It skips a false positive whose AVIT
+ * is already closed, refuses a code-scanner false positive without the Semgrep review, attaches the report
+ * first, and reports the state ServiceNow stored. Mirrors src/threatlint/avit_resolve.py.
+ * servicenow.cjs loads this file on first use.
  */
 
 const { HttpError } = require('./http.cjs');
@@ -27,6 +27,7 @@ const {
   parseAvitNumbers,
   isCodeSecurity,
   falsePositiveCodes,
+  isClosedState,
 } = require('./servicenow-records.cjs');
 const { replaceReports } = require('./servicenow-attachments.cjs');
 
@@ -89,7 +90,24 @@ async function avitRecord(instance, headers, avit, fetchImpl, signal, source = '
           : 'Check the number, or ask the ServiceNow admin for read access to this AVIT and its source.',
     });
   }
-  return { sysId, fields: flatten(row) };
+  // The stored state beside its display value: a renamed choice still says closed by its value.
+  return { sysId, fields: flatten(row), state: row.state?.value };
+}
+
+/** A ServiceNow value in the reason of a skip: one line, short, 'blank' when empty. As _shown in avit_resolve.py. */
+function shown(value) {
+  const text = String(value || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (text.length > 60 ? `${text.slice(0, 60)}…` : text) || 'blank';
+}
+
+/** Why a false positive is not written to an AVIT that is already closed, or '' when it is open. */
+function alreadyClosed(avit, { fields, state }) {
+  const closed = falsePositiveCodes().state;
+  if (!isClosedState(state, closed) && !isClosedState(fields.state, closed)) return '';
+  const updated = fields.sys_updated_on ? `, updated ${shown(fields.sys_updated_on)}` : '';
+  return `${avit} is already closed in ServiceNow (state ${shown(fields.state)}${updated}). No report was attached and nothing was changed.`;
 }
 
 async function updateAvit(instance, headers, sysId, values, fetchImpl, signal) {
@@ -129,6 +147,8 @@ function needsSemgrepReview(fields) {
 /**
  * `threatlint avit resolve` for a report the Workbench wrote: replace earlier Threatlint reports with the files, then
  * FALSE POSITIVE -> close (state/substate 3/3) with CLOSING_COMMENT; TRUE POSITIVE (including unverified) -> work note, left open.
+ * A FALSE POSITIVE for an AVIT that is already closed changes nothing: action 'skipped' with the reason in detail. Whether
+ * the review may close it at all is the caller's question (closingDecision in finding-disposition.cjs).
  * options.source is the scan source of the import being posted ('invicti' adds the Invicti remedy to a hidden AVIT).
  * Each ServiceNow failure is a ServiceNowStepError naming the AVIT, the step, the HTTP status and a remedy.
  */
@@ -150,14 +170,33 @@ async function resolveAvit(
     throw stepFailure(error, { record: avit, step: 'token', signal });
   }
   const headers = { Authorization: `Bearer ${token}` };
-  const { sysId, fields } = await avitRecord(instance, headers, avit, fetchImpl, signal, source);
+  const record = await avitRecord(instance, headers, avit, fetchImpl, signal, source);
+  const { sysId, fields } = record;
+  const url = `${instance}/nav_to.do?uri=${AVIT_TABLE}.do?sys_id=${sysId}`;
+  // Before the Semgrep review is started: that is a paid model run, which would find the AVIT closed as well.
+  const skipped = disposition === 'FALSE POSITIVE' && alreadyClosed(avit, record);
+  if (skipped)
+    return {
+      avit,
+      disposition,
+      unverified,
+      action: 'skipped',
+      closed: true,
+      leftOpen: false,
+      sysId,
+      url,
+      attachments: [],
+      removed: 0,
+      state: fields.state ?? null,
+      substate: fields.substate ?? null,
+      detail: skipped,
+    };
   if (disposition === 'FALSE POSITIVE' && needsSemgrepReview(fields)) {
     if (!reviewSemgrep) throw new HttpError(SEMGREP_REVIEW_REQUIRED, 409);
     return reviewSemgrep(avit, fields);
   }
   const falsePositive = disposition === 'FALSE POSITIVE';
   const verdict = falsePositive ? 'false-positive closure' : 'work note';
-  const url = `${instance}/nav_to.do?uri=${AVIT_TABLE}.do?sys_id=${sysId}`;
   // Attach first so an AVIT is never closed without its evidence. ServiceNow cannot overwrite an attachment,
   // so earlier Threatlint reports for this AVIT are deleted before the new ones are uploaded.
   let replaced = { attachments: [], removed: 0 };

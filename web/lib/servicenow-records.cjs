@@ -28,6 +28,12 @@ function falsePositiveCodes(env = process.env) {
   };
 }
 
+/** Whether a stored AVIT state, as its value or its display value, means closed. As is_closed_state in Python. */
+function isClosedState(state, closedValue = '3') {
+  const text = String(state || '').trim();
+  return text === String(closedValue) || text.toLowerCase().startsWith('closed');
+}
+
 /**
  * What a Table API page's headers say about the next one: the link header, the x-total-count total
  * (null unless a whole number), and whether another page follows. The Table API applies page limits
@@ -111,6 +117,7 @@ function reportFamily(number) {
 module.exports = {
   paginationState,
   falsePositiveCodes,
+  isClosedState,
   METRICS_PAGE_MAX_BYTES,
   SYS_ID_PATTERN,
   chunked,

@@ -1,9 +1,17 @@
 """Pure AVIT record decoding, without credentials or network access."""
 
+import json
+from pathlib import Path
+
 import pytest
 
 from threatlint import servicenow as sn
 from threatlint import servicenow_records as records
+
+# Shared with web/tests/servicenow-decisions.test.cjs, so both runtimes call the same AVITs closed.
+CLOSED_STATES = json.loads(
+    (Path(__file__).parent / "fixtures" / "servicenow-closed-states.json").read_text("utf-8")
+)
 
 
 @pytest.mark.parametrize(
@@ -114,3 +122,9 @@ def test_line_field_wins_over_work_notes():
 
 def test_work_notes_without_lines_leave_line_unset():
     assert "line" not in records.avit_context({"work_notes": "Reopened by scan"})
+
+
+@pytest.mark.parametrize("case", CLOSED_STATES, ids=lambda case: repr(case["state"]))
+def test_a_stored_or_shown_state_says_whether_the_avit_is_closed(case):
+    closed_value = [case["closedValue"]] if "closedValue" in case else []
+    assert records.is_closed_state(case["state"], *closed_value) is case["closed"]

@@ -19,6 +19,7 @@ const {
 const { avitFor } = require('../lib/routes/triage.cjs');
 const { convertToPdf } = require('./helpers/pdf.cjs');
 const { usePython } = require('./helpers/test-python.cjs');
+const { templateFinding } = require('./helpers/finding-review-template.cjs');
 
 // The real one-page PDF is rendered here (the one-pager command); Python may run nothing else.
 usePython();
@@ -31,7 +32,11 @@ const CREDENTIALS = { instance: INSTANCE, clientId: 'id', clientSecret: 'secret'
 // The default AVIT has no SCM tool or repository: a code-scanner AVIT (scm: true) needs the Semgrep review.
 // resolveAvit reads neither sys_choice (the false-positive codes are fixed, see falsePositiveCodes) nor the
 // AVR CodeSecurity view, so this fake answers neither: such a request fails as unexpected.
-function fakeServiceNow(calls, { storedState = '3', attachments = [], scm = false } = {}) {
+// `current` holds the fields the AVIT has before the close, such as a state that is already closed.
+function fakeServiceNow(
+  calls,
+  { storedState = '3', attachments = [], scm = false, current = {} } = {},
+) {
   return async (url, options = {}) => {
     calls.push({ url, options });
     if (url.endsWith('/oauth_token.do')) return json({ access_token: 'snow-token' });
@@ -61,6 +66,7 @@ function fakeServiceNow(calls, { storedState = '3', attachments = [], scm = fals
             sys_id: { value: SYS_ID, display_value: SYS_ID },
             number: { value: 'AVIT000000000010001' },
             state: { value: '1' },
+            ...current,
             ...(scm
               ? { u_scm_tool: { display_value: 'ADO' }, u_repository: { display_value: 'web' } }
               : {}),
@@ -307,6 +313,71 @@ describe('Closing an AVIT as a false positive', () => {
       !calls.some(call => call.url.includes('/attachment') || call.options.method === 'PATCH'),
     );
   });
+  for (const [name, current, scm, detail, closedState] of [
+    [
+      'by its stored value',
+      { state: { value: '3', display_value: 'Resolved' }, sys_updated_on: '2026-12-20 10:00:00' },
+      false,
+      '(state Resolved, updated 2026-12-20 10:00:00)',
+    ],
+    [
+      'by its display value',
+      { state: { value: '7', display_value: 'Closed / Fixed' } },
+      false,
+      '(state Closed / Fixed)',
+    ],
+    [
+      'by the state this instance closes with',
+      { state: { value: '7', display_value: 'Resolved' } },
+      false,
+      '(state Resolved)',
+      '7',
+    ],
+    ['and comes from a code scanner', { state: { value: '3' } }, true, '(state 3)'],
+  ])
+    it(`Scenario: Given an AVIT that is already closed ${name}, when it is closed as a false positive, then it is skipped with the reason, and nothing is reviewed, attached or changed`, async t => {
+      if (closedState) {
+        const previous = process.env.THREATLINT_SNOW_FP_STATE;
+        process.env.THREATLINT_SNOW_FP_STATE = closedState;
+        t.after(() => {
+          if (previous === undefined) delete process.env.THREATLINT_SNOW_FP_STATE;
+          else process.env.THREATLINT_SNOW_FP_STATE = previous;
+        });
+      }
+      const calls = [];
+      const result = await resolveAvit(
+        CREDENTIALS,
+        'AVIT000000000010001',
+        {
+          disposition: 'FALSE POSITIVE',
+          files: [{ name: 'f.docx', content: Buffer.from('x'), type: 'application/octet-stream' }],
+        },
+        {
+          fetchImpl: fakeServiceNow(calls, { current, scm }),
+          reviewSemgrep: () => assert.fail('no review is started for a closed AVIT'),
+        },
+      );
+      assert.deepEqual(
+        [result.action, result.closed, result.leftOpen, result.attachments, result.removed],
+        ['skipped', true, false, [], 0],
+      );
+      assert.equal(
+        result.detail,
+        `AVIT000000000010001 is already closed in ServiceNow ${detail}. No report was attached and nothing was changed.`,
+      );
+      assert.equal(calls.length, 2, 'only the token and the one read');
+    });
+  it('Scenario: Given an AVIT that is already closed, when its true positive is noted, then the report and the work note are still added', async () => {
+    const calls = [];
+    const result = await resolveAvit(
+      CREDENTIALS,
+      'AVIT000000000010001',
+      { disposition: 'TRUE POSITIVE', files: [] },
+      { fetchImpl: fakeServiceNow(calls, { current: { state: { value: '3' } } }) },
+    );
+    assert.equal(result.action, 'noted');
+    assert.ok(calls.some(call => call.options.method === 'PATCH'));
+  });
   it('requires exactly one AVIT per finding', () => {
     assert.equal(
       avitFor({
@@ -410,7 +481,100 @@ describe('False-positive action routes', () => {
     '### Regression Tests',
     'acceptance',
     '',
+    templateFinding({ id: 'FR-003', original: 'AVIT000000000010003; rule.x; a.js:3' }),
+    templateFinding({ id: 'FR-003', original: 'AVIT000000000010003; rule.x; a.js:3' }),
+    templateFinding({
+      id: 'FR-004',
+      original: 'AVIT000000000010004; rule.x; a.js:4',
+      extra: '**Verdict**: TRUE POSITIVE',
+    }),
+    templateFinding({
+      id: 'FR-005',
+      original: 'AVIT000000000010005; rule.x; a.js:5',
+      safe: false,
+    }).replace('**Disposition**: FALSE POSITIVE', '| Disposition | FALSE POSITIVE |'),
+    templateFinding({
+      id: 'FR-006',
+      original: 'AVIT000000000010006; rule.x; a.js:6',
+      extra: '**Decision basis**: source\n**Validation status**: UNVERIFIED',
+    }),
+    templateFinding({ id: 'FR-007', original: 'avit000000000010007; rule.x; a.js:7' }),
+    templateFinding({
+      id: 'FR-008',
+      original: 'AVIT000000000010007; rule.y; b.js:8',
+      disposition: 'TRUE POSITIVE',
+    }),
+    templateFinding({
+      id: 'FR-009',
+      original: 'SONAR-AYxExampleKey01; rule.x; a.js:9',
+      extra: '**Scanner origin**: SonarQube',
+    }),
+    templateFinding({
+      id: 'FR-010',
+      original: 'SONAR-AYxExampleKey01; rule.y; b.js:9',
+      disposition: 'TRUE POSITIVE',
+    }),
+    templateFinding({
+      id: 'FR-011',
+      original: 'AVIT000000000010001; rule.x; a.js:11',
+      extra: '**Scanner origin**: Trivy',
+    }),
+    // Two findings of one scanner run: they share the scanner and a file name, not the record.
+    templateFinding({
+      id: 'FR-012',
+      original:
+        'AVIT000000000010012; javascript:S5131; sonar-scanner 5.0; dojo-1.17/SONAR-NOTES.js:1',
+      extra: '**Scanner origin**: Trivy',
+    }),
+    templateFinding({
+      id: 'FR-013',
+      original:
+        'AVIT000000000010013; javascript:S2076; sonar-scanner 5.0; dojo-1.17/SONAR-NOTES.js:9',
+      disposition: 'TRUE POSITIVE',
+    }),
+    templateFinding({
+      id: 'FR-014',
+      original: 'SONAR-AYx_Example-Key_02-; rule.x; a.js:14',
+      extra: '**Scanner origin**: SonarQube',
+    }),
+    templateFinding({
+      id: 'FR-015',
+      original: 'SONAR-AYx_Example-Key_02-; rule.y; b.js:14',
+      disposition: 'TRUE POSITIVE',
+    }),
+    templateFinding({
+      id: 'FR-016',
+      original: 'AVIT000000000010016; SONAR-AYxExampleKey03; rule.x; a.js:16',
+      extra: '**Scanner origin**: SonarQube',
+    }),
+    templateFinding({
+      id: 'FR-017',
+      original: 'SONAR-AYxExampleKey03; rule.y; b.js:16',
+      disposition: 'TRUE POSITIVE',
+    }),
+    templateFinding({
+      id: 'FR-018',
+      original: 'SONAR-AYx_Exam_pleKey04; rule.x; a.js:18',
+      extra: '**Scanner origin**: SonarQube',
+    }),
+    // Only the text of FR-020 names an AVIT: that of FR-019, which is no false positive.
+    templateFinding({
+      id: 'FR-019',
+      original: 'AVIT000000000010019; rule.x; a.js:19',
+      disposition: 'TRUE POSITIVE',
+    }),
+    templateFinding({
+      id: 'FR-020',
+      original: 'f1e2d3; rule.x; a.js:20',
+      extra: 'Unlike AVIT000000000010019, no path writes this value unescaped.',
+    }),
   ].join('\n');
+  const target = {
+    rule: 'xss.direct-response-write',
+    repo: 'acme/web',
+    path: 'src/routes/view.js',
+    line: 42,
+  };
   let instance, base, root, storage, reportId;
   const snowCalls = [],
     semgrepCalls = [],
@@ -584,13 +748,67 @@ describe('False-positive action routes', () => {
     assert.equal(error.status, 400);
     assert.match(error.message, /TRUE POSITIVE, not FALSE POSITIVE/);
   });
+  const ROUTES = [
+    ['/api/servicenow/close-false-positive', { servicenow: CREDENTIALS, provider: 'claude-code' }],
+    ['/api/triage/scanner-tuning', { confirm: true }],
+    ['/api/semgrep/false-positive/matches', { target }],
+    ['/api/semgrep/false-positive/ignore', { target, issueIds: [101] }],
+  ];
+  for (const [findingId, status, message] of [
+    ['FR-003', 409, /^The report has FR-003 more than once/],
+    ['FR-004', 409, /^FR-004 has conflicting dispositions/],
+    ['FR-005', 409, /^FR-005 is not a proven FALSE POSITIVE/],
+    ['FR-006', 400, /^The review of FR-006 left an open question/],
+    ['FR-007', 400, /^FR-008 is TRUE POSITIVE, not FALSE POSITIVE. It is about the same record$/],
+    ['FR-009', 400, /^FR-010 is TRUE POSITIVE, not FALSE POSITIVE. It is about the same record$/],
+    ['FR-014', 400, /^FR-015 is TRUE POSITIVE, not FALSE POSITIVE. It is about the same record$/],
+    ['FR-016', 400, /^FR-017 is TRUE POSITIVE, not FALSE POSITIVE. It is about the same record$/],
+  ])
+    for (const [route, body] of ROUTES)
+      it(`Scenario: Given ${findingId}, which may not close its record, when ${route} is asked to act on it, then it is refused with ${status} and nothing is sent`, async () => {
+        const before = [snowCalls.length, semgrepCalls.length, cliCalls.length];
+        const error = await post(route, { reportId, findingId, ...body });
+        assert.equal(error.status, status, JSON.stringify(error));
+        assert.match(error.message, message);
+        assert.deepEqual([snowCalls.length, semgrepCalls.length, cliCalls.length], before);
+      });
+  it('Scenario: Given a proven finding written as the review template, when each route is asked to act on it, then none refuses it', async () => {
+    const body = { reportId, findingId: 'FR-011' };
+    const response = await fetch(`${base}/api/triage/scanner-tuning?${new URLSearchParams(body)}`);
+    assert.deepEqual([response.status, (await response.json()).scanner], [200, 'trivy']);
+    const [close, , matches, ignore] = ROUTES;
+    assert.equal((await post(close[0], { ...body, ...close[1] })).closed, true);
+    assert.equal((await post(matches[0], { ...body, ...matches[1] })).matches.length, 1);
+    assert.deepEqual((await post(ignore[0], { ...body, ...ignore[1] })).issueIds, [101]);
+  });
+  it('Scenario: Given a proven finding beside a true positive of another AVIT, when both lines name the same scanner and file, then its tuning is not refused', async () => {
+    const query = new URLSearchParams({ reportId, findingId: 'FR-012' });
+    const response = await fetch(`${base}/api/triage/scanner-tuning?${query}`);
+    assert.deepEqual([response.status, (await response.json()).scanner], [200, 'trivy']);
+  });
+  it('Scenario: Given a proven finding whose text only mentions the AVIT of a true positive, when it is acted on, then Semgrep tuning goes on and that AVIT is not closed', async () => {
+    const [close, , matches] = ROUTES;
+    const named = { reportId, findingId: 'FR-020' };
+    assert.equal((await post(matches[0], { ...named, ...matches[1] })).matches.length, 1);
+    const error = await post(close[0], { ...named, ...close[1] });
+    assert.equal(error.status, 400);
+    assert.match(error.message, /^FR-019 is TRUE POSITIVE.* It is about the same record$/);
+  });
+  it('Scenario: Given a SonarQube key with underscores, when its tuning is asked about, then the key is named as it is written', async t => {
+    process.env.THREATLINT_SONAR_URL = 'https://sonar.example.test';
+    process.env.THREATLINT_SONAR_TOKEN = 'test-sonar-token';
+    t.after(() => {
+      delete process.env.THREATLINT_SONAR_URL;
+      delete process.env.THREATLINT_SONAR_TOKEN;
+    });
+    const query = new URLSearchParams({ reportId, findingId: 'FR-018' });
+    const response = await fetch(`${base}/api/triage/scanner-tuning?${query}`);
+    assert.deepEqual(
+      [response.status, (await response.json()).issue],
+      [200, 'SONAR-AYx_Exam_pleKey04'],
+    );
+  });
   it('ignores only Semgrep findings inside the narrow match, even if other IDs are sent', async () => {
-    const target = {
-      rule: 'xss.direct-response-write',
-      repo: 'acme/web',
-      path: 'src/routes/view.js',
-      line: 42,
-    };
     const preview = await post('/api/semgrep/false-positive/matches', {
       reportId,
       findingId: 'FR-001',

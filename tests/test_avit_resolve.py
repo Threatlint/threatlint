@@ -1446,6 +1446,40 @@ def test_semgrep_rerun_requires_a_threatlint_false_positive_closure(monkeypatch)
         ar.cmd_semgrep(args)
 
 
+@pytest.mark.parametrize("label", ["Closed", "Closed / False Positive", "Geschlossen"])
+def test_semgrep_rerun_takes_every_avit_that_resolve_skips_as_closed_by_threatlint(
+    monkeypatch, label
+):
+    closed = {
+        **ROW,
+        "state": {"display_value": label, "value": "3"},
+        "close_notes": {"display_value": ar.CLOSING_COMMENT},
+    }
+    fake = FakeServiceNow()
+    monkeypatch.setattr(
+        sn,
+        "_request_json",
+        lambda url, **kwargs: (
+            {"result": [closed]} if "sysparm_query=number%3D" in url else fake(url, **kwargs)
+        ),
+    )
+    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    record = ar._record(INSTANCE, "t", AVIT)
+    outcome, reason = ar.closing_skip(AVIT, record, record)
+    assert (outcome, f"threatlint avit semgrep {AVIT}" in reason) == ("closed", True)
+
+    def reached(*_args):
+        raise ar.ResolveError("the Semgrep step was reached")
+
+    monkeypatch.setattr(ar, "_semgrep_resolution", reached)
+    monkeypatch.setattr(ar, "_locate_scanner_snippet", lambda *_args: None)
+    args = types.SimpleNamespace(
+        number=AVIT, snow_instance=INSTANCE, aws_profile=None, line=None, semgrep_deployment=None
+    )
+    with pytest.raises(ar.ResolveError, match="the Semgrep step was reached"):
+        ar.cmd_semgrep(args)
+
+
 def test_a_renamed_ado_repository_is_followed_through_its_guid(monkeypatch):
     target = sn.repository_target(
         {

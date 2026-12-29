@@ -121,14 +121,15 @@ function uploadRecords(job) {
 
 /**
  * The records of `upload` that did not get everything: those that failed (or never finished), and
- * those whose report was attached but a later step was not (state succeeded with a warning).
+ * those whose report was attached but a later step was not (state succeeded with a warning). A skipped
+ * record has nothing left to do.
  */
 function unfinishedRecords(upload) {
   return (Array.isArray(upload?.records) ? upload.records : []).filter(
     record =>
       record &&
       typeof record === 'object' &&
-      (record.state !== 'succeeded' ||
+      (!['succeeded', 'skipped'].includes(record.state) ||
         (typeof record.warning === 'string' && record.warning.trim() !== '')),
   );
 }

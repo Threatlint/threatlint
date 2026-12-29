@@ -1028,6 +1028,18 @@ describe('Feature: the Workbench asks for, retries and reports kept reviews', ()
           'news',
         ],
         [
+          // Another writer closed the AVIT first: nothing was written, so it does not say updated.
+          {
+            updated: true,
+            kept: false,
+            stage: 'skipped',
+            result: 'skipped',
+            detail: 'AVIT0000001 is already closed in ServiceNow (state Closed).',
+          },
+          'AVIT0000001: AVIT0000001 is already closed in ServiceNow (state Closed).',
+          'warning',
+        ],
+        [
           // The report and work note were written; only the fix could not be validated.
           {
             updated: true,

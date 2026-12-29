@@ -48,7 +48,9 @@ Findings-management and scanning integrations both get these commands:
 
 How the types differ: `resolve` on a findings-management platform requires `--pdf` (the report is
 attached before any status change; `--docx` still works as an alias) and accepts the Semgrep options. On a scanning tool `--pdf` is
-optional and `--report-url` names where the full report lives.
+optional and `--report-url` names where the full report lives. With `--expect-disposition "TRUE POSITIVE"` or
+`"FALSE POSITIVE"`, `resolve` changes nothing and exits `1` when the report reads as the other verdict. The Workbench
+always passes the verdict you confirmed.
 
 ## Secret validation and the findings reviewer
 

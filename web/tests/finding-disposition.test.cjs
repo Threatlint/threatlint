@@ -3,11 +3,15 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  closingDecision,
+  closingDecisionForAll,
+  closingFacts,
   dispositionState,
   normalizeReviewMarkdown,
   hasFpEvidence,
 } = require('../lib/finding-disposition.cjs');
 const { parseReport } = require('../lib/reports.cjs');
+const { templateFinding } = require('./helpers/finding-review-template.cjs');
 
 test('legacy ambiguity becomes an unverified true positive without asserting confirmation', () => {
   assert.deepEqual(dispositionState('AMBIGUOUS'), {
@@ -274,3 +278,92 @@ test('up to three leading spaces still allow actual bullet proof and metadata', 
     assert.equal(result.findings[0].unverified, false);
   }
 });
+
+const FACTS = {
+  id: 'FR-001',
+  disposition: 'FALSE POSITIVE',
+  unverified: false,
+  proven: true,
+  conflicting: false,
+};
+// In the order in which the decision asks: each row fails its own question and every later one.
+const worst = {
+  ...FACTS,
+  disposition: 'TRUE POSITIVE',
+  proven: false,
+  unverified: true,
+  conflicting: true,
+};
+for (const [name, agentId, matches, reason, message] of [
+  [
+    'a report of another agent',
+    'appsec-threat-modeler',
+    [],
+    'not-finding-review',
+    /Finding Review/,
+  ],
+  ['no finding', undefined, [], 'not-found', /not found/],
+  ['the same id twice', undefined, [worst, FACTS], 'not-unique', /FR-001 more than once/],
+  ['a true positive', undefined, [worst], 'not-false-positive', /is TRUE POSITIVE, not FALSE/],
+  [
+    'no proof',
+    undefined,
+    [{ ...worst, disposition: 'FALSE POSITIVE' }],
+    'not-proven',
+    /Evidence or its Verified Safe Behavior is missing/,
+  ],
+  [
+    'an open question',
+    undefined,
+    [{ ...FACTS, unverified: true, conflicting: true }],
+    'open-question',
+    /open question/,
+  ],
+  ['two verdicts', undefined, [{ ...FACTS, conflicting: true }], 'conflicting', /conflicting/],
+  ['a proven false positive', undefined, [FACTS], undefined, undefined],
+])
+  test(`the closing decision for ${name} is ${reason || 'allowed'}`, () => {
+    const decision = closingDecision({ agentId: agentId || 'appsec-findings-reviewer', matches });
+    assert.equal(decision.allowed, !reason);
+    assert.equal(decision.reason, reason);
+    if (message) assert.match(decision.message, message);
+  });
+
+const finding = options => templateFinding({ original: 'AVIT0042601; rule.x; a.js:1', ...options });
+const FENCED = '```md\n**Verdict**: TRUE POSITIVE\n**Validation status**: UNVERIFIED\n```';
+for (const [name, text, reason] of [
+  ['as the template writes it', finding(), undefined],
+  ['with a confidence in brackets', finding({ extra: '**Verdict**: FALSE POSITIVE (CONFIRMED)' })],
+  ['with a validation that was not run', finding({ extra: '**Validation status**: NOT RUN' })],
+  ['with other verdicts in fenced code', finding({ extra: FENCED })],
+  ['beside another proven one', finding() + finding({ id: 'FR-002' })],
+  ['with a second verdict', finding({ extra: '- **Verdict:** TRUE POSITIVE' }), 'conflicting'],
+  [
+    'with an open question in a later line',
+    finding({ extra: '**Decision basis**: source\n**Validation status**: UNVERIFIED' }),
+    'open-question',
+  ],
+  [
+    'without its safe behaviour, in a table',
+    finding({ safe: false }).replace(
+      '**Disposition**: FALSE POSITIVE',
+      '| Disposition | FALSE POSITIVE |',
+    ),
+    'not-proven',
+  ],
+  ['twice', finding() + finding(), 'not-unique'],
+  [
+    'beside a true positive',
+    finding() + finding({ id: 'FR-002', disposition: 'TRUE POSITIVE' }),
+    'not-false-positive',
+  ],
+])
+  test(`a saved false positive ${name} ${reason ? `is refused (${reason})` : 'may close its record'}`, () => {
+    const { findings } = parseReport(`# Finding Review\n\n${text}`, 'appsec-findings-reviewer');
+    const decision = closingDecisionForAll({
+      agentId: 'appsec-findings-reviewer',
+      matches: findings.map(closingFacts),
+    });
+    assert.equal(decision.reason, reason, decision.message);
+    assert.equal(decision.allowed, !reason);
+  });

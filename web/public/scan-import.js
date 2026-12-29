@@ -37,12 +37,14 @@
   // The upload of the saved report to the job's ServiceNow record: its pill text and the
   // operations-pill state class that colours it. An upload whose report is attached but a later
   // step failed (its one-page summary, or an AVIT's verdict) reads Uploaded in the warning tone.
+  // Skipped: nothing was sent, since every AVIT is already closed.
   const WARNED_TONE = 'is-stopped';
   const UPLOAD_STATES = {
     pending: { label: 'Upload queued', tone: 'is-running' },
     uploading: { label: 'Uploading', tone: 'is-running' },
     succeeded: { label: 'Uploaded', tone: 'is-connected' },
     failed: { label: 'Not uploaded', tone: 'is-failed' },
+    skipped: { label: 'Skipped', tone: 'is-stopped' },
   };
   const SOURCES = {
     invicti: 'Invicti',
@@ -754,11 +756,17 @@
     if (succeeded.length) lines.push(`Uploaded to ${numbers(succeeded)}.`);
     for (const record of records.filter(warned))
       lines.push(`Uploaded to ${text(record.number)}, but ${text(record.warning).trim()}`);
+    for (const record of records.filter(item => item.state === 'skipped'))
+      lines.push(
+        `Not uploaded to ${text(record.number)}: ${text(record.message) || 'it is already closed.'}`,
+      );
     for (const record of records.filter(item => item.state === 'failed'))
       lines.push(
         `Not uploaded to ${text(record.number)}: ${text(record.message) || 'no reason was recorded. Retry the upload.'}`,
       );
-    const waiting = records.filter(record => !['succeeded', 'failed'].includes(record.state));
+    const waiting = records.filter(
+      record => !['succeeded', 'failed', 'skipped'].includes(record.state),
+    );
     if (waiting.length)
       lines.push(
         upload.state === 'pending'
@@ -812,10 +820,10 @@
     const line = uploadSummary(upload);
     $('scanimport-upload-message').textContent = line;
     announceUpload(line);
-    // A link per uploaded record whose address the server gave as a plain https URL, named by
+    // A link per uploaded or skipped record whose address the server gave as a plain https URL, named by
     // its number when the upload went to several records.
     const opened = records
-      .filter(record => record.state === 'succeeded')
+      .filter(record => ['succeeded', 'skipped'].includes(record.state))
       .map(record => ({ number: text(record.number), href: checkedHttpsUrl(text(record.url)) }))
       .filter(record => record.href);
     $('scanimport-upload-records').replaceChildren(
@@ -1027,21 +1035,28 @@
         action =>
           action && typeof action === 'object' && (action.fixPrWarning || action.scannerWarning),
       );
+      // An AVIT that is already closed gets nothing; its line in the list says so.
+      const skipped = actions.filter(action => action?.action === 'skipped').length;
+      const posted = response.ok !== false && (!skipped || skipped < actions.length);
       result.replaceChildren(
         el(
           'p',
-          `field-note small ${response.ok === false || postWarned ? 'fp-status-warn' : 'fp-status-ok'}`,
+          `field-note small ${!posted || skipped || postWarned ? 'fp-status-warn' : 'fp-status-ok'}`,
           response.ok === false
             ? `Review the outcome for ${number}.`
-            : postWarned
-              ? `Posted to ${number}. Review the warnings below.`
-              : `Posted to ${number}.`,
+            : !posted
+              ? `Nothing was posted to ${number}: it is already closed.`
+              : postWarned
+                ? `Posted to ${number}. Review the warnings below.`
+                : skipped
+                  ? `Posted to ${number}. Some records were skipped; see below.`
+                  : `Posted to ${number}.`,
         ),
         list,
       );
       $('scanimport-snow-confirm').hidden = true;
       $('scanimport-snow-cancel').textContent = 'Close';
-      if (response.ok !== false) toast(`Posted to ServiceNow ${number}.`);
+      if (posted) toast(`Posted to ServiceNow ${number}.`);
     } catch (error) {
       result.replaceChildren();
       // The server's message names the record, the step that failed and what to do about it.
@@ -1167,9 +1182,9 @@
   /** A history row's one-line upload outcome; the full reason is on the job's result. */
   function historyUpload(upload) {
     if (!upload || typeof upload !== 'object' || !UPLOAD_STATES[upload.state]) return null;
-    // The records the outcome is about: the uploaded ones, the failed ones, or all while it runs.
+    // The records the outcome is about: those that ended as the upload did, or all while it runs.
     const records = uploadRecords(upload).filter(
-      record => !['succeeded', 'failed'].includes(upload.state) || record.state === upload.state,
+      record => uploadBusy(upload) || record.state === upload.state,
     );
     const numbers = records.map(record => text(record.number)).join(', ') || 'ServiceNow';
     if (upload.state === 'succeeded' && records.some(warned))
@@ -1180,6 +1195,12 @@
       );
     if (upload.state === 'succeeded')
       return el('p', 'small operations-break fp-status-ok', `Uploaded to ${numbers}.`);
+    if (upload.state === 'skipped')
+      return el(
+        'p',
+        'small operations-break subtle',
+        `Not uploaded to ${numbers}: already closed in ServiceNow.`,
+      );
     if (upload.state === 'failed')
       return el(
         'p',

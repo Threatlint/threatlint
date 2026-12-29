@@ -18,6 +18,8 @@ const environment = {
   THREATLINT_HOME: home,
   THREATLINT_DOJO_URL: 'https://dojo.example.test',
   THREATLINT_DOJO_TOKEN: 'synthetic-dojo-token',
+  THREATLINT_SONAR_URL: 'https://sonar.example.test',
+  THREATLINT_SONAR_TOKEN: 'synthetic-sonar-token',
   // The Workbench-wide model limit stays above the review slots, so the slots are what a scenario measures.
   THREATLINT_MODEL_CONCURRENCY: '16',
 };
@@ -25,8 +27,6 @@ const cleared = [
   'THREATLINT_SNOW_INSTANCE',
   'THREATLINT_SNOW_CLIENT_ID',
   'THREATLINT_SNOW_CLIENT_SECRET',
-  'THREATLINT_SONAR_URL',
-  'THREATLINT_SONAR_TOKEN',
   'THREATLINT_PROFILE_WORKER',
   'THREATLINT_REVIEW_SETS',
   'THREATLINT_REVIEW_SLOTS',
@@ -48,6 +48,8 @@ const { createReviewSetRegistry } = require('../lib/review-set-registry.cjs');
 const { createAvitRuns } = require('../lib/avit-runs.cjs');
 const { createScannerRuns } = require('../lib/scanner-runs.cjs');
 const { createScannerBatch } = require('../lib/scanner-batch.cjs');
+const { parseReport } = require('../lib/reports.cjs');
+const { templateFinding } = require('./helpers/finding-review-template.cjs');
 const { avit, bounded, abortable, fixture } = require('./helpers/avit-batch-fixture.cjs');
 const { scanners } = require('./helpers/scanner-batch-fixture.cjs');
 const { startWorkbench } = require('./helpers/workbench.cjs');
@@ -804,6 +806,78 @@ describe('Feature: scanner sets share review slots and finding claims with every
     assert.deepEqual([second.results.error, second.results.falsePositive], [0, 1]);
     assert.equal(f.s.fetches('DOJO-1'), 2, 'the waiting set reviewed it itself');
   });
+});
+
+describe('Feature: a post to the scanner closes only what the saved report may close', () => {
+  /** The post of a report with these findings (templateFinding), with a CLI that answers a resolve. */
+  function posting(t, tool, reference, findings) {
+    const f = fixture(t);
+    const calls = [];
+    const original = `${reference}; rule.x; a.js:1`;
+    const text = findings.map(options => templateFinding({ original, ...options })).join('\n');
+    const pdfPath = path.join(f.directory, 'review.pdf');
+    fs.writeFileSync(pdfPath, '%PDF-1.4 synthetic');
+    const agentId = 'appsec-findings-reviewer';
+    // A Semgrep finding of DefectDojo needs a checkout for its tuning.
+    const report = { id: 'r1', agentId, mdPath: 'review.md', pdfPath, source: { semgrep: true } };
+    const batch = createScannerBatch({
+      store: f.store,
+      reports: {
+        ...f.reports,
+        find: () => ({ report }),
+        read: () => parseReport(`# Finding Review\n\n${text}`, agentId),
+      },
+      override: scanners(f).model,
+      integrations: {
+        threatlintCli: async args => {
+          calls.push(args);
+          return { code: 0, stdout: '{}', stderr: '' };
+        },
+      },
+    });
+    const body = { reportId: 'r1', reference, confirm: true };
+    return { calls, resolve: () => batch.resolve(tool, body) };
+  }
+  for (const [tool, reference] of [
+    ['dojo', 'DOJO-1'],
+    ['sonar', 'SONAR-fixture_issue_0001'],
+  ]) {
+    for (const [name, disposition, findings] of [
+      ['a proven false positive', 'FALSE POSITIVE', [{}]],
+      ['two proven false positives', 'FALSE POSITIVE', [{}, { id: 'FR-002' }]],
+      ['a false positive without its proof', 'TRUE POSITIVE', [{ safe: false }]],
+      ['a true positive', 'TRUE POSITIVE', [{ disposition: 'TRUE POSITIVE' }]],
+    ])
+      it(`Scenario: Given a report with ${name} for ${reference}, when its post is confirmed, then the CLI is told to act only on ${disposition}`, async t => {
+        const { calls, resolve } = posting(t, tool, reference, findings);
+        assert.equal((await resolve()).disposition, disposition);
+        const args = calls.at(-1);
+        assert.deepEqual(args.slice(0, 3), [tool, 'resolve', reference]);
+        assert.equal(args[args.indexOf('--expect-disposition') + 1], disposition);
+      });
+    for (const [name, message, findings] of [
+      [
+        'a true positive beside it',
+        /^FR-002 is TRUE POSITIVE, not FALSE POSITIVE. It is about the same record$/,
+        [{}, { id: 'FR-002', disposition: 'TRUE POSITIVE' }],
+      ],
+      ['the same id twice', /FR-001 more than once/, [{}, {}]],
+      ['two verdicts', /conflicting/, [{ extra: '**Verdict**: TRUE POSITIVE' }]],
+      [
+        'an open question',
+        /open question/,
+        [{ extra: '**Decision basis**: source\n**Validation status**: UNVERIFIED' }],
+      ],
+    ])
+      it(`Scenario: Given a report that calls ${reference} a false positive with ${name}, when its post is confirmed, then it is refused with 409 and no CLI command runs, a checkout included`, async t => {
+        const { calls, resolve } = posting(t, tool, reference, findings);
+        await assert.rejects(
+          resolve(),
+          error => error.status === 409 && message.test(error.message),
+        );
+        assert.deepEqual(calls, []);
+      });
+  }
 });
 
 describe('Feature: pages follow scanner sets over the WebSocket', () => {
