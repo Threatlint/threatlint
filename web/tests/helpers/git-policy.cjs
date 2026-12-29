@@ -237,6 +237,7 @@ const GIT_SUBCOMMANDS = new Map([
   ['diff', 'reads'],
   ['fetch', 'writes'],
   ['grep', 'reads'],
+  ['hash-object', args => args.includes('-w')],
   ['init', 'writes'],
   ['log', 'reads'],
   ['ls-files', 'reads'],
