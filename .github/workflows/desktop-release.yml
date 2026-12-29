@@ -7,7 +7,7 @@ name: Desktop release
 #
 # Windows and Linux only: GitHub often has no free Mac, and they do not wait for one.
 # desktop-release-mac.yml adds the macOS files of the same commit. Until then the release keeps the
-# earlier ones for the download links, and desktop-latest.json does not list them.
+# earlier ones for the download links, and desktop-latest.json does not list them. The last job starts it.
 on:
   push:
     branches: [main]
@@ -59,3 +59,24 @@ jobs:
       commit: ${{ github.sha }}
     secrets:
       THREATLINT_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.THREATLINT_SUPABASE_PUBLISHABLE_KEY }}
+
+  # The schedule of the macOS workflow can come many hours late. That workflow proves the gate and the
+  # publishing of this run by their jobs, so it need not wait until this run has ended.
+  start-mac:
+    needs: installers
+    if: github.repository_id == '1437248528' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only this job may start a run, and it runs no code of the repository.
+    permissions:
+      actions: write
+    steps:
+      - name: Start the macOS build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        # The release is out, so it does not fail when only this does.
+        run: |
+          gh api --method POST "repos/$REPO/actions/workflows/desktop-release-mac.yml/dispatches" \
+            -f ref=main -f 'inputs[automatic]=true' ||
+            echo "::warning::GitHub did not start Desktop release for macOS. Its schedule finds the release later; or start it by hand."

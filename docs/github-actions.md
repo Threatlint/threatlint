@@ -134,18 +134,30 @@ checks the list.
 [Desktop release](../.github/workflows/desktop-release.yml) builds the apps for Windows and Linux from
 each push to `main` that changes them, and publishes them on `desktop-latest` once both are built and
 the [security gate](#the-security-gate-of-the-threatlint-repository) has passed. It does not wait for a
-Mac. [Desktop release for macOS](../.github/workflows/desktop-release-mac.yml) looks twice an hour,
-and at once when you start it by hand on `main`:
+Mac. Its last job starts [Desktop release for macOS](../.github/workflows/desktop-release-mac.yml),
+which you can also start by hand on `main`:
 
 - When the release lacks its macOS files, it builds them from the commit that the release names, but
-  only if a **Desktop release** run of `main` has succeeded for that commit. When nothing is missing,
-  it ends after a few seconds and asks for no Mac.
-- GitHub ends a job for which it finds no Mac after about 15 minutes. The next look asks again.
+  only if a **Desktop release** run of `main` has passed the security gate and published that commit.
+  When nothing is missing, it ends after a few seconds and asks for no Mac.
+- GitHub ends a job for which it finds no Mac after about 15 minutes. The run then starts the next one,
+  until the workflow was started 48 times for one release, by itself or by hand: about half a day. To
+  stop it earlier, cancel the run that is in progress.
+- It also has a schedule, twice an hour, as a safety net for a start that was lost. Do not count on its
+  times: GitHub has started scheduled runs of this repository 9 to 13 hours late, and leaves some out.
 - When a newer release was published meanwhile, the files are dropped, and the next run builds those of
   the newer one.
 - A build that fails on a Mac leaves a failed run, and the files for Windows and Linux stay published.
-  After three such failures for one release it stops. Repair the cause, or start **Desktop release for
-  macOS** on `main` to try again.
+  Such a run does not start the next one: only the schedule or a later start tries again, and after three
+  such failures for one release neither does. Repair the cause, or start **Desktop release for macOS** by
+  hand on `main` to try again. When no Mac is free for it, the runs that follow count as by hand too,
+  until one of them had a Mac. Leave **automatic** off: it is how the workflows mark the starts that
+  nobody asked for by hand, which keep to the three failures.
+- A run asks GitHub up to three times for what it reads. When GitHub still does not answer, or refuses to
+  start the next run, the run fails and no other one follows. Start **Desktop release for macOS** by hand,
+  or wait for its schedule.
+- When only the start of the macOS workflow fails, the **Desktop release** run still succeeds, with a
+  warning. Start **Desktop release for macOS** by hand, or wait for its schedule.
 - A publishing job that breaks off can leave the release without `desktop-latest.json`. Installed apps then
   start as they are, and the macOS workflow fails until you start **Desktop release** again.
 

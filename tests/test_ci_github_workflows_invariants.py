@@ -600,7 +600,8 @@ def test_given_the_desktop_release_when_read_then_only_main_of_this_repository_p
     assert triggers(release) == {"push", "workflow_dispatch"}
     assert re.search(r"(?m)^    branches: \[main\]$", release)
     assert triggers(called) == {"workflow_call"}
-    # No always(), failure() or cancelled() runs a job after a failed build.
+    # No always(), failure() or cancelled() runs a job after a failed build, but for the one that only
+    # starts the next run. Cancelling a run starts none.
     found = {
         (name, job): value(text, "if", 4)
         for name, workflow in ((RELEASE, release), (MAC_RELEASE, mac), (INSTALLERS, called))
@@ -608,6 +609,10 @@ def test_given_the_desktop_release_when_read_then_only_main_of_this_repository_p
     }
     missing = f"{RELEASE_FROM_MAIN} && needs.look.outputs.commit != ''"
     assert found.pop((MAC_RELEASE, "installers")) == missing
+    assert found.pop((MAC_RELEASE, "again")) == (
+        f"{RELEASE_FROM_MAIN} && !cancelled() && needs.look.outputs.commit != ''"
+        " && needs.installers.result != 'success'"
+    )
     assert set(found.values()) == {RELEASE_FROM_MAIN}
 
 
@@ -619,7 +624,13 @@ def test_given_the_desktop_release_when_read_then_only_the_publishing_job_can_wr
     assert _permissions(mac["look"]) == {"actions": "read", "contents": "read"}
     for job in (release["installers"], mac["installers"], called["publish"]):
         assert _permissions(job) == {"actions": "read", "contents": "write"}
-    for job in [*mac.values(), *called.values()]:
+    # A job that may start a run can change nothing else, and has no file of the build.
+    assert _permissions(release["start-mac"]) == {"actions": "write"}
+    assert _permissions(mac["again"]) == {"actions": "write", "contents": "read"}
+    assert not _checkouts(release["start-mac"])
+    (checkout,) = _checkouts(mac["again"])
+    assert value(checkout, "ref", 10) is None
+    for job in [release["start-mac"], *mac.values(), *called.values()]:
         for checkout in _checkouts(job):
             assert value(checkout, "persist-credentials", 10) == "false"
         for action in re.findall(r"uses: ([^.\s]\S*)", job):
@@ -642,6 +653,61 @@ def test_given_the_mac_release_when_read_then_it_comes_by_itself_and_holds_up_no
     assert len({group["group"] for group in groups}) == 3
     assert all("${{" not in group["group"] for group in groups)
     assert {group["cancel-in-progress"] for group in groups} == {"false"}
+
+
+def test_given_the_desktop_release_when_it_is_out_then_it_starts_the_mac_release_as_automatic():
+    release, mac = read(RELEASE), read(MAC_RELEASE)
+    script = (ROOT / ".github" / "scripts" / "desktop-release.cjs").read_text(encoding="utf-8")
+
+    assert value(jobs(release)["start-mac"], "needs", 4) == "installers"
+    assert value(jobs(mac)["again"], "needs", 4) == "[look, installers]"
+    # Only a person's start may build again after three builds that failed on a Mac.
+    dispatch = value(value(mac, "on", 0), "workflow_dispatch", 0)
+    automatic = mapping(value(value(dispatch, "inputs", 0), "automatic", 0))
+    assert (automatic["type"], automatic["default"]) == ("boolean", "false")
+    # The run that follows is started as this one was, so both steps are told.
+    for job, name, command in (
+        ("look", "Look whether", "look"),
+        ("again", "Start the next run", "again"),
+    ):
+        step = step_named(mac, job, name)
+        assert mapping(value(step, "env", 8))["BY_HAND"] == (
+            "${{ github.event_name == 'workflow_dispatch' && !inputs.automatic }}"
+        )
+        assert value(step, "run", 8) == f"node .github/scripts/desktop-release.cjs {command}"
+    # The look proves the gate and the publishing by the names that GitHub gives their jobs.
+    gate = value(jobs(read(GATE))["gate"], "name", 4)
+    assert value(jobs(read(INSTALLERS))["publish"], "name", 4) is None
+    assert f"const PROOF = ['gate / {gate}', 'installers / publish'];" in script
+
+
+@POSIX_SHELL
+@pytest.mark.parametrize("refused", [False, True], ids=["started", "refused"])
+def test_given_a_published_release_when_the_mac_release_is_started_then_the_run_succeeds_anyway(
+    tmp_path, refused
+):
+    fakes = fake_bin(
+        tmp_path,
+        "gh",
+        'printf "%s\\n" "$*" >> "$FAKE_GH_LOG"\n[ -z "$FAKE_REFUSED" ]\n',
+    )
+    env = shell_env(
+        tmp_path,
+        fakes,
+        FAKE_GH_LOG=(tmp_path / "gh.log").as_posix(),
+        FAKE_REFUSED="yes" if refused else "",
+        REPO="fixture/repo",
+    )
+    step = step_named(read(RELEASE), "start-mac", "Start the macOS build")
+
+    result = run_shell(value(step, "run", 8), tmp_path, env, shell_bash=True)
+
+    assert result.returncode == 0, result.stderr
+    assert ("::warning::" in result.stdout) is refused
+    assert (tmp_path / "gh.log").read_text(encoding="utf-8") == (
+        f"api --method POST repos/fixture/repo/actions/workflows/{MAC_RELEASE}/dispatches"
+        " -f ref=main -f inputs[automatic]=true\n"
+    )
 
 
 DEV_TO_MAIN = "dev-to-main.yml"
