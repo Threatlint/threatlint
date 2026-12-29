@@ -319,15 +319,15 @@ describe('Feature: the outcome comes from Codex and is confirmed by its login st
     });
   }
 
-  for (const [env, message] of [
+  for (const [host, message] of [
     [
-      { THREATLINT_PROFILE_WORKER: '1' },
+      {},
       'This Codex CLI cannot sign in with a code. Ask your administrator to update Codex in the Threatlint web image.',
     ],
-    [{}, 'Update the Codex CLI, then try again.'],
+    [{ terminal: true }, 'Update the Codex CLI, then try again.'],
   ]) {
-    it(`Scenario: Given a ${env.THREATLINT_PROFILE_WORKER ? 'web' : 'desktop'} runtime, when Codex exits 2 (no device sign-in), then the sign-in fails as unsupported with that runtime's wording`, async t => {
-      const f = fixture(t, { env });
+    it(`Scenario: Given ${host.terminal ? 'a person with' : 'no word of'} a terminal, when Codex exits 2 (no device sign-in), then the sign-in fails as unsupported with the wording for that`, async t => {
+      const f = fixture(t, host);
       await f.manager.start();
       await until(() => f.children.length > 0);
       f.child().exit(2);
@@ -444,15 +444,15 @@ describe('Feature: one sign-in at a time, and only when asked to replace a login
     await assert.rejects(f.manager.start(), { status: 503 });
   });
 
-  for (const [env, message] of [
+  for (const [host, message] of [
     [
-      { THREATLINT_PROFILE_WORKER: '1' },
+      {},
       'Codex CLI is not installed in your profile runtime. Ask your administrator to rebuild it from the Threatlint web image.',
     ],
-    [{}, 'Codex CLI is not installed. Install Codex, then sign in again.'],
+    [{ terminal: true }, 'Codex CLI is not installed. Install Codex, then sign in again.'],
   ]) {
-    it(`Scenario: Given no Codex executable in a ${env.THREATLINT_PROFILE_WORKER ? 'web' : 'desktop'} runtime, when a sign-in starts, then it is refused with 412 and nothing is spawned`, async t => {
-      const f = fixture(t, { env, codexPath: null });
+    it(`Scenario: Given no Codex executable and ${host.terminal ? 'a person with' : 'no word of'} a terminal, when a sign-in starts, then it is refused with 412 and nothing is spawned`, async t => {
+      const f = fixture(t, { ...host, codexPath: null });
       await assert.rejects(f.manager.start(), { status: 412, message });
       assert.equal(f.children.length, 0);
       assert.equal(f.manager.active, false);

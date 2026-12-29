@@ -20,7 +20,7 @@ const { secretFromBody } = require('../secret-source.cjs');
 const EXAMPLES = path.join(__dirname, '../../examples');
 const expandHome = value => value.replace(/^~(?=\/|$)/, os.homedir());
 
-function registerWorkspaceRoutes(app, { store, reports, build, integrations = {} }) {
+function registerWorkspaceRoutes(app, { store, reports, build, integrations = {}, terminal }) {
   const credentialSources = integrations.credentialSources || catalog.credentialSources;
   // A hosted profile worker refuses Parameter Store references (secret-source.cjs).
   const secrets = { readParameters: integrations.readParameters };
@@ -219,7 +219,7 @@ function registerWorkspaceRoutes(app, { store, reports, build, integrations = {}
   // This is the page's Load models, so for Copilot it reads the GitHub CLI token again (refreshCli).
   app.post(
     '/api/models',
-    handle(req => listConfiguredModels(req.body, integrations, { refreshCli: true })),
+    handle(req => listConfiguredModels(req.body, integrations, { refreshCli: true, terminal })),
   );
   app.get(
     '/api/lmstudio/models',

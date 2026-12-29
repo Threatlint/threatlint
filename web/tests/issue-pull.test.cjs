@@ -507,48 +507,52 @@ test('the actual desktop server pulls ServiceNow using its existing isolated Set
     'THREATLINT_WORKER_TOKEN',
   ];
   const previous = Object.fromEntries(names.map(name => [name, process.env[name]]));
-  let workbench, releaseHeldPage;
+  const workbenches = [];
+  let releaseHeldPage;
   try {
     process.env.THREATLINT_HOME = path.join(root, 'home');
     for (const name of names.slice(1)) delete process.env[name];
     const requests = [],
       { createWorkbench } = require('../server.js');
     let holdPage, notifyHeldPage;
-    workbench = createWorkbench({
-      storageDir: path.join(root, 'workbench'),
-      integrations: {
-        fetchImpl: async (url, options = {}) => {
-          requests.push({ url, method: options.method || 'GET' });
-          assert.equal(new URL(url).origin, 'https://qa.service-now.com');
-          if (url.endsWith('/oauth_token.do')) {
-            assert.match(String(options.body), /fixture-desktop-client/);
-            return Response.json({ access_token: 'fixture-service-now-access-token' });
-          }
-          if (url.includes('/sys_documentation?')) return Response.json({ result: [] });
-          assert.ok(url.includes('/sn_vul_app_vulnerable_item?'));
-          assert.equal(options.headers.Authorization, 'Bearer fixture-service-now-access-token');
-          if (holdPage) {
-            notifyHeldPage();
-            await holdPage;
-          }
-          return Response.json(
-            {
-              result: [
-                {
-                  sys_id: 'c'.repeat(32),
-                  number: 'AVIT0000003',
-                  short_description: 'An actual server import',
-                  state: { value: '1', display_value: 'Open' },
-                },
-              ],
-            },
-            { headers: { 'x-total-count': '1' } },
-          );
-        },
+    const integrations = {
+      fetchImpl: async (url, options = {}) => {
+        requests.push({ url, method: options.method || 'GET' });
+        assert.equal(new URL(url).origin, 'https://qa.service-now.com');
+        if (url.endsWith('/oauth_token.do')) {
+          assert.match(String(options.body), /fixture-desktop-client/);
+          return Response.json({ access_token: 'fixture-service-now-access-token' });
+        }
+        if (url.includes('/sys_documentation?')) return Response.json({ result: [] });
+        assert.ok(url.includes('/sn_vul_app_vulnerable_item?'));
+        assert.equal(options.headers.Authorization, 'Bearer fixture-service-now-access-token');
+        if (holdPage) {
+          notifyHeldPage();
+          await holdPage;
+        }
+        return Response.json(
+          {
+            result: [
+              {
+                sys_id: 'c'.repeat(32),
+                number: 'AVIT0000003',
+                short_description: 'An actual server import',
+                state: { value: '1', display_value: 'Open' },
+              },
+            ],
+          },
+          { headers: { 'x-total-count': '1' } },
+        );
       },
-    });
-    await new Promise(resolve => workbench.server.listen(0, '127.0.0.1', resolve));
-    const origin = 'http://127.0.0.1:' + workbench.server.address().port;
+    };
+    /** The address of a new Workbench, which reads what kind it is once. */
+    async function start(storage) {
+      const workbench = createWorkbench({ storageDir: path.join(root, storage), integrations });
+      workbenches.push(workbench);
+      await new Promise(resolve => workbench.server.listen(0, '127.0.0.1', resolve));
+      return 'http://127.0.0.1:' + workbench.server.address().port;
+    }
+    const origin = await start('workbench');
     async function call(route, body) {
       const response = await fetch(origin + route, {
         method: body === undefined ? 'GET' : 'POST',
@@ -603,11 +607,12 @@ test('the actual desktop server pulls ServiceNow using its existing isolated Set
     const started = new Promise(resolve => {
       notifyHeldPage = resolve;
     });
+    const worker = await start('worker');
     const privateHeaders = {
-      Origin: origin,
+      Origin: worker,
       'x-threatlint-worker': 'fixture-private-worker-token',
     };
-    const pending = fetch(origin + '/internal/management/servicenow/page', {
+    const pending = fetch(worker + '/internal/management/servicenow/page', {
       method: 'POST',
       headers: { ...privateHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({ instance: 'https://qa.service-now.com', filters: {}, offset: 0 }),
@@ -624,18 +629,18 @@ test('the actual desktop server pulls ServiceNow using its existing isolated Set
       clearTimeout(timer);
     }
     assert.equal(
-      (await (await fetch(origin + '/internal/activity', { headers: privateHeaders })).json()).busy,
+      (await (await fetch(worker + '/internal/activity', { headers: privateHeaders })).json()).busy,
       true,
     );
     releaseHeldPage();
     assert.equal((await pending).status, 200);
     assert.equal(
-      (await (await fetch(origin + '/internal/activity', { headers: privateHeaders })).json()).busy,
+      (await (await fetch(worker + '/internal/activity', { headers: privateHeaders })).json()).busy,
       false,
     );
   } finally {
     releaseHeldPage?.();
-    await workbench?.close();
+    for (const workbench of workbenches) await workbench.close();
     for (const name of names) {
       if (previous[name] === undefined) delete process.env[name];
       else process.env[name] = previous[name];
