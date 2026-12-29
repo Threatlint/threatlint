@@ -697,7 +697,7 @@ def test_resolve_uses_the_sast_path_without_semgrep(
 ):
     fake, hook = FakeServiceNow(), []
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     monkeypatch.setattr(
         ar, "_semgrep", lambda *a, **k: pytest.fail("Semgrep is never involved for an Invicti AVIT")
     )

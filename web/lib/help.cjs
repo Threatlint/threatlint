@@ -46,7 +46,7 @@ const TOOLTIPS = {
   'chat-context':
     'What the conversation is about. Threatlint can still read the whole repository to answer.',
   'fpreview-input':
-    'Paste AVIT, SCTASK, and ISST numbers in any mix, separated by commas, spaces, semicolons, or new lines. Each SCTASK expands to the AVITs in its description; each ISST expands to the AVITs on its exact repository and branch; duplicates are reviewed once. A single list takes up to 15,000 unique numbers. Each list starts its own review set, and you can start another while sets run; a set keeps going if you leave the page and is shown again in Review sets when you return.',
+    'Paste AVIT, SCTASK, and ISST numbers in any mix, separated by commas, spaces, semicolons, or new lines. Each SCTASK expands to the AVITs in its description; each ISST expands to the AVITs on its exact repository and branch; duplicates are reviewed once. There is no limit on how many numbers a list holds. Each list starts its own review set, and you can start another while sets run: when the most sets already run, it waits for its turn; a set keeps going if you leave the page and is shown again in Review sets when you return.',
   'evidence-coverage':
     'Share of findings that cite a file:line location. Higher means easier to fix.',
 };
@@ -202,7 +202,7 @@ const HELP_TOPICS = [
       'False positives are closed on the AVIT (with the Semgrep rule tuned); true-positive reports are attached to the AVIT and, when the AVIT came from an ISST, to the ISST too. Threatlint never closes an ISST — true positives are left open for remediation.',
       'The progress bar counts every AVIT that reached a final state (closed, noted, blocked, error, skipped); warnings such as Rule not tuned or Fix PR not prepared count with their ServiceNow outcome. Spinners mark what is still in progress.',
       "Select a set to see its cards: every card keeps a timestamped history, and the activity log lists every event in the set. Each set's history stays for this browser session after a reload; Dismiss removes a finished set from the list.",
-      'To review DefectDojo findings or SonarQube issues, choose that source in + New review set, enter references or a filter, optionally name the set, and choose Start review set. Each review is its own set in Review sets, beside the ServiceNow ones: it counts towards the same set limit and review slots, keeps going if you leave the page, and Stop and Dismiss work as for any set. Nothing is posted to the tool during the review; select the set and use Post on a reviewed finding to confirm each write.',
+      'To review DefectDojo findings or SonarQube issues, choose that source in + New review set, enter references or a filter, optionally name the set, and choose Start review set. Each review is its own set in Review sets, beside the ServiceNow ones: it counts towards the same number of sets that run at once, waits for its turn when they all run, shares their review slots, keeps going if you leave the page, and Stop and Dismiss work as for any set. Nothing is posted to the tool during the review; select the set and use Post on a reviewed finding to confirm each write.',
     ],
   },
 ];

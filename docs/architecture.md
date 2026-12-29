@@ -110,7 +110,7 @@ tests and actual runner configuration determine what a particular entry point en
 | Reports | Persistence, conversion, parsing, and format warnings | [report_output.py](../src/threatlint/report_output.py), [report-writer.cjs](../web/lib/report-writer.cjs), [reports.cjs](../web/lib/reports.cjs) |
 | Report library | The Findings page and Report library API over every saved report; what a profile worker publishes; the rules every library shares | [report-library.cjs](../web/lib/report-library.cjs), [routes/library.cjs](../web/lib/routes/library.cjs), [library-model.cjs](../web/lib/data/library-model.cjs) |
 | Scan-report ServiceNow upload | Attach an import's report to the record it names after triage, record the outcome, retry | [record-upload.cjs](../web/lib/scan-import/record-upload.cjs), [servicenow-attachments.cjs](../web/lib/servicenow-attachments.cjs) |
-| Web gateway | Sign-in, the page's files, per-profile workers, the shared report library and its sync, the gateway's records | [web-server.cjs](../web/web-server.cjs), [profile-workers.cjs](../web/lib/profile-workers.cjs), [gateway/](../web/lib/gateway/), [routes/page-files.cjs](../web/lib/routes/page-files.cjs) |
+| Web gateway | Sign-in, the page's files, per-profile workers, the shared report library and its sync, the gateway's records | [web-server.cjs](../web/web-server.cjs), [profile-workers.cjs](../web/lib/profile-workers.cjs), [profile-networks.cjs](../web/lib/profile-networks.cjs), [gateway/](../web/lib/gateway/), [routes/page-files.cjs](../web/lib/routes/page-files.cjs) |
 | Gateway data | PostgreSQL connection and migrations, report library repositories (PostgreSQL or files), gateway document stores | [database.cjs](../web/lib/data/database.cjs), [migrations.cjs](../web/lib/data/migrations.cjs), [report-library-pg.cjs](../web/lib/data/report-library-pg.cjs), [report-library-file.cjs](../web/lib/data/report-library-file.cjs), [documents.cjs](../web/lib/data/documents.cjs), [deploy/postgres/](../deploy/postgres/) |
 | CI and conversations | Snapshot-oriented CI analysis and supplied-evidence chat | [.github/scripts/](../.github/scripts/), [GitHub action](../.github/actions/threatlint/), [reusable workflow](../.github/workflows/threatlint-reusable.yml), [azure-pipelines/](../azure-pipelines/), [gitlab-ci/](../gitlab-ci/), [bitbucket-pipelines/](../bitbucket-pipelines/), [jenkins/](../jenkins/) with [vars/](../vars/), the shared runner and comment posters in [ci/](../ci/), [teams-app/](../teams-app/) |
 | Offline guard | Model-free patterns, alternatives, severity threshold | [guard/](../src/threatlint/guard/), [IDE guide](ide.md) |
@@ -213,7 +213,7 @@ invalid limits, and cycles are rejected before provider or integration work star
 | `THREATLINT_MODEL_CONCURRENCY` | 4 | 1–16 | Whole model runs admitted across Workbench review/chat/import/batch callers in one Node process |
 | `THREATLINT_TOOL_CONCURRENCY` | 4 | 1–16 | Independent same-turn inspection calls in Threatlint-owned Node/Python API loops |
 | `THREATLINT_BATCH_CONCURRENCY` | 3 | 1–8 | Workbench scan-import batch work, and the default `execution.maxConcurrency` of each review set: **Parallel reviews** for AVIT sets, **Parallel reviewers** for DefectDojo and SonarQube sets |
-| `THREATLINT_REVIEW_SETS` | 4 | 1–8 | ServiceNow, DefectDojo, and SonarQube review sets active at once in one Workbench, counted together; a further start is refused |
+| `THREATLINT_REVIEW_SETS` | 4 | 1–8 | ServiceNow, DefectDojo, and SonarQube review sets active at once in one Workbench, counted together; a further set waits for its turn |
 | `THREATLINT_REVIEW_SLOTS` | 8; 4 in a hosted per-user worker until its memory use is measured | 1–16 | AVIT and DefectDojo/SonarQube finding reviews in progress across all review sets in one Workbench; each set also stays within its own `execution.maxConcurrency` |
 | Clones and checkouts | 2 | Fixed | Typed addresses and source checkouts running at once in one Workbench; a third is refused (`clone_limit`) |
 | Free disk space | 2 GB, or 5 % of the disk when that is less | Fixed | Every clone and checkout, those of reviews included, and the copy a sandbox runtime scan makes; refused, or stopped while it runs (`disk_full`) |
@@ -256,9 +256,8 @@ returns an error rather than accumulating unlimited work. Independent scan impor
 a bounded queue of **32 waiting jobs**, admitted at `THREATLINT_BATCH_CONCURRENCY`; each
 import can be stopped on its own, and orderly shutdown aborts and drains pending import
 work. AVIT and DefectDojo/SonarQube finding reviews, `start_scanner_review` MCP jobs included,
-wait FIFO for a review slot (up to **4,096** waiting; past that a review fails with "Too many
-reviews are waiting"), and external AVIT updates for the serialized lane (up to **512**
-waiting). Same-turn tools are capped at **64 calls** and preserve request/result identity and
+wait FIFO for a review slot, and external AVIT updates for the serialized lane; any number may
+wait for either, and a review set beyond `THREATLINT_REVIEW_SETS` waits for its turn too. Same-turn tools are capped at **64 calls** and preserve request/result identity and
 order. Parallel execution does not relax path restrictions, tool validation, report
 requirements, or write authorization.
 

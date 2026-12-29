@@ -2622,7 +2622,7 @@ Start a ServiceNow review set: review AVIT/SCTASK/ISST references and WRITE BACK
 
 | Argument | Type | Required | Defaults and constraints |
 | --- | --- | --- | --- |
-| `references` | string | **Yes** | Min length: 1; Max length: 1048576 |
+| `references` | string | **Yes** | Min length: 1; Max length: 7340032 |
 | `label` | string | No | Max length: 1024; Optional name shown for this review set: one line; invisible characters are dropped and at most 80 visible characters are kept. |
 | `provider` | string | No | 14 allowed values; see full schema |
 | `model` | string | No | Max length: 200 |
@@ -2641,7 +2641,7 @@ Start a ServiceNow review set: review AVIT/SCTASK/ISST references and WRITE BACK
     "references": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 1048576
+      "maxLength": 7340032
     },
     "label": {
       "description": "Optional name shown for this review set: one line; invisible characters are dropped and at most 80 visible characters are kept.",

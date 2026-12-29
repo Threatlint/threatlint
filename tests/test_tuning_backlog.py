@@ -88,7 +88,7 @@ def test_resolve_logs_a_workbench_tuning_reason_when_the_avit_closes(monkeypatch
     from threatlint import avit_resolve as ar, servicenow as sn
 
     monkeypatch.setattr(sn, "_request_json", FakeServiceNow())
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _p: ("id", "secret"))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("id", "secret"))
     args = _args(tmp_path, FP_REPORT, tuning_reason="Semgrep could not validate the proposal.")
     args.skip_semgrep = True
     assert ar.cmd_resolve(args) == 0

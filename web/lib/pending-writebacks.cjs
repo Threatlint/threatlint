@@ -10,6 +10,10 @@
  * report, the AVIT number, its disposition, the record link, the ServiceNow instance it was reviewed on, the
  * attachment name of its first attempt and the flags the write-back needs.
  *
+ * Any number of reviews is kept: with ServiceNow away, a long queue keeps the result of every AVIT it reviews. So
+ * every entry read is remembered: it is read again only when its entry.json changed, and keep() and supersede() look
+ * only at the folders of their own AVIT, and those another process added.
+ *
  * At most one review is kept per AVIT on each ServiceNow instance: keep() replaces an older one, and supersede()
  * removes them when a newer review of that AVIT on that instance starts its write-back. The same AVIT number on
  * another instance is another record and is left alone. hold(id) protects the review being retried from both and
@@ -31,7 +35,6 @@ const { AVIT_PATTERN } = require('./servicenow.cjs');
 const { sameScope } = require('./work-scope.cjs');
 
 const RETENTION_DAYS = 14;
-const MAX_ENTRIES = 200;
 const MAX_ERROR_CHARS = 2000;
 const VERSION = 1;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -131,7 +134,6 @@ function createPendingWritebacks({
   directory,
   now = () => Date.now(),
   retentionDays = RETENTION_DAYS,
-  maxEntries = MAX_ENTRIES,
 } = {}) {
   const root = directory ? path.join(directory, 'pending-writebacks') : null;
   const retentionMs = retentionDays * DAY_MS;
@@ -143,6 +145,9 @@ function createPendingWritebacks({
   // Reviews an error said a PATCH may have reached (outcomeUnknown), kept here too: a retry still asks first when that
   // error could not be recorded on disk.
   const unknown = new Set();
+  // The entry each folder last read as, by id: { signature, kept }. Which AVIT, instance and scope it is about never
+  // changes; the rest counts while entry.json has the same signature.
+  const known = new Map();
   const folder = id => {
     if (!root || typeof id !== 'string' || !ID_PATTERN.test(id)) return null;
     return path.join(root, id);
@@ -198,6 +203,46 @@ function createPendingWritebacks({
     );
   }
 
+  /** The entry in entry.json (its stat is `stat`), made safe to use, or its status when it is none. */
+  function parse(id, entryPath, stat) {
+    const signature = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join('|');
+    if (known.get(id)?.signature === signature) return { kept: known.get(id).kept };
+    let raw;
+    try {
+      raw = fs.readFileSync(entryPath, 'utf8');
+    } catch (error) {
+      return { status: error?.code === 'ENOENT' ? 'invalid' : 'unreadable' };
+    }
+    let entry;
+    try {
+      entry = JSON.parse(raw);
+    } catch {
+      return { status: 'invalid' };
+    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { status: 'invalid' };
+    // Written by a newer build (after a downgrade): left alone until that build reads it again.
+    if (Number.isInteger(entry.version) && entry.version > VERSION) return { status: 'unreadable' };
+    let kept;
+    try {
+      if (entry.version !== VERSION || !validEntry(entry, id)) return { status: 'invalid' };
+      kept = {
+        ...entry,
+        url: text(entry.url, 2000),
+        lastError: text(entry.lastError, MAX_ERROR_CHARS),
+        plan: sanitizePlan(entry.plan),
+        mdPath: path.join(folder(id), FILES.md),
+        pdfPath: path.join(folder(id), FILES.pdf),
+      };
+      view(kept);
+    } catch {
+      // A field of the wrong type (an object whose toString throws, say) is damage: it reads as invalid here, never
+      // as a throw from list(), prune() or keep().
+      return { status: 'invalid' };
+    }
+    known.set(id, { signature, kept });
+    return { kept };
+  }
+
   /**
    * How one folder reads: { status: 'ok', entry } with its file paths; 'expired' (with the entry, unless held);
    * 'invalid' (damaged, unfinished, or not a folder); 'unreadable' (an I/O error, or a version a newer build
@@ -214,53 +259,22 @@ function createPendingWritebacks({
     }
     if (!stat.isDirectory()) return { status: 'invalid' };
     const entryPath = path.join(dir, FILES.entry);
-    const entryKind = fileKind(entryPath);
-    if (entryKind !== 'file')
-      return { status: entryKind === 'unreadable' ? 'unreadable' : 'invalid' };
-    let raw;
     try {
-      raw = fs.readFileSync(entryPath, 'utf8');
+      stat = fs.lstatSync(entryPath);
     } catch (error) {
       return { status: error?.code === 'ENOENT' ? 'invalid' : 'unreadable' };
     }
-    let entry;
-    try {
-      entry = JSON.parse(raw);
-    } catch {
-      return { status: 'invalid' };
-    }
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { status: 'invalid' };
-    // Written by a newer build (after a downgrade): left alone until that build reads it again.
-    if (Number.isInteger(entry.version) && entry.version > VERSION) return { status: 'unreadable' };
-    let valid = false;
-    try {
-      valid = entry.version === VERSION && validEntry(entry, id);
-    } catch {
-      /* A field of the wrong type (an object whose toString throws, say) is damage, not an error. */
-    }
-    if (!valid) return { status: 'invalid' };
-    const mdPath = path.join(dir, FILES.md);
-    const pdfPath = path.join(dir, FILES.pdf);
-    const kinds = [fileKind(mdPath), fileKind(pdfPath)];
+    if (!stat.isFile()) return { status: 'invalid' };
+    const { status, kept } = parse(id, entryPath, stat);
+    if (!kept) return { status };
+    const kinds = [fileKind(kept.mdPath), fileKind(kept.pdfPath)];
     if (kinds.includes('unreadable')) return { status: 'unreadable' };
     if (kinds.some(kind => kind !== 'file')) return { status: 'invalid' };
-    let kept;
-    try {
-      kept = {
-        ...entry,
-        url: text(entry.url, 2000),
-        lastError: text(entry.lastError, MAX_ERROR_CHARS),
-        plan: sanitizePlan(entry.plan),
-        mdPath,
-        pdfPath,
-      };
-      view(kept); // A damaged field reads as invalid here, never as a throw from list(), prune() or keep().
-    } catch {
-      return { status: 'invalid' };
-    }
+    // A copy: recordFailure() and markUpdated() change what they read before they write it.
+    const entry = { ...kept };
     if (entry.createdAt + retentionMs <= now() && !held.has(id))
-      return { status: 'expired', entry: kept };
-    return { status: 'ok', entry: kept };
+      return { status: 'expired', entry };
+    return { status: 'ok', entry };
   }
 
   /** The kept review with its file paths, or null unless it reads as ok. */
@@ -298,6 +312,7 @@ function createPendingWritebacks({
     fs.rmSync(dir, { recursive: true, force: true });
     updated.delete(id);
     unknown.delete(id);
+    known.delete(id);
     return true;
   }
 
@@ -309,40 +324,39 @@ function createPendingWritebacks({
   function keptFor(avit, instance, organization, except = null) {
     const origin = httpsOrigin(instance);
     if (!origin || typeof avit !== 'string') return [];
+    const matches = entry =>
+      !!entry &&
+      entry.avit === avit &&
+      entry.instance === origin &&
+      sameScope(entry.organization, organization);
     return ids().filter(id => {
-      if (id === except || held.has(id)) return false;
-      const entry = get(id);
-      return (
-        !!entry &&
-        entry.avit === avit &&
-        entry.instance === origin &&
-        sameScope(entry.organization, organization)
-      );
+      if (id === except || held.has(id) || (known.has(id) && !matches(known.get(id).kept)))
+        return false;
+      return matches(get(id));
     });
   }
 
-  /** Whether a readable kept review belongs to another scope than organization's. */
-  function elsewhere(id, organization) {
-    const entry = get(id);
-    return !!entry && !sameScope(entry.organization, organization);
-  }
-
   /**
-   * Removes invalid (damaged or unfinished) and expired entries; returns how many were removed. Unreadable and
-   * held entries, and names that are not ids, are left alone.
+   * Reads every folder once and removes the invalid (damaged or unfinished) and expired entries. Unreadable and
+   * held entries, and names that are not ids, are left alone. Returns the reviews that read as ok, and how many
+   * entries were removed.
    */
-  function prune() {
+  function sweep() {
+    const entries = [];
     let removed = 0;
     for (const id of ids()) {
+      const { status, entry } = read(id);
+      if (status === 'ok') entries.push(entry);
+      if (held.has(id) || !['invalid', 'expired'].includes(status)) continue;
       try {
-        if (held.has(id) || !['invalid', 'expired'].includes(read(id).status)) continue;
         if (remove(id)) removed += 1;
       } catch {
-        /* Tried again on the next prune. */
+        /* Tried again on the next sweep. */
       }
     }
-    return removed;
+    return { entries, removed };
   }
+  const prune = () => sweep().removed;
 
   /**
    * Removes every kept review of organization of an AVIT on one instance that is not held, when a newer review of it starts its
@@ -358,7 +372,7 @@ function createPendingWritebacks({
    * Keeps a copy of the report and its PDF, replacing any older kept review of the same AVIT that is not held.
    * `instance` is the https origin of the ServiceNow instance the review was written for and `attachmentName` the
    * stamped name of its first attempt. Returns the entry as list() shows it, or null when kept reviews are off (no
-   * directory). Throws when the review cannot be kept (invalid input, too many kept, or the disk).
+   * directory). Throws when the review cannot be kept (invalid input, or the disk).
    */
   function keep({
     avit,
@@ -382,13 +396,6 @@ function createPendingWritebacks({
       throw new Error(`Not a stamped Threatlint report name for ${avit}`);
     if (!regularFile(mdPath) || !regularFile(pdfPath))
       throw new Error('The report or its PDF is missing');
-    prune();
-    const replaced = keptFor(avit, origin, organization);
-    // The limit counts one scope at a time, as its list shows it.
-    if (ids().filter(id => !elsewhere(id, organization)).length - replaced.length >= maxEntries)
-      throw new Error(
-        `${maxEntries} reviews are already waiting for a ServiceNow update; retry or discard some first`,
-      );
     const id = randomUUID();
     const dir = folder(id);
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -479,10 +486,8 @@ function createPendingWritebacks({
 
   /** Every kept review `shown(entry)` accepts, newest first. Invalid and expired entries are removed first. */
   function list(shown = () => true) {
-    prune();
-    return ids()
-      .map(get)
-      .filter(entry => entry && shown(entry))
+    return sweep()
+      .entries.filter(shown)
       .sort((a, b) => b.createdAt - a.createdAt)
       .map(view);
   }
@@ -520,6 +525,5 @@ function createPendingWritebacks({
 module.exports = {
   createPendingWritebacks,
   RETENTION_DAYS,
-  MAX_ENTRIES,
   OUTCOME_UNKNOWN,
 };

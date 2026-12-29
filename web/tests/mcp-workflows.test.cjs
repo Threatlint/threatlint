@@ -199,6 +199,29 @@ test('AVIT write-back requires both explicit authorizations and pins references 
   assert.deepEqual(cancelled, ['finished-run', 'current-run'], 'cancel names the selected set');
 });
 
+test('a page of a set of 120,000 AVITs fits in one answer: a long list is its first 100 numbers and its length', async t => {
+  const many = Array.from({ length: 120_000 }, (_, i) => `AVIT${String(i + 1).padStart(15, '0')}`);
+  const events = [
+    { type: 'fp_run_start', avits: many, sctasks: ['SCTASK0000001'] },
+    { type: 'sctask_item', sctask: 'SCTASK0000001', avits: many, shared: [] },
+    { type: 'avit_batch_start', avits: many },
+    { type: 'avit_item', avit: many[0], done: true },
+  ];
+  const { call } = await fixture(t, {
+    avitRuns: { attach: () => ({ runId: 'run', active: true, events }) },
+  });
+  const { items, total } = await call('get_avit_review', {});
+  assert.equal(total, 4);
+  for (const event of items.slice(0, 3)) {
+    assert.deepEqual(event.avits, many.slice(0, 100));
+    assert.equal(event.avitsTotal, 120_000);
+  }
+  assert.deepEqual(items[0].sctasks, ['SCTASK0000001']);
+  assert.equal(Object.hasOwn(items[0], 'sctasksTotal'), false);
+  assert.deepEqual(items[3], events[3]);
+  assert.equal(events[0].avits.length, 120_000, 'the log itself stays whole');
+});
+
 test('conversation adapter maps report context, caps questions and preserves workspace boundaries', async t => {
   const requests = [];
   const { call, rejected } = await fixture(t, {

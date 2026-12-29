@@ -25,7 +25,7 @@
  *   so sets can never wait on each other in a cycle.
  * - the external-update lane: every ServiceNow, fix-PR and Semgrep write from any set, and every write a person
  *   makes outside the sets (manual-writes.cjs), runs one at a time, so Semgrep tuning never races and an AVIT is
- *   never updated by two writers at once.
+ *   never updated by two writers at once. The update of a SCTASK or ISST reads its AVITs before it takes the lane.
  * A kept review's retry (retryWriteback) takes its AVIT's claim and the lane too, so it runs beside the sets: a set
  * that reaches the AVIT meanwhile shows the retry's result, and a retry waits for no set that holds the AVIT.
  *
@@ -44,7 +44,7 @@
 const { plannedSettings, runSettings } = require('./pipeline.cjs');
 const { requireOrganization } = require('./organization-model.cjs');
 const servicenow = require('./servicenow.cjs');
-const { readServiceNow } = require('./threatlint-config.cjs');
+const { readServiceNow, originOf, hostOf } = require('./threatlint-config.cjs');
 const { orgValue } = require('./org-config.cjs');
 const { HttpError } = require('./http.cjs');
 const { NO_HANDOFF } = require('./scm-handoff.cjs');
@@ -64,7 +64,15 @@ const {
   STOPPED,
   CANCELLED_BEFORE_STARTING,
 } = require('./review-claims.cjs');
-const { pythonPath, python, runCli, lastLine, errorOf, setupStatus } = require('./python-cli.cjs');
+const {
+  pythonPath,
+  python,
+  runCli,
+  timeoutFor,
+  lastLine,
+  errorOf,
+  setupStatus,
+} = require('./python-cli.cjs');
 const { redactSecrets } = require('./checkout-redaction.cjs');
 const { OWN_WORK, scopeKey } = require('./work-scope.cjs');
 const {
@@ -98,24 +106,18 @@ function avitExecution(value) {
 }
 
 const TOKEN_SPLIT = /[\s,;]+/;
-// The most unique AVIT, SCTASK, and ISST numbers one pasted list may name. Shown to the user when exceeded.
-const MAX_BATCH_REFERENCES = 15_000;
 const SCTASK_PATTERN = /^SCTASK\d{7,10}$/;
 const ISST_PATTERN = /^ISST\d{7,15}$/;
 const RITM_PATTERN = /^RITM\d{7,10}$/;
 const RITM_UNSUPPORTED =
   'RITM numbers are recognized but cannot be expanded into AVITs yet; remove them or enter their AVIT, SCTASK, or ISST numbers instead.';
 /**
- * A pasted list of AVIT, SCTASK, ISST, and RITM numbers in any mix, separated by commas, spaces, semicolons, or new
- * lines. Returns each kind deduplicated, plus `order` (all kinds, input order) so tasks and ISSTs expand in place.
+ * A pasted list of AVIT, SCTASK, ISST, and RITM numbers in any mix and any number, separated by commas, spaces,
+ * semicolons, or new lines. Returns each kind deduplicated, plus `order` (all kinds, input order) so tasks and ISSTs expand in place.
  */
 function parseBatchInput(value) {
   const text = Array.isArray(value) ? value.join(' ') : String(value ?? '');
   const tokens = [...new Set(text.toUpperCase().split(TOKEN_SPLIT).filter(Boolean))];
-  if (tokens.length > MAX_BATCH_REFERENCES)
-    throw new HttpError(
-      `Too many records: ${tokens.length.toLocaleString('en-US')} unique numbers were entered, but at most ${MAX_BATCH_REFERENCES.toLocaleString('en-US')} can be taken in at once. Remove ${(tokens.length - MAX_BATCH_REFERENCES).toLocaleString('en-US')} and start them in another review set.`,
-    );
   const invalid = tokens.filter(
     token =>
       !servicenow.AVIT_PATTERN.test(token) &&
@@ -169,14 +171,6 @@ function awsProfileArgs(message) {
     : [];
 }
 
-/** The origin of an instance URL, or '' when there is none or it cannot be read. */
-function originOf(instance) {
-  try {
-    return instance ? new URL(instance).origin : '';
-  } catch {
-    return '';
-  }
-}
 // What a set copies from another set's final AVIT event when it shows that result.
 const MIRRORED_FIELDS = ['stage', 'detail', 'disposition', 'outcome', 'url', 'result'];
 // What an AVIT's final event adds when it fails or is cancelled before its review.
@@ -262,18 +256,26 @@ function createAvitBatch({
     };
   }
 
-  /** Session-only ServiceNow values from the page; anything blank comes from the saved Threatlint config. */
+  /**
+   * Session-only ServiceNow values from the page; anything blank comes from the saved Threatlint config. Saved
+   * credentials go only to the instance they were saved for (servicenow-credentials.cjs clientFor). With none, the
+   * CLI reads Parameter Store, whose client is the configured instance's, so a set for another one is refused too.
+   */
   function cliEnv(message) {
     const snow =
       message.servicenow && typeof message.servicenow === 'object' ? message.servicenow : {};
-    const saved = readServiceNow();
+    const configured = readServiceNow({ secret: false }).instance || orgValue('snowInstance');
     const env = {};
-    const instance = snow.instance || saved.instance || orgValue('snowInstance');
-    if (instance) env.THREATLINT_SNOW_INSTANCE = servicenow.validateInstanceUrl(instance);
-    const credentials = snow.clientId && snow.clientSecret ? snow : saved;
-    if (credentials.clientId && credentials.clientSecret) {
-      env.THREATLINT_SNOW_CLIENT_ID = String(credentials.clientId);
-      env.THREATLINT_SNOW_CLIENT_SECRET = String(credentials.clientSecret);
+    const named = snow.instance || configured;
+    if (named) {
+      const instance = servicenow.validateInstanceUrl(named);
+      const { clientId, clientSecret } = servicenow.clientFor(instance, snow);
+      env.THREATLINT_SNOW_INSTANCE = instance;
+      if (clientId && clientSecret) {
+        env.THREATLINT_SNOW_CLIENT_ID = clientId;
+        env.THREATLINT_SNOW_CLIENT_SECRET = clientSecret;
+      } else if (configured && originOf(configured) !== instance)
+        throw servicenow.instanceMismatch(configured, instance);
     }
     if (typeof message.awsProfile === 'string' && /^[\w.@+-]{1,128}$/.test(message.awsProfile))
       env.THREATLINT_AWS_PROFILE = message.awsProfile;
@@ -295,14 +297,22 @@ function createAvitBatch({
    * Runs one review set. A queue can run for hours: keep the Mac from idle-sleeping until it finishes, succeeds or
    * fails. `context` ({ runId, name }) is how other sets name this one when they share a record with it; its
    * `organization` is what the set is for (work-scope.cjs), and only sets for the same one share a record's result.
+   * `turn` (review-set-registry.cjs) is when the set may begin. Its claims and its organization count from now, so
+   * an AVIT decided while it waits is not reviewed again, and a role that ends stops it before it begins. So does
+   * its ServiceNow instance: a set never begins on another one than it was started for.
    */
   async function run(message, rawSend, controller, context = {}) {
     const release = (integrations.keepAwake || require('./keep-awake.cjs').keepAwake)();
-    const { organization = null, ...named } = context;
+    const { organization = null, turn = begin => begin(), ...named } = context;
     const member = claims.join({ ...named, scope: scopeKey(organization) });
     const ended = work.track(organization, () => controller.abort());
     try {
-      return await runQueue(message, rawSend, controller, member, organization);
+      const planned = validate(message);
+      requireOrganization(message, organization, organizationModel);
+      planned.instance = snowInstance(cliEnv(message));
+      return await turn(() =>
+        runQueue(planned, message, rawSend, controller, member, organization),
+      );
     } finally {
       // However the set ended, whatever it still holds is released, so a set waiting on it takes over.
       ended();
@@ -311,7 +321,7 @@ function createAvitBatch({
     }
   }
 
-  async function runQueue(message, rawSend, controller, member, organization) {
+  async function runQueue(planned, message, rawSend, controller, member, organization) {
     // The last final event of each AVIT in this set: what its claim settles with, and proof that none is left
     // without one. Group claims settle on their own final event, however the group ends.
     const finals = new Map(),
@@ -330,8 +340,7 @@ function createAvitBatch({
       else if (stamped.type === 'sctask_item')
         groupClaims.get(stamped.sctask)?.release(decided(stamped));
     };
-    const { sctasks, issts, order, settings: planned, execution } = validate(message);
-    requireOrganization(message, organization, organizationModel);
+    const { sctasks, issts, order, execution } = planned;
     checkAbort(controller.signal);
     const { reviewOne } = loadReviewer();
     await retryCleanup();
@@ -339,6 +348,14 @@ function createAvitBatch({
     const semgrep = await semgrepVersion();
     const env = cliEnv(message);
     const instance = snowInstance(env);
+    if (originOf(instance) !== originOf(planned.instance))
+      throw Object.assign(
+        new HttpError(
+          `This set was started for ${hostOf(planned.instance)}, but ServiceNow is now set to ${hostOf(instance)}. Nothing was reviewed. Set ServiceNow back to ${hostOf(planned.instance)}, or start the set again for ${hostOf(instance)}.`,
+          409,
+        ),
+        { code: 'instance_mismatch' },
+      );
     scm = await scmCredentials({ work: organization });
     const setup = await missingSetup(env, scm);
     const missingSemgrepToken = setup.some(item => item.name === 'Semgrep API token');
@@ -351,7 +368,7 @@ function createAvitBatch({
         ),
         { code: 'setup_incomplete' },
       );
-    const settings = await runSettings(planned, {
+    const settings = await runSettings(planned.settings, {
       ...{ organizationModel, purpose: 'review', work: organization },
     });
     const profile = awsProfileArgs(message);
@@ -526,26 +543,59 @@ function createAvitBatch({
       truncated: null,
       execution,
     });
-    const finished = new Set();
+    // The groups each AVIT belongs to, and how many of a group's AVITs are reviewed: an AVIT that ends looks at its
+    // own groups only, however many the set has.
+    const groupsOf = new Map(),
+      reviewedIn = new Map();
+    for (const [number, avits] of Object.entries(fromTasks)) {
+      reviewedIn.set(number, 0);
+      for (const avit of avits) {
+        if (!groupsOf.has(avit)) groupsOf.set(avit, []);
+        groupsOf.get(avit).push(number);
+      }
+    }
+    /**
+     * One command reads what is recorded on every AVIT of the group, which takes hours for a very large one, then
+     * waits for the lane and writes. So only its writes keep other updates waiting, and until they begin Stop ends it.
+     */
     const finalizeGroup = async number => {
       const kind = groupKind[number];
-      send({
-        type: 'sctask_item',
-        sctask: number,
-        kind,
-        stage: 'resolving',
-        detail:
-          kind === 'isst'
-            ? 'Attaching true-positive reports to the ISST and commenting'
-            : 'Attaching each AVIT report and commenting on the task',
-      });
+      const step = detail =>
+        send({ type: 'sctask_item', sctask: number, kind, stage: 'resolving', detail });
+      let writing = false,
+        over = false;
+      const turn = update => {
+        if (writeback.active) step(WAITING_FOR_LANE);
+        return writeback(
+          () => {
+            if (over) return undefined; // The command ended while it waited.
+            writing = true;
+            step(
+              kind === 'isst'
+                ? 'Attaching true-positive reports to the ISST and commenting'
+                : 'Attaching each AVIT report and commenting on the task',
+            );
+            return update();
+          },
+          { signal: controller.signal },
+        );
+      };
       try {
+        checkAbort(controller.signal);
+        step('Reading the outcome of each AVIT');
         // ISST: only true-positive reports are attached, and Threatlint never closes the ISST (true positives need
         // remediation). SCTASK: every AVIT report is attached and the task is closed once all its AVITs are decided.
-        const finalized =
-          kind === 'isst'
-            ? await cli(['isst', 'summarize', number, '--yes', ...profile], { env })
-            : await cli(['sctask', 'close', number, '--yes', ...profile], { env });
+        const command = kind === 'isst' ? 'summarize' : 'close';
+        const finalized = await cli(
+          [kind, command, number, '--yes', '--wait-for-turn', ...profile],
+          {
+            env,
+            timeoutMs: timeoutFor(fromTasks[number].length),
+            signal: controller.signal,
+            turn,
+          },
+        );
+        over = true;
         const out = `${finalized.stdout}\n${finalized.stderr}`;
         const ok = finalized.code === 0;
         const isClosed = ok && kind !== 'isst' && /✓ Closed /.test(out);
@@ -568,43 +618,29 @@ function createAvitBatch({
                 : 'Comment added; left open until every AVIT is decided',
         });
       } catch (error) {
+        over = true;
+        const stopped = controller.signal.aborted && !writing;
         send({
           type: 'sctask_item',
           sctask: number,
           kind,
           done: true,
-          stage: 'error',
-          result: 'error',
-          detail: error.message,
+          stage: stopped ? 'cancelled' : 'error',
+          result: stopped ? 'skipped' : 'error',
+          detail: stopped ? 'Cancelled before the group update started' : error.message,
         });
       }
     };
     // A group is finalized as soon as its own AVITs are reviewed, without waiting for the rest of the set.
     const pending = new Set(Object.keys(fromTasks));
     let groupTail = Promise.resolve();
-    const finalizeReady = () => {
-      for (const number of [...pending]) {
+    const finalizeReady = numbers => {
+      for (const number of numbers) {
         if (controller.signal.aborted) return;
-        if (!fromTasks[number].every(avit => finished.has(avit))) continue;
+        if (reviewedIn.get(number) < fromTasks[number].length) continue;
         // Reserve synchronously before any await: overlapping completions must finalize each group once.
         pending.delete(number);
-        groupTail = groupTail.then(async () => {
-          try {
-            await writeback(() => finalizeGroup(number), { signal: controller.signal });
-          } catch (error) {
-            send({
-              type: 'sctask_item',
-              sctask: number,
-              kind: groupKind[number],
-              stage: controller.signal.aborted ? 'cancelled' : 'error',
-              detail: controller.signal.aborted
-                ? 'Cancelled before the group update started'
-                : error.message,
-              done: true,
-              result: controller.signal.aborted ? 'skipped' : 'error',
-            });
-          }
-        });
+        groupTail = groupTail.then(() => finalizeGroup(number));
       }
     };
     // Records another set holds are reviewed last: this set does its own work first, and by the time it reaches
@@ -651,23 +687,21 @@ function createAvitBatch({
             organization,
           }),
       });
-      finished.add(avit);
-      for (const number of pending) {
-        const avits = fromTasks[number];
-        if (avits.includes(avit))
-          send({
-            type: 'sctask_item',
-            sctask: number,
-            kind: groupKind[number],
-            stage: 'reviewing',
-            progress: {
-              reviewed: avits.filter(item => finished.has(item)).length,
-              total: avits.length,
-            },
-            detail: `${avit} reviewed · ${avits.filter(item => finished.has(item)).length} of ${avits.length} AVITs done`,
-          });
+      const memberOf = groupsOf.get(avit) ?? [];
+      for (const number of memberOf) {
+        const reviewed = reviewedIn.get(number) + 1,
+          total = fromTasks[number].length;
+        reviewedIn.set(number, reviewed);
+        send({
+          type: 'sctask_item',
+          sctask: number,
+          kind: groupKind[number],
+          stage: 'reviewing',
+          progress: { reviewed, total },
+          detail: `${avit} reviewed · ${reviewed} of ${total} AVITs done`,
+        });
       }
-      finalizeReady();
+      finalizeReady(memberOf);
     };
     try {
       await mapBounded(queue, reviewInSet, {
@@ -746,8 +780,8 @@ function createAvitBatch({
     const env = cliEnv(message);
     const current = originOf(snowInstance(env));
     if (current !== entry.instance) {
-      const kept = new URL(entry.instance).host;
-      const now = current ? new URL(current).host : 'no instance';
+      const kept = hostOf(entry.instance);
+      const now = hostOf(current);
       throw Object.assign(
         new HttpError(
           `This review was kept for ${kept}, but ServiceNow is now set to ${now}. Set ServiceNow back to ${kept} to retry it, or discard it.`,
@@ -835,8 +869,8 @@ function createAvitBatch({
         );
       } catch (error) {
         if (admitted || final) throw error;
-        // Out of the lane before it began (the Workbench is closing, or the lane is full): nothing was written, and
-        // the review stays kept as it was.
+        // Out of the lane before it began (the Workbench is closing): nothing was written, and the review stays kept
+        // as it was.
         const kept = pending.describe(entry.id);
         const reason = signal?.aborted
           ? 'The Workbench closed before this ServiceNow update was retried; nothing was written.'

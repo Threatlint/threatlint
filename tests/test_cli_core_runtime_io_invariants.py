@@ -118,13 +118,13 @@ def test_given_a_redirecting_attachment_when_sctask_downloads_it_then_the_token_
     redirecting_server,
 ):
     from threatlint import sctask
+    from threatlint.servicenow import ServiceNowError
 
     origin, seen = redirecting_server
     attachment = "a" * 32
-    with pytest.raises(urllib.error.HTTPError) as error:
+    with pytest.raises(ServiceNowError, match="HTTP 302") as error:
         sctask._download(origin, "fixture-token", attachment)
-    error.value.close()
-    assert error.value.code == 302
+    error.value.__cause__.close()
     assert seen == [(f"/api/now/attachment/{attachment}/file", "Bearer fixture-token")]
 
 

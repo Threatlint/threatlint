@@ -56,8 +56,6 @@ const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
 const { startWorkbench } = require('./helpers/workbench.cjs');
 
 const WAITING_FOR_SLOT = 'Waiting for a free review slot (shared by all review sets)';
-const SET_LIMIT = count =>
-  `${count} review sets are already running, the most this Workbench runs at once. Stop one or wait for one to finish.`;
 const DOJO = { tool: 'dojo', provider: 'lmstudio', model: 'fixture' };
 // Checks a scanner start exactly as a set does; it touches no store, report or CLI.
 const { plan } = createScannerBatch({ store: {}, reports: {}, override: null, slots: 1 });
@@ -71,7 +69,7 @@ async function until(check) {
   }
 }
 
-/** A scripted runner of one kind: each set waits until the test ends it, fails it, or stops it. */
+/** A scripted runner of one kind: each set takes its turn, then goes on until the test ends it, fails it, or stops it. */
 function scripted(complete, extra = {}) {
   const live = new Map();
   return {
@@ -79,34 +77,37 @@ function scripted(complete, extra = {}) {
     live,
     ...extra,
     run: (_message, send, controller, set) =>
-      new Promise((resolve, reject) => {
-        let settled = false;
-        const settle = action => {
-          if (settled) return;
-          settled = true;
-          action();
-        };
-        const done = cancelled =>
-          settle(() => {
-            send({ type: complete, cancelled });
-            resolve();
-          });
-        live.set(set.runId, { send, done, fail: error => settle(() => reject(error)) });
-        // Like the real runners, a stopped set finishes after the Stop returns.
-        controller.signal.addEventListener(
-          'abort',
-          () => Promise.resolve().then(() => done(true)),
-          { once: true },
-        );
-      }),
+      set.turn(
+        () =>
+          new Promise((resolve, reject) => {
+            let settled = false;
+            const settle = action => {
+              if (settled) return;
+              settled = true;
+              action();
+            };
+            const done = cancelled =>
+              settle(() => {
+                send({ type: complete, cancelled });
+                resolve();
+              });
+            live.set(set.runId, { send, done, fail: error => settle(() => reject(error)) });
+            // Like the real runners, a stopped set finishes after the Stop returns.
+            controller.signal.addEventListener(
+              'abort',
+              () => Promise.resolve().then(() => done(true)),
+              { once: true },
+            );
+          }),
+      ),
   };
 }
 
 /** ServiceNow and DefectDojo sets in one registry over the fixtures' runners; a watcher records every event. */
-function sets(t, hooks = {}, scannerHooks = {}) {
+function sets(t, hooks = {}, scannerHooks = {}, maxSets = 4) {
   const f = fixture(t, { slots: 8, ...hooks });
   const s = scanners(f, scannerHooks);
-  const registry = createReviewSetRegistry({ maxSets: 4, slots: f.reviewSlots.limit });
+  const registry = createReviewSetRegistry({ maxSets, slots: f.reviewSlots.limit });
   // Each set's run is tracked, so the fixture's cleanup waits for every set before removing its files.
   const tracked = batch => ({ ...batch, run: (...args) => f.track(batch.run(...args)) });
   const avitRuns = createAvitRuns(tracked(f.batch), { registry });
@@ -137,7 +138,7 @@ function sets(t, hooks = {}, scannerHooks = {}) {
 }
 
 describe('Feature: one registry for every kind of review set', () => {
-  it('Scenario: Given ServiceNow and DefectDojo sets in one registry, when they start, then they share one set limit and one sequence of names, and each family lists, watches and addresses only its own sets', async () => {
+  it('Scenario: Given ServiceNow and DefectDojo sets in one registry, when they start, then they share the turns to run and one sequence of names, and each family lists, watches and addresses only its own sets', async () => {
     const registry = createReviewSetRegistry({ maxSets: 3, slots: 6 });
     const servicenow = scripted('avit_batch_complete'),
       dojo = scripted('scanner_batch_complete', { plan });
@@ -158,6 +159,7 @@ describe('Feature: one registry for every kind of review set', () => {
     const one = avitRuns.start({ avits: avit(1) }),
       two = scannerRuns.start({ ...DOJO, references: 'DOJO-1' }),
       three = scannerRuns.start({ ...DOJO, references: 'DOJO-2', label: 'Nightly' });
+    await turn();
     assert.deepEqual(
       registry.list().map(summary => [summary.seq, summary.name, summary.kind]),
       [
@@ -166,15 +168,9 @@ describe('Feature: one registry for every kind of review set', () => {
         [1, 'Set 1', 'servicenow'],
       ],
     );
-    for (const start of [
-      () => avitRuns.start({ avits: avit(2) }),
-      () => scannerRuns.start({ ...DOJO, references: 'DOJO-3' }),
-    ])
-      assert.throws(start, { status: 409, code: 'set_limit', message: SET_LIMIT(3) });
     assert.throws(
       () => scannerRuns.start({ ...DOJO, references: 'not-a-reference' }),
       /^Error: Not a DefectDojo finding id/,
-      'input is checked before the limit',
     );
     assert.deepEqual(
       [registry.activeCount, avitRuns.activeCount, scannerRuns.activeCount],
@@ -221,10 +217,18 @@ describe('Feature: one registry for every kind of review set', () => {
       false,
     );
 
+    const four = avitRuns.start({ avits: avit(2) });
+    assert.deepEqual(
+      [avitRuns.summary(four).name, avitRuns.summary(four).status, registry.activeCount],
+      ['Set 4', 'waiting', 4],
+    );
     dojo.live.get(two).done(false);
     await turn();
-    const four = avitRuns.start({ avits: avit(2) });
-    assert.equal(avitRuns.summary(four).name, 'Set 4', 'a finished set of any kind frees a place');
+    assert.equal(
+      avitRuns.summary(four).status,
+      'running',
+      'a finished set of any kind frees a place',
+    );
     assert.equal(registry.activeCount, 3);
     assert.equal(scannerRuns.dismiss(two), true);
     assert.deepEqual(scannerSeen.at(-1), { type: 'scanner_run_removed', runId: two });
@@ -300,6 +304,7 @@ describe('Feature: one registry for every kind of review set', () => {
     const oldest = avitRuns.start({ avits: avit(1) }),
       middle = scannerRuns.start({ ...DOJO, references: 'DOJO-1' }),
       newest = scannerRuns.start({ ...DOJO, references: 'DOJO-2' });
+    await turn();
     servicenow.live.get(oldest).done(false);
     dojo.live.get(middle).done(false);
     dojo.live.get(newest).done(false);
@@ -388,6 +393,7 @@ describe('Feature: a DefectDojo or SonarQube review set', () => {
       ['dojo', [], true, 1, 2],
     );
 
+    await turn();
     const { send } = batch.live.get(id);
     const found = ['DOJO-1', 'DOJO-2', 'DOJO-3', 'DOJO-4', 'DOJO-5', 'DOJO-6'];
     send({ type: 'scanner_batch_start', tool: 'dojo', references: found });
@@ -440,6 +446,7 @@ describe('Feature: a DefectDojo or SonarQube review set', () => {
     assert.equal(typeof last.finishedAt, 'string');
 
     const failing = runs.start({ ...DOJO, references: 'DOJO-7', origin: 'mcp' });
+    await turn();
     batch.live.get(failing).fail(new Error('The DefectDojo search failed'));
     await turn();
     const failed = runs.summary(failing);
@@ -470,6 +477,7 @@ describe('Feature: a DefectDojo or SonarQube review set', () => {
     const seen = [];
     runs.watch(event => seen.push(event));
     const id = runs.start({ ...DOJO, references: 'DOJO-1,DOJO-2' });
+    await turn();
     const { send } = batch.live.get(id);
     send({ type: 'scanner_batch_start', tool: 'dojo', references: ['DOJO-1', 'DOJO-2'] });
     send({
@@ -563,6 +571,7 @@ describe('Feature: a DefectDojo or SonarQube review set', () => {
     const owner = runs.start({ ...DOJO, references: 'DOJO-1' }),
       sharing = runs.start({ ...DOJO, references: 'DOJO-1' }),
       rerun = runs.start({ ...DOJO, references: 'DOJO-1' });
+    await turn();
     reviewed(owner, 'rep-1');
     reviewed(sharing, 'rep-1', { sharedFrom: { runId: owner, name: 'Set 1' } });
     reviewed(rerun, 'rep-2');
@@ -663,6 +672,24 @@ describe('Feature: a DefectDojo or SonarQube review set', () => {
 });
 
 describe('Feature: scanner sets share review slots and finding claims with every set', () => {
+  it('Scenario: Given a DefectDojo set that waits for its turn, when another server is saved, then it ends with the reason and asks neither', async t => {
+    const f = sets(t, { model: (_id, args) => abortable(hold.promise, args.signal) }, {}, 1);
+    const hold = f.gate();
+    const previous = process.env.THREATLINT_DOJO_URL;
+    t.after(() => {
+      process.env.THREATLINT_DOJO_URL = previous;
+    });
+    const one = f.avitRuns.start({ ...f.message, avits: avit(1) }),
+      two = f.scannerRuns.start({ ...DOJO, references: 'DOJO-1' });
+    await f.event(event => event.runId === one && event.stage === 'triage');
+    process.env.THREATLINT_DOJO_URL = 'https://other-dojo.example.test';
+    hold.release();
+    const { status, error } = await f.finished(two);
+    assert.deepEqual([status, error.code], ['error', 'instance_mismatch']);
+    assert.match(error.message, /but DefectDojo is now set to https:\/\/other-dojo\.example\.test/);
+    assert.equal(f.s.fetches('DOJO-1'), 0);
+  });
+
   it('Scenario: Given two DefectDojo sets and a ServiceNow set, when they run at once, then reviews in progress never exceed the shared review slots', async t => {
     const f = sets(
       t,
@@ -1084,7 +1111,7 @@ describe('Feature: pages follow scanner sets over the WebSocket', () => {
       send(socket, { action: 'run_scanner_batch', ...s.message, references, requestId });
     const created = Object.fromEntries(
       await Promise.all(
-        ['sn', 'a', 'b'].map(async requestId => [
+        ['sn', 'a', 'b', 'c'].map(async requestId => [
           requestId,
           (
             await next(
@@ -1095,22 +1122,17 @@ describe('Feature: pages follow scanner sets over the WebSocket', () => {
         ]),
       ),
     );
-    const refused = await next(
-      socket,
-      event => event.type === 'scanner_batch_error' && event.requestId === 'c',
-    );
     assert.deepEqual(
-      [refused.code, refused.message, refused.tool],
-      ['set_limit', SET_LIMIT(3), 'dojo'],
-    );
-    assert.deepEqual(
-      harness.workbench.reviewSets.list().map(summary => [summary.name, summary.kind]),
+      harness.workbench.reviewSets
+        .list()
+        .map(summary => [summary.name, summary.kind, summary.status]),
       [
-        ['Set 3', 'dojo'],
-        ['Set 2', 'dojo'],
-        ['Set 1', 'servicenow'],
+        ['Set 4', 'dojo', 'waiting'],
+        ['Set 3', 'dojo', 'running'],
+        ['Set 2', 'dojo', 'running'],
+        ['Set 1', 'servicenow', 'running'],
       ],
-      'one sequence of names across kinds',
+      'one sequence of names across kinds; the fourth waits',
     );
     for (const reference of ['DOJO-1', 'DOJO-2'])
       await next(socket, event => event.reference === reference && event.stage === 'triage');
@@ -1131,6 +1153,13 @@ describe('Feature: pages follow scanner sets over the WebSocket', () => {
       event => event.type === 'scanner_batch_complete' && event.runId === created.a,
     );
     assert.equal(stopped.cancelled, true);
+    await next(
+      socket,
+      event =>
+        event.type === 'scanner_run_update' &&
+        event.run.runId === created.c &&
+        event.run.status === 'running',
+    );
     const status = () =>
       Object.fromEntries(
         harness.workbench.reviewSets.list().map(summary => [summary.runId, summary.status]),
@@ -1152,10 +1181,14 @@ describe('Feature: pages follow scanner sets over the WebSocket', () => {
     );
     scanHold.release();
     avitHold.release();
-    const [scanned, triaged] = await Promise.all([
+    const [scanned, waited, triaged] = await Promise.all([
       next(socket, event => event.type === 'scanner_batch_complete' && event.runId === created.b),
+      next(socket, event => event.type === 'scanner_batch_complete' && event.runId === created.c),
       next(socket, event => event.type === 'avit_batch_complete' && event.runId === created.sn),
     ]);
-    assert.deepEqual([scanned.cancelled, triaged.cancelled], [false, false]);
+    assert.deepEqual(
+      [scanned.cancelled, waited.cancelled, triaged.cancelled],
+      [false, false, false],
+    );
   });
 });

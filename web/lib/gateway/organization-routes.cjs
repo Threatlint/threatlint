@@ -12,11 +12,10 @@
  *       They need a session, and no membership: who is paused or suspended must still see that, and open
  *       another organization. A member whose role does not allow a step is refused before its form is read
  *       (refuseForRole() below), and the project checks the membership and the role in every call. Every
- *       other path below it is 404, so none reaches a worker. The answers about a GitHub organization also say
- *       how many places this server has. Connecting one needs the person's own fresh sign-in as well
- *       (provePerson() below). Every other step that changes a connection, or says who may do what, needs
- *       the sign-in of the last hours that kept-tokens.cjs has: else it is 403 sign_in_again, and the
- *       page sends it once more with a new one (renewSignIn() below)
+ *       other path below it is 404, so none reaches a worker. Connecting a GitHub organization needs the
+ *       person's own fresh sign-in as well (provePerson() below). Every other step that changes a
+ *       connection, or says who may do what, needs the sign-in of the last hours that kept-tokens.cjs has:
+ *       else it is 403 sign_in_again, and the page sends it once more with a new one (renewSignIn() below)
  *     POST /api/shared-library/organizations/web-model/stop   { organization }: an administrator ends the
  *       use of the organization's model in the web app (organization-models.cjs)
  *   registerOrganizationAccess(app, { access, models })   after the gate: GET /api/access, 409 for all below
@@ -92,7 +91,6 @@ function registerOrganizationRoutes(
     auth0Failures,
     clientId,
     tenantOrigin,
-    places,
     log,
   },
 ) {
@@ -319,9 +317,6 @@ function registerOrganizationRoutes(
       if (!personToken) throw signInAgain();
       return connect({ ...options, personToken });
     };
-    // A connected organization can bring more people at once than this server has room for.
-    for (const [name, ask] of Object.entries(githubAccess))
-      githubAccess[name] = async options => ({ ...(await ask(options)), places });
     return modules;
   }
 

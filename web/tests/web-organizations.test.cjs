@@ -15,14 +15,7 @@ const { unavailableRecords, NOT_CONFIGURED } = require('../lib/organization-reco
 
 async function fixture(
   t,
-  {
-    configured = true,
-    realWorkers = false,
-    beforeUserInfo,
-    mailer = true,
-    records,
-    trustProxy,
-  } = {},
+  { configured = true, realWorkers = false, mailer = true, records, trustProxy } = {},
 ) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-web-organizations-'));
   const provider = createAuth0Fixture(),
@@ -59,10 +52,7 @@ async function fixture(
       workerSealCli: false,
       companies: [],
       auth0: provider.configuration,
-      auth0Fetch: async (input, init) => {
-        if (beforeUserInfo && new URL(input).pathname === '/userinfo') await beforeUserInfo();
-        return provider.fetch(input, init);
-      },
+      auth0Fetch: provider.fetch,
       auth0Management: configured ? management.options : { clientId: '', clientSecret: '' },
       auth0ManagementFetch: management.fetch,
       ...(mailer ? { mail: mail.options, mailFetch: mail.fetch } : {}),
@@ -622,52 +612,6 @@ for (const trustProxy of [undefined, true])
     assert.equal((await signIn({ ...first, 'X-Forwarded-For': '203.0.113.52' })).status, 429);
     assert.equal((await signIn({ 'X-Real-IP': '203.0.113.52' })).status, trustProxy ? 401 : 429);
   });
-
-it('keeps four concurrent sign-in attempts and releases their capacity after completion', async t => {
-  let entered = 0,
-    announce,
-    release;
-  const ready = new Promise(resolve => {
-      announce = resolve;
-    }),
-    waiting = new Promise(resolve => {
-      release = resolve;
-    });
-  const app = await fixture(t, {
-    beforeUserInfo: async () => {
-      entered++;
-      if (entered === 4) announce();
-      await waiting;
-    },
-  });
-  const attempts = Array.from({ length: 4 }, (_, index) => app.login(`github|pending${index}`));
-  const completed = Promise.allSettled(attempts);
-  let timer;
-  try {
-    await Promise.race([
-      ready,
-      new Promise((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('Four sign-in attempts did not reach UserInfo')),
-          3000,
-        );
-      }),
-    ]);
-    assert.equal(
-      (await app.login('github|fifth', undefined, { 'X-Forwarded-For': '203.0.113.53' })).status,
-      429,
-    );
-  } finally {
-    clearTimeout(timer);
-    release();
-    await completed;
-  }
-  for (const result of await completed) {
-    assert.equal(result.status, 'fulfilled');
-    assert.equal(result.value.status, 200);
-  }
-  assert.equal((await app.login('github|after-completion')).status, 200);
-});
 
 describe('Feature: administrators invite members by email and the invitee joins after signing in', () => {
   const INVALID = 'This invitation is no longer valid. Ask your administrator to send a new one.';

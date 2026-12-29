@@ -5,7 +5,7 @@
  * now. The project alone decides. The gateway asks it, and remembers an answer for a few seconds: one for
  * each person and organization, so two browsers of one person never disagree about a role.
  *
- *   createMembership({ link, auth, issuer, now, limits }) -> {
+ *   createMembership({ link, auth, issuer, now }) -> {
  *     ask(userId, organizationId, { fresh })   the answer, below. An answer younger than askAgainMs is
  *         given again, unless fresh. Rejects only with unknownAccess()
  *     permissionsFor(user)   { role, permissions } for rbac.cjs, at once. An administrator or analyst of a
@@ -30,7 +30,7 @@
  *
  * The age of an answer is that of its question, so a slow one gives nobody more time. It counts for
  * countsMs. That is long enough for a second question when the first one hangs: asked again after
- * askAgainMs, given up after 3 seconds (project-link.cjs). An answer never takes the place of one to a later
+ * askAgainMs, given up 3 seconds after it was sent (project-link.cjs). An answer never takes the place of one to a later
  * question. After changed() the answers from before still count for those who may not wait, until they are
  * too old, but the next ask() asks.
  */
@@ -44,9 +44,8 @@ const { githubNumberOf } = require('../web-organizations/github-number.cjs');
 const LIMITS = Object.freeze({
   askAgainMs: 3000,
   countsMs: 9000,
+  /** Also how long an answer is remembered that nobody asks for. */
   graceMs: 60 * 60_000,
-  /** How many answers are remembered: the ones that nobody asked for longest go first. */
-  entries: 10_000,
 });
 /** As a session keeps it (companies.cjs). The project's names may be longer in UTF-16. */
 const NAME_UNITS = 120;
@@ -97,8 +96,8 @@ function answerOf(value) {
   return valid ? Object.freeze({ access, role, suspended, slug, name }) : null;
 }
 
-function createMembership({ link, auth, issuer, now = () => performance.now(), limits = {} }) {
-  const { askAgainMs, countsMs, graceMs, entries: most } = { ...LIMITS, ...limits };
+function createMembership({ link, auth, issuer, now = () => performance.now() }) {
+  const { askAgainMs, countsMs, graceMs } = LIMITS;
   /**
    * By person and organization, the last asked ones last: { githubId, organizationId, answer, at (of its
    * question), applied (that question's number), staleAt (questions up to this number do not count),
@@ -124,12 +123,10 @@ function createMembership({ link, auth, issuer, now = () => performance.now(), l
     entry.askedAt = now();
     entries.delete(key);
     entries.set(key, entry);
-    if (entries.size > most)
-      for (const [old, { pending }] of entries)
-        if (!pending && old !== key) {
-          entries.delete(old);
-          break;
-        }
+    for (const [old, { askedAt, pending }] of entries) {
+      if (now() - askedAt <= graceMs) break;
+      if (!pending) entries.delete(old);
+    }
     return entry;
   }
 

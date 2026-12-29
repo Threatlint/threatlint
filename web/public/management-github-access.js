@@ -114,16 +114,6 @@
     return { Authorization: `Bearer ${token}` };
   }
 
-  /** How many people the server has room for, which only the web app says. */
-  const room = places =>
-    places
-      ? [
-          small(
-            `This server has room for ${places} ${places === 1 ? 'person' : 'people'} at a time.`,
-          ),
-        ]
-      : [];
-
   /** The choice of the role and, under it, what everybody who joins becomes. who begins that sentence. */
   function roleChoice(text, value, who) {
     const select = roleSelect(text, value);
@@ -181,7 +171,7 @@
     return link;
   }
 
-  function connectForm({ app, places }) {
+  function connectForm({ app }) {
     const form = node('form', 'management-github-connect');
     form.setAttribute('aria-labelledby', 'management-github-title');
     const field = Object.assign(node('input'), {
@@ -226,7 +216,6 @@
       actions(installLink(app)),
       labelled('Name of the GitHub organization, of which you are an owner', field),
       ...controls,
-      ...room(places),
       actions(connect),
     );
     return form;
@@ -243,12 +232,12 @@
     return last ? `: ${names.length ? `${names.join(', ')} and ` : ''}${last}` : '';
   }
 
-  function connected({ link, mayChange, places }) {
+  function connected({ link, mayChange }) {
     const { githubOrganization, defaultRole, linkedBy, linkedAt, suspended, refusedSince } = link;
     const { login } = githubOrganization;
     const line = node('p', '', `${name} is connected to `);
     line.append(node('strong', '', login), ` on GitHub. Its members get in without an invitation.`);
-    const parts = [line, small(`Connected ${signed(linkedBy?.login, linkedAt)}.`), ...room(places)];
+    const parts = [line, small(`Connected ${signed(linkedBy?.login, linkedAt)}.`)];
     if (suspended)
       parts.push(
         node(

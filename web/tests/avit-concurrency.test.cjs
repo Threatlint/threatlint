@@ -33,6 +33,7 @@ after(() => {
 const { avitExecution } = require('../lib/avit-batch.cjs');
 const { createAvitRuns } = require('../lib/avit-runs.cjs');
 const { avit, bounded, abortable, fixture } = require('./helpers/avit-batch-fixture.cjs');
+const { withEnvironment } = require('./helpers/fs-env.cjs');
 
 test('default three reviews overlap, later results do not wait for the first, and report/checkouts stay isolated', async t => {
   const ids = Array.from({ length: 5 }, (_, index) => avit(index + 1));
@@ -206,6 +207,86 @@ test('a ready group completes without waiting for an unrelated slow finding', as
   assert.equal(f.calls.filter(call => call.args[1] === 'close').length, 1);
 });
 
+test('Given a group whose AVITs take long to read, when other findings finish meanwhile, then their updates go on, and the group writes in the lane once it is its turn', async t => {
+  const group = 'ISST1000001';
+  const f = fixture(t, {
+      groups: { [group]: [avit(1)] },
+      model: async (id, args) => {
+        if (id === avit(2)) await abortable(review.promise, args.signal);
+      },
+      read: () => reading.promise,
+      write: async args => {
+        if (args[2] === avit(2)) await update.promise;
+      },
+    }),
+    [review, reading, update] = [f.gate(), f.gate(), f.gate()];
+  const details = () => f.events.filter(row => row.stage === 'resolving').map(row => row.detail);
+  const running = f.run([group, avit(2)]);
+  await f.event(event => event.sctask === group && /^Reading the outcome/.test(event.detail));
+  review.release();
+  await f.event(event => event.avit === avit(2) && event.stage === 'resolving');
+  while (!f.writeActive) await new Promise(resolve => setImmediate(resolve));
+  reading.release();
+  await f.event(event => event.sctask === group && /^Waiting for another/.test(event.detail));
+  assert.ok(!details().some(detail => /^Attaching true-positive/.test(detail)));
+  update.release();
+  await running;
+  assert.equal(f.maxWriteActive, 1);
+  assert.ok(details().some(detail => /^Attaching true-positive/.test(detail)));
+  assert.equal(f.events.find(event => event.sctask === group && event.done).result, 'noted');
+});
+
+for (const { when, hook, ends } of [
+  { when: 'it still reads its AVITs', hook: 'read', ends: ['cancelled', 'skipped'] },
+  { when: 'it writes', hook: 'write', ends: ['done', 'noted'] },
+])
+  test(`Given the update of a group, when the set is stopped while ${when}, then it ends as ${ends[0]}`, async t => {
+    const group = 'ISST1000001',
+      controller = new AbortController();
+    let entered;
+    const inside = new Promise(resolve => (entered = resolve));
+    const held = async (args, options) => {
+      if (args[1] !== 'summarize') return;
+      entered();
+      await (hook === 'read' ? abortable(gate.promise, options.signal) : gate.promise);
+    };
+    const f = fixture(t, { groups: { [group]: [avit(1)] }, [hook]: held }),
+      gate = f.gate();
+    const running = f.run([group], {}, controller).catch(error => error);
+    await bounded(inside);
+    controller.abort();
+    if (hook === 'write') gate.release();
+    await running;
+    const last = f.events.findLast(event => event.sctask === group && event.done);
+    assert.deepEqual([last.stage, last.result], ends);
+  });
+
+test('Given a group whose command ends while it waits for the lane, when its turn comes, then nothing more is said or written of it', async t => {
+  const group = 'ISST1000001';
+  const ended = event => event.sctask === group && event.done;
+  const f = fixture(t, {
+      groups: { [group]: [avit(1)] },
+      cli: async (args, options, context) => {
+        if (args[1] !== 'summarize') return undefined;
+        while (!context.writeActive) await new Promise(resolve => setImmediate(resolve));
+        void options.turn(async () => assert.fail('the command is gone'));
+        return { code: 1, stdout: '', stderr: 'ERROR: synthetic end' };
+      },
+      model: async id => {
+        if (id === avit(2)) await f.event(event => event.avit === avit(1) && event.done);
+      },
+      write: async args => {
+        if (args[2] === avit(2)) await update.promise;
+      },
+    }),
+    update = f.gate();
+  const running = f.run([group, avit(2)]);
+  await f.event(ended);
+  update.release();
+  await running;
+  assert.equal(f.events.findLast(event => event.sctask === group).detail, 'synthetic end');
+});
+
 test('Stop cancels queued updates and new reviews, but drains an admitted update and cleanup before completion', async t => {
   let writing, cleaning;
   const writingPromise = new Promise(resolve => {
@@ -333,6 +414,46 @@ test('all children use one saved ServiceNow snapshot even if Settings change dur
     assert.equal(call.options.env.THREATLINT_SNOW_CLIENT_SECRET, 'old-fixture-secret');
   }
   config.clearServiceNow();
+});
+
+test('saved ServiceNow credentials go only to the instance they were saved for', async t => {
+  const config = require('../lib/threatlint-config.cjs');
+  t.after(() => config.clearServiceNow());
+  config.writeServiceNow({
+    instance: 'https://saved.service-now.com',
+    clientId: 'saved-fixture-client',
+    clientSecret: 'test-saved-secret',
+  });
+  const f = fixture(t);
+  const typed = { instance: 'https://typed.service-now.com' };
+  // What is not a client ID and secret does not count as typed ones, so the CLI never fills them in itself.
+  for (const blank of [undefined, [], [''], '  ', {}])
+    await assert.rejects(
+      f.run([avit(1)], { servicenow: { ...typed, clientId: blank, clientSecret: blank } }),
+      {
+        code: 'instance_mismatch',
+        message: /credentials are for saved\.service-now\.com, not typed\.service-now\.com/,
+      },
+    );
+  assert.deepEqual(f.calls, []);
+  await f.run([avit(1)], {
+    servicenow: { ...typed, clientId: 'typed-client', clientSecret: 'test-typed-secret' },
+  });
+  assert.ok(f.calls.every(call => call.options.env.THREATLINT_SNOW_CLIENT_ID === 'typed-client'));
+});
+
+test('Given no saved credentials, so that the CLI reads Parameter Store, when a set names an instance, then it runs unless another one is configured', async t => {
+  const f = fixture(t);
+  const servicenow = { instance: 'https://named.service-now.com' };
+  await f.run([avit(1)], { servicenow });
+  for (const { options } of f.calls) {
+    assert.equal(options.env.THREATLINT_SNOW_INSTANCE, servicenow.instance);
+    assert.equal(options.env.THREATLINT_SNOW_CLIENT_SECRET, undefined);
+  }
+  f.calls.length = 0;
+  withEnvironment(t, { THREATLINT_SNOW_INSTANCE: 'https://configured.service-now.com' });
+  await assert.rejects(f.run([avit(1)], { servicenow }), { code: 'instance_mismatch' });
+  assert.deepEqual(f.calls, []);
 });
 
 test('Workbench shutdown waits for an active AVIT update and its cleanup, and start metadata replays concurrency', async t => {

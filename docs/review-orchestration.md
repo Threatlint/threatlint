@@ -287,7 +287,8 @@ to **3** and accepts **1–8**, and it bounds one review set: the ServiceNow lis
 started. Fetches, checkouts, and model reviews can overlap; each finding keeps its own
 progress and result. Selecting **1** retains sequential reviews within that set.
 ServiceNow, Semgrep, fix PR, and SCTASK/ISST updates run one at a time across all sets
-and the Workbench's other writes, after the relevant reviews finish. **Stop** cancels a set's queued work and active reviews
+and the Workbench's other writes, after the relevant reviews finish. An SCTASK or ISST update reads the outcome
+of each AVIT before its turn, beside other updates. **Stop** cancels a set's queued work, active reviews and that reading
 while allowing an external update already in progress to finish. The same setting is
 available as `execution.maxConcurrency` on `run_avit_batch`. AVIT lists retain no total
 finding limit. Several sets can run at once under Workbench-wide limits; see
@@ -331,10 +332,10 @@ Workbench-wide controls:
 
 | Control | Default | Accepted values and meaning |
 | --- | --- | --- |
-| `THREATLINT_REVIEW_SETS` | `4` | Integer `1–8`; ServiceNow, DefectDojo, and SonarQube sets active at once, counted together. A further start of any of them is refused with code `set_limit` until a set finishes or is stopped |
-| `THREATLINT_REVIEW_SLOTS` | `8`, or `4` in a hosted per-user worker | Integer `1–16`; AVIT reviews and DefectDojo/SonarQube finding reviews in progress across all sets, and across `start_scanner_review` MCP jobs, admitted first come, first served. Each set also stays within its own **Parallel reviews** or **Parallel reviewers** |
+| `THREATLINT_REVIEW_SETS` | `4` | Integer `1–8`; ServiceNow, DefectDojo, and SonarQube sets active at once, counted together. A further set of any of them is taken in with status `waiting` and begins, first come, first served, when a set finishes or is stopped; any number may wait |
+| `THREATLINT_REVIEW_SLOTS` | `8`, or `4` in a hosted per-user worker | Integer `1–16`; AVIT reviews and DefectDojo/SonarQube finding reviews in progress across all sets, and across `start_scanner_review` MCP jobs, admitted first come, first served; any number may wait. Each set also stays within its own **Parallel reviews** or **Parallel reviewers** |
 | Disk space | see [Architecture](architecture.md) | Every checkout of a review needs free disk space, and on a shared server room in the person's storage. Without it that review ends with the reason; the others of the set go on |
-| External update lane | `1`, fixed | ServiceNow resolution and removed-repository closure, fix PRs, Semgrep tuning, SCTASK closure, and ISST summaries from every ServiceNow set, the update of a kept review's retry, and every write made outside the sets (see [Writes outside review sets](#writes-outside-review-sets)); up to 512 updates wait. DefectDojo and SonarQube sets write nothing while they run; posting their results takes the lane |
+| External update lane | `1`, fixed | ServiceNow resolution and removed-repository closure, fix PRs, Semgrep tuning, SCTASK closure, and ISST summaries (their writes, not the reading of the outcomes before) from every ServiceNow set, the update of a kept review's retry, and every write made outside the sets (see [Writes outside review sets](#writes-outside-review-sets)); any number may wait. DefectDojo and SonarQube sets write nothing while they run; posting their results takes the lane |
 
 The limits are read when the Workbench starts, and a value out of range stops it with an
 error naming the variable. A hosted gateway passes its own `THREATLINT_REVIEW_SETS` and
@@ -356,7 +357,12 @@ it waits and then reports the same result with `sharedFrom` naming the owner, wi
 second review or update. A set started after the record was decided reviews it again, as
 any rerun does; the sets that were already running when it was decided keep using that
 decision, and never wait on the rerun or review the record again if the rerun stops.
-Claims are always taken before a review slot and a slot before the
+A set that waits for its turn has started in this sense: an AVIT decided meanwhile is not
+reviewed again. It keeps the scope, role, and organization it was started with, which are
+checked as for a running set, and it counts as work in progress when the app quits or
+updates. When its turn comes and another ServiceNow instance, DefectDojo server or SonarQube
+server is set than when it started, it ends with code `instance_mismatch` and reviews
+nothing. Claims are always taken before a review slot and a slot before the
 update lane, and a waiting record holds neither, so sets cannot deadlock on each other;
 each set also plans the records another set holds after its own. If the owner stops before
 deciding an AVIT, or fails before its update began (fetch, checkout, model, or report
@@ -493,7 +499,8 @@ summary has the same envelope in both families: `runId`, `seq`, `label`, `name`,
 `posted`, the number of its findings with a recorded post. `label` is the name the user
 gave, cleaned to one visible line of at most 80 characters (`null` when nothing visible is
 left); `name` is `Set N · label`, or `Set N` without one, so a label never passes for
-another set's number. A scanner set's `status` is
+another set's number. A set of either kind has the `status` `waiting` until its turn
+comes. A scanner set's `status` is then
 `searching` while its filter search runs, then `running`, `stopping`, `complete`,
 `cancelled`, or `error`; its `results` count `falsePositive`, `truePositive`, `ambiguous`,
 `error`, and `skipped` (stopped before a decision) references. A set stopped during its
@@ -503,7 +510,7 @@ is skipped. `seq` is shared, so **Set 3** names one set whatever its kind.
 The logs of running sets share one bound of 200,000 events, however many sets run: past it,
 intermediate stages of records are dropped from the logs, while every final outcome and
 every set-level event is kept. A finished set keeps its log within the finished sets' own
-bounds: the 12 most recently finished sets of every kind and 400,000 events between them.
+bounds: the 100 most recently finished sets of every kind and 400,000 events between them.
 Past either, the set that finished first is removed first (`avit_run_removed` or
 `scanner_run_removed`), so a long set started before the others is kept when it finishes
 last. A set that has just finished goes last: if its own log is over the event bound, it

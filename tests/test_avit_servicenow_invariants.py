@@ -160,7 +160,7 @@ def test_given_this_module_imports_servicenow_when_it_is_imported_then_no_bundle
 def fake_now(monkeypatch):
     fake = FakeServiceNow(tokens=("token-1", "token-2"))
     monkeypatch.setattr(sn, "_request_json", fake)
-    monkeypatch.setattr(sn, "resolve_credentials", lambda _profile: ("client-id", SECRET))
+    monkeypatch.setattr(sn, "resolve_credentials", lambda *_: ("client-id", SECRET))
     return fake
 
 

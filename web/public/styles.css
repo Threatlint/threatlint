@@ -5891,6 +5891,16 @@
 .fpreview-cards:empty {
   display: none;
 }
+.fp-more {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.fp-more[hidden] {
+  display: none;
+}
 .fp-run {
   border: 1px solid var(--border);
   border-radius: 10px;

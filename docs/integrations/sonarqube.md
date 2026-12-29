@@ -142,7 +142,7 @@ Direct Workbench reviews use one model run per finding, with up to **64** model 
 Narrow a filter or split a longer list before reviewing. Reviews run concurrently, normally **3** at a time.
 In **Advanced** experience, **Parallel review and budget** lets you choose **1–8** parallel reviewers
 and a lower model-run budget. All ServiceNow, DefectDojo, and SonarQube sets share the Workbench's review
-slots and set limit, and an issue or hotspot already being reviewed in another set is reviewed once; this set shows
+slots and the number of sets that run at once (a further set waits for its turn), and an issue or hotspot already being reviewed in another set is reviewed once; this set shows
 that result. **Stop** on a set stops only that set. Reports remain in Findings after temporary checkouts are removed.
 Company administrators configure the connection; administrators and analysts can review and post.
 The desktop app keeps this connection in `~/.threatlint` on this computer, shared by everyone who uses this operating-system account.

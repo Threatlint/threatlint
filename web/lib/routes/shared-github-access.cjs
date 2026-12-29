@@ -30,8 +30,6 @@
  *     defaultRole, linkedBy: { githubId, login } | null, linkedAt, suspended, refusedSince | null },
  *     mayChange, app: null | { name, installUrl } }
  *
- * On the web each also has places, the number of people the server has room for at a time.
- *
  * What the fields mean is said in lib/shared-library/github-access.cjs. With available false the page
  * shows nothing of it. A refused call answers { error, code }, whose text can be shown as it is.
  * Refusals of every call: those of the members' calls; of every change: 403 not_lasting (only an

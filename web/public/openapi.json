@@ -10417,7 +10417,7 @@
                         "description": "OAuth client secret."
                       }
                     },
-                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings."
+                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings; the saved client ID and secret are used only with the instance that they were saved for."
                   },
                   "provider": {
                     "type": "string",
@@ -11882,7 +11882,7 @@
                         "description": "OAuth client secret."
                       }
                     },
-                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings."
+                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings; the saved client ID and secret are used only with the instance that they were saved for."
                   }
                 }
               },
@@ -11954,7 +11954,7 @@
             "description": "The report is unknown. `review_ticket_unreadable`: the record cannot be read in ServiceNow."
           },
           "409": {
-            "description": "The same report is being attached, no copy of the report can be attached, or the ISST table is not clear. `record_in_review_set`: a running review set holds the record."
+            "description": "The same report is being attached, no copy of the report can be attached, or the ISST table is not clear. `record_in_review_set`: a running review set holds the record. `instance_mismatch`: the saved credentials are for another instance than the request or the server names, and the request does not bring both the client ID and the secret."
           },
           "500": {
             "description": "The one-page summary could not be generated. Nothing was posted."
@@ -12016,7 +12016,7 @@
                         "description": "OAuth client secret."
                       }
                     },
-                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings."
+                    "description": "ServiceNow connection. Each field left out is taken from the saved ServiceNow settings; the saved client ID and secret are used only with the instance that they were saved for."
                   },
                   "provider": {
                     "type": "string",
@@ -12147,7 +12147,7 @@
             "description": "The report or finding is unknown. `avit_unreadable`: the AVIT cannot be read in ServiceNow."
           },
           "409": {
-            "description": "The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. The PDF report is missing, or the report has no finding to summarize. `record_in_review_set`: a running review set holds the AVIT. `avit_review_blocked`: the code-scanner review was blocked. Also when the AVIT changed during that review."
+            "description": "The report does not prove the false positive: it gives conflicting dispositions, has the finding id more than once, or lacks Evidence or Verified Safe Behavior. The PDF report is missing, or the report has no finding to summarize. `record_in_review_set`: a running review set holds the AVIT. `avit_review_blocked`: the code-scanner review was blocked. Also when the AVIT changed during that review. `instance_mismatch`: the saved credentials are for another instance than the request or the server names, and the request does not bring both the client ID and the secret."
           },
           "412": {
             "description": "A code-scanner AVIT has no supported provider."
@@ -39939,7 +39939,7 @@
         ],
         "responses": {
           "200": {
-            "description": "`organization`, `available`, `link` (null when nothing is connected), `mayChange` and `app`; on the hosted web app also `places`, how many people the server has room for at a time.",
+            "description": "`organization`, `available`, `link` (null when nothing is connected), `mayChange` and `app`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -40038,10 +40038,6 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
-                    },
-                    "places": {
-                      "type": "integer",
-                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -40217,10 +40213,6 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
-                    },
-                    "places": {
-                      "type": "integer",
-                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -40389,10 +40381,6 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
-                    },
-                    "places": {
-                      "type": "integer",
-                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -40553,10 +40541,6 @@
                         }
                       },
                       "description": "The Threatlint app on GitHub. Only when you may connect and nothing is connected; null then means that GitHub could not be asked now."
-                    },
-                    "places": {
-                      "type": "integer",
-                      "description": "Hosted web app only: how many people this server has room for at a time."
                     }
                   }
                 }
@@ -41621,7 +41605,7 @@
             "description": "The sign-in type is not allowed, the token is a machine token or lacks the `openid` scope, or you do not belong to the organization. `organization_sign_in_off`: this web app has its organizations in Supabase; sign in without one, then open it."
           },
           "429": {
-            "description": "Too many sign-ins: after 100 sign-in attempts from one address in 15 minutes, or while 4 sign-ins are already running."
+            "description": "Too many sign-ins: after 100 sign-in attempts from one address in 15 minutes."
           },
           "503": {
             "description": "`organization_management_unavailable`: the sign-in provider cannot be asked now. `database_unavailable`: the session could not be recorded."
@@ -41950,7 +41934,7 @@
             "description": "The invitation is no longer valid, or the token is missing or malformed."
           },
           "429": {
-            "description": "More than 100 such requests in 15 minutes, or too many sign-ins: after 100 sign-in attempts from one address in 15 minutes, or while 4 sign-ins are already running."
+            "description": "More than 100 such requests in 15 minutes, or too many sign-ins: after 100 sign-in attempts from one address in 15 minutes."
           },
           "503": {
             "description": "`organization_management_unavailable`, `invitation_store_unavailable` or `database_unavailable`: try again later."

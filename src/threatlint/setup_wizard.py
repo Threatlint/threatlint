@@ -177,8 +177,6 @@ def step_servicenow(profile: str) -> None:
         return
     if env_id:
         client_id, client_secret = env_id, env_secret
-    elif saved.get("clientId") and saved.get("clientSecret"):
-        client_id, client_secret = saved["clientId"], saved["clientSecret"]
     elif any(servicenow.client_parameters()):
         # A configured lookup must succeed. Never hide access/SSO/region errors behind secret prompts.
         client_id, client_secret = servicenow.read_parameter_store(profile)
@@ -276,18 +274,18 @@ def optional_check() -> list[tuple[str, str, str]]:
 def check(profile: str | None = None) -> list[tuple[str, str, str]]:
     """(name, where it comes from or '', the command that fixes it) for each required credential. Never prints a value."""
     saved = servicenow.saved_config(secret=False)
+    stored = bool(saved.get("clientId")) and servicenow_credentials.has_saved_secret()
     snow = (
         "THREATLINT_SNOW_CLIENT_ID / THREATLINT_SNOW_CLIENT_SECRET"
         if _snow_instance(saved)
         and os.environ.get("THREATLINT_SNOW_CLIENT_ID")
         and os.environ.get("THREATLINT_SNOW_CLIENT_SECRET")
         else "~/.threatlint/servicenow.json"
-        if saved.get("instance")
-        and saved.get("clientId")
-        and servicenow_credentials.has_saved_secret()
+        # Saved credentials go only to the instance they were saved with (servicenow.resolve_credentials).
+        if stored and servicenow.same_instance(saved["instance"], _snow_instance(saved))
         else ""
     )
-    if not snow and _snow_instance(saved) and all(servicenow.client_parameters()):
+    if not snow and not stored and _snow_instance(saved) and all(servicenow.client_parameters()):
         try:
             servicenow.read_parameter_store(profile)
             snow = "AWS Parameter Store"

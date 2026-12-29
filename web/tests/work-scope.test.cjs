@@ -26,6 +26,7 @@ const { createPendingWritebacks } = require('../lib/pending-writebacks.cjs');
 const { createReviewSetRegistry } = require('../lib/review-set-registry.cjs');
 const { createScannerRuns } = require('../lib/scanner-runs.cjs');
 const { createAvitBatch } = require('../lib/avit-batch.cjs');
+const { createAvitRuns } = require('../lib/avit-runs.cjs');
 const { registerSidekickRoutes } = require('../lib/routes/sidekick.cjs');
 const { createClaims, claimKey } = require('../lib/review-claims.cjs');
 const {
@@ -343,11 +344,11 @@ describe('Feature: the limits count one scope at a time', () => {
 });
 
 describe('Feature: kept ServiceNow reviews of each scope', () => {
-  function kept(t, options) {
+  function kept(t) {
     const root = directory(t);
     const mdPath = path.join(root, 'r.md');
     fs.writeFileSync(mdPath, 'synthetic');
-    const pending = createPendingWritebacks({ directory: root, ...options });
+    const pending = createPendingWritebacks({ directory: root });
     const keep = (organization, avit = AVIT) =>
       pending.keep({
         avit,
@@ -381,14 +382,6 @@ describe('Feature: kept ServiceNow reviews of each scope', () => {
       [ACME, BETA, null].map(scope => of(scope).length),
       [0, 1, 1],
     );
-  });
-
-  it('Scenario: Given Acme at its limit, when own work keeps a review, then it is kept; Acme’s next is refused', t => {
-    const { keep, of } = kept(t, { maxEntries: 1 });
-    keep(ACME);
-    keep(null);
-    assert.throws(() => keep(ACME, 'AVIT0000002'), /already waiting/);
-    assert.equal(of(null).length, 1);
   });
 
   it('Scenario: Given a kept review whose organization is damaged, when it is read, then it shows nowhere instead of as own work', t => {
@@ -681,6 +674,48 @@ describe('Feature: imports, Sidekick jobs and grouped tickets follow the same ru
     await new Promise(resolve => setImmediate(resolve));
     at.now = ACME;
     assert.equal((await call('get /api/sidekick/jobs/:id', id)).body.state, 'cancelled');
+  });
+
+  it('Scenario: Given a set of Acme that waits for its turn, when Beta opens and the role in Acme ends, then the set ends as stopped and never begins', async t => {
+    const { at, work } = switching();
+    const setup = Promise.withResolvers();
+    const checks = [];
+    const runs = createAvitRuns(
+      createAvitBatch({
+        store: createStore(directory(t)),
+        reports: {},
+        work,
+        integrations: {
+          keepAwake: () => () => {},
+          semgrepVersion: async () => null,
+          scmCredentials: async ({ work: organization }) => {
+            checks.push(organization);
+            await setup.promise;
+            throw new Error('synthetic end');
+          },
+        },
+      }),
+      { work, maxSets: 1 },
+    );
+    const start = () => runs.start({ avits: AVIT, ...MODEL });
+    const own = start();
+    at.now = ACME;
+    const theirs = start();
+    at.now = BETA;
+    const last = start();
+    at.ended = scope => sameScope(scope, ACME);
+    work.stopEnded();
+    await new Promise(resolve => setImmediate(resolve));
+    at.now = ACME;
+    assert.deepEqual(
+      [runs.summary(theirs).status, runs.summary(theirs).active],
+      ['cancelled', false],
+    );
+    setup.resolve();
+    while (runs.active) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(checks, [null, BETA], 'each set runs for the scope it was started in');
+    assert.equal(runs.summary(own), null);
+    assert.equal(runs.summary(last), null);
   });
 
   it('Scenario: Given a set of Acme that updates a task, when a set of Beta names the same task, then it leaves it, and is not told which set or what came of it', async t => {

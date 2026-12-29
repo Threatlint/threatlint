@@ -38,6 +38,19 @@ def test_queue_deduplication_lookup_and_filtering(tmp_path):
     assert len(orch.list_queue()) == 2
 
 
+def test_any_number_of_avits_is_added_in_one_save(tmp_path, monkeypatch):
+    orch = AVITOrchestrator(tmp_path)
+    waiting = orch.add_avit("AVIT0000003")
+    saves = []
+    monkeypatch.setattr(orch._store, "save", saves.append)
+    numbers = [f"AVIT{index:07d}" for index in range(50_000)]
+    added = orch.add_avits([*numbers, numbers[7]])
+    assert [item.number for item in added] == [*numbers, numbers[7]]
+    assert added[3] is waiting and added[-1] is added[7]
+    assert len(orch.list_queue()) == 50_000
+    assert len(saves) == 1
+
+
 def test_completed_number_can_be_added_again(tmp_path):
     orch = AVITOrchestrator(tmp_path)
     first = orch.add_avit("AVIT0000001")

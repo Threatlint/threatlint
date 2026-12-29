@@ -1,0 +1,22 @@
+[Unit]
+Description=Threatlint server cleanup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+# After a return to a release without the script the run is skipped, not failed.
+ExecCondition=/usr/bin/test -x /opt/threatlint/current/scripts/clean-app-server.sh
+ExecStart=/opt/threatlint/current/scripts/clean-app-server.sh
+TimeoutStartSec=1h
+# The lock that the update script takes too lies here, so the folder must outlive a run.
+RuntimeDirectory=threatlint-cleanup
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Environment=HOME=/run/threatlint-cleanup
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

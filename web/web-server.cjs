@@ -129,8 +129,10 @@ function createWebApp(options = {}) {
     clientId: configuration.clientId,
     customFetch: sdkFetch,
   });
-  /** How many profiles have a worker at a time. */
-  const places = Number(process.env.THREATLINT_MAX_PROFILES || 8);
+  if (process.env.THREATLINT_MAX_PROFILES)
+    logLine(
+      'THREATLINT_MAX_PROFILES has no effect: everybody who signs in gets a Workbench. You can remove it from the settings.',
+    );
   const directory = options.directory || stateDirectory();
   const mode = options.mode || process.env.THREATLINT_PROFILE_MODE || 'docker';
   if (mode === 'process' && !LOOPBACK_HOSTS.has(origin.hostname))
@@ -307,8 +309,6 @@ function createWebApp(options = {}) {
         directory,
         mode,
         image: process.env.THREATLINT_PROFILE_IMAGE || 'threatlint-profile:local',
-        maxWorkers: places,
-        log: logLine,
         ...(process.env.THREATLINT_PROFILE_NAMESPACE
           ? { namespace: process.env.THREATLINT_PROFILE_NAMESPACE }
           : {}),
@@ -399,6 +399,7 @@ function createWebApp(options = {}) {
     const lookup = shared.lookup || createGitHubLookup();
     sets = createModuleSets({
       ...{ link, lookup, names: createGitHubNames({ lookup }), project: shared.config.host },
+      isLive: auth.isLive,
       tokenOf: kept.tokenOf,
       onAccessChanged: organizationId => live.recheck(organizationId),
       pausedText: name => pausedAccess(name).message,
@@ -442,7 +443,7 @@ function createWebApp(options = {}) {
   if (shared)
     registerOrganizationRoutes(app, {
       ...{ auth, live, membership, models, connections, kept, sets, endSet, limit, isClosing },
-      ...{ project: shared.config.host, log: logLine, places, secure },
+      ...{ project: shared.config.host, log: logLine, secure },
       ...{ auth0Router, clientId: configuration.clientId, tenantOrigin },
       auth0Failures: () => auth0Failures,
     });
@@ -621,7 +622,13 @@ function createWebApp(options = {}) {
       res.set('Retry-After', String(error.retryAfter));
     // These 5xx errors carry a message written for the person who made the request.
     const explained =
-      error.code === 'profile_capacity' ||
+      // Workbenches that could not start (lib/profile-workers.cjs).
+      [
+        'profile_not_cleaned_up',
+        'profile_runtime_silent',
+        'profile_stopped',
+        'profile_workers_closed',
+      ].includes(error.code) ||
       error.code === 'organization_management_unavailable' ||
       error.code === 'organization_operation_unavailable' ||
       // The invitation email provider refused or could not be reached (lib/mailer.cjs).

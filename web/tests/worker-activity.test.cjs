@@ -88,6 +88,13 @@ it('keeps activity private to authenticated profile workers and includes active 
   assert.equal((await f.call('/internal/activity', { secret: null })).status, 403);
   assert.equal((await f.call('/internal/activity', { secret: 'forged' })).status, 403);
   assert.deepEqual((await f.call('/internal/activity')).body, { busy: false, working: false });
+  // A workspace whose folder is gone, without which the gateway could never stop this worker.
+  const repoPath = path.join(f.root, 'gone');
+  fs.mkdirSync(repoPath);
+  const opened = await f.call('/api/session/local', { method: 'POST', json: { repoPath } });
+  assert.equal(opened.status, 200);
+  fs.rmdirSync(repoPath);
+  assert.deepEqual((await f.call('/internal/activity')).body, { busy: false, working: false });
   active = true;
   assert.deepEqual((await f.call('/internal/activity')).body, { busy: true, working: true });
 });
@@ -302,9 +309,9 @@ it('preserves detached AVIT work after the starting connection closes', async t 
   await eventually(async () => !(await f.call('/internal/activity')).body.busy);
 });
 
-it('stays busy while any review set is active, and a hosted worker runs four at once', async t => {
-  const setups = Array.from({ length: 4 }, deferred),
-    entered = Array.from({ length: 4 }, deferred);
+it('stays busy while any review set is active or waits, and a hosted worker runs four at once', async t => {
+  const setups = Array.from({ length: 5 }, deferred),
+    entered = Array.from({ length: 5 }, deferred);
   let started = 0;
   const f = await fixture(t, {
     integrations: {
@@ -338,33 +345,24 @@ it('stays busy while any review set is active, and a hosted worker runs four at 
   start('AVIT000000000000002', 'second');
   start('AVIT000000000000003', 'third');
   start('AVIT000000000000004', 'fourth');
-  await Promise.all(entered.map(entry => entry.promise));
+  await Promise.all(entered.slice(0, 4).map(entry => entry.promise));
   start('AVIT000000000000005', 'fifth');
   await eventually(() => replies.some(reply => reply.requestId === 'fifth'));
-  assert.deepEqual(
-    replies
-      .filter(reply => reply.type === 'avit_batch_error')
-      .map(reply => [reply.requestId, reply.code, reply.message]),
-    [
-      [
-        'fifth',
-        'set_limit',
-        '4 review sets are already running, the most this Workbench runs at once. Stop one or wait for one to finish.',
-      ],
-    ],
-  );
+  assert.equal(replies.at(-1).type, 'avit_run_created');
+  assert.equal(started, 4, 'the fifth waits');
   const closed = new Promise(resolve => ws.once('close', resolve));
   ws.terminate();
   await closed;
-  assert.equal(f.workbench.reviewSets.activeCount, 4);
-  for (const setup of setups.slice(0, 3)) setup.resolve();
+  assert.equal(f.workbench.reviewSets.activeCount, 5);
+  for (const setup of setups.slice(0, 4)) setup.resolve();
+  await entered[4].promise;
   await eventually(() => f.workbench.reviewSets.activeCount === 1);
   assert.deepEqual((await f.call('/internal/activity')).body, { busy: true, working: true });
-  setups[3].resolve();
+  setups[4].resolve();
   await eventually(async () => !(await f.call('/internal/activity')).body.busy);
   assert.deepEqual(
     f.workbench.reviewSets.list().map(summary => [summary.name, summary.status]),
-    ['Set 4', 'Set 3', 'Set 2', 'Set 1'].map(name => [name, 'complete']),
+    ['Set 5', 'Set 4', 'Set 3', 'Set 2', 'Set 1'].map(name => [name, 'complete']),
   );
 });
 

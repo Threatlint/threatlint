@@ -36,10 +36,11 @@ function superviseChild(
     stopping = null,
     killTimer = null;
   // timeoutMessage may be a function, so the message can include output gathered while the child ran.
-  const cancelLimit = awakeTimer(timeoutMs, () =>
-    stop(new Error(typeof timeoutMessage === 'function' ? timeoutMessage() : timeoutMessage)),
-  );
-  const timer = { clear: cancelLimit };
+  const limit = () =>
+    awakeTimer(timeoutMs, () =>
+      stop(new Error(typeof timeoutMessage === 'function' ? timeoutMessage() : timeoutMessage)),
+    );
+  const timer = { clear: limit() };
   const abort = () => stop(Object.assign(new Error('Run cancelled'), { name: 'AbortError' }));
 
   function finish(error, value) {
@@ -104,6 +105,18 @@ function superviseChild(
   if (signal?.aborted) queueMicrotask(abort);
   return {
     stop,
+    /** The child waits for something else: that time is not counted, and the signal still stops it. */
+    pause() {
+      timer.clear();
+    },
+    /** The child goes on with its whole time limit again, and the signal no longer stops it; false when it ended. */
+    proceed() {
+      if (settled || stopping) return false;
+      signal?.removeEventListener('abort', abort);
+      timer.clear();
+      timer.clear = limit();
+      return true;
+    },
     get settled() {
       return settled;
     },

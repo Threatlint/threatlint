@@ -69,14 +69,12 @@ class FakeServiceNow:
             return {"result": [self.isst_row]}
         if parsed.path.endswith(f"/api/now/table/{sn.AVIT_TABLE}"):
             assert query["sysparm_query"] in (
-                ["u_repository=compliance-backend"],
-                ["repository=compliance-backend"],
+                ["u_repository=compliance-backend^ORDERBYsys_id"],
+                ["repository=compliance-backend^ORDERBYsys_id"],
             )
-            return {
-                "result": self.avits
-                if query["sysparm_query"][0].startswith("u_repository=")
-                else []
-            }
+            offset, limit = (int(query[f"sysparm_{name}"][0]) for name in ("offset", "limit"))
+            listed = self.avits if query["sysparm_query"][0].startswith("u_repository=") else []
+            return {"result": listed[offset : offset + limit]}
         if parsed.path.endswith("/api/now/attachment"):
             return {"result": self.attachments}
         if parsed.path.endswith("/api/now/attachment/file"):
@@ -125,7 +123,10 @@ def test_isst_unions_both_repository_columns_without_duplicate_avits(monkeypatch
         for _method, url, _data in fake.calls
         if f"/table/{sn.AVIT_TABLE}?" in url
     ]
-    assert queries == ["u_repository=compliance-backend", "repository=compliance-backend"]
+    assert queries == [
+        "u_repository=compliance-backend^ORDERBYsys_id",
+        "repository=compliance-backend^ORDERBYsys_id",
+    ]
 
 
 def test_isst_can_derive_repository_from_url_and_branch_from_description(monkeypatch):
@@ -386,9 +387,9 @@ def test_isst_comment_requires_matching_stored_record(monkeypatch):
     assert any(method == "PATCH" for method, _url, _data in fake.calls)
 
 
-def test_summarize_number_reads_avit_outcomes_downloads_tp_reports_and_attaches(monkeypatch):
-    """`isst summarize` (CLI path): discover AVITs, read each one's disposition, download only the true-positive
-    report, and attach it to the ISST without closing it."""
+def test_summarize_number_reads_avit_outcomes_and_names_only_the_tp_reports(monkeypatch):
+    """`isst summarize` (CLI path): discover AVITs, read each one's disposition, and summarize with the attachment
+    of each true positive's report."""
     from threatlint import sctask
 
     record = {
@@ -411,7 +412,6 @@ def test_summarize_number_reads_avit_outcomes_downloads_tp_reports_and_attaches(
         },
     }
     monkeypatch.setattr(sctask, "avit_outcome", lambda instance, token, avit: outcomes[avit])
-    monkeypatch.setattr(sctask, "_download", lambda instance, token, attachment_id: b"PKword")
     captured = {}
 
     def fake_summarize(instance, token, rec, items):
@@ -427,9 +427,101 @@ def test_summarize_number_reads_avit_outcomes_downloads_tp_reports_and_attaches(
     result = isst.summarize_number(INSTANCE, "token", ISST, yes=True)
     assert result["isst"] == ISST
     tp = next(item for item in captured["items"] if item["avit"] == AVIT)
-    assert tp["report_bytes"] == b"PKword" and tp["attachment_name"] == name and tp["completed"]
+    assert tp["report"] == "att1" and tp["attachment_name"] == name and tp["completed"]
     fp = next(item for item in captured["items"] if item["avit"] == OTHER_BRANCH)
-    assert "report_bytes" not in fp and fp["completed"]
+    assert "report" not in fp and fp["completed"]
+
+
+@pytest.mark.parametrize("second", [b"PKword", b"not Word"], ids=["valid", "invalid"])
+def test_each_report_on_an_avit_is_read_when_it_is_attached(monkeypatch, second):
+    """The reports of a long ISST are never held together; one that is not a report stops the summary there."""
+    from threatlint import avit_resolve, sctask
+
+    steps = []
+    contents = {"att1": b"PKword", "att2": second}
+
+    def download(instance, token, attachment_id):
+        steps.append(f"read {attachment_id}")
+        return contents[attachment_id]
+
+    def attach(instance, token, sys_id, number, files, **_options):
+        steps.append(f"attach {number}")
+        return {name: "b" * 32 for name, _content, _type in files}
+
+    monkeypatch.setattr(sctask, "_download", download)
+    monkeypatch.setattr(avit_resolve, "replace_reports", attach)
+    monkeypatch.setattr(sn, "_request_json", FakeServiceNow())
+    record = {
+        "number": ISST,
+        "table": "u_isst_task",
+        "sys_id": SYS_ID,
+        "avits": [AVIT, OTHER_BRANCH],
+    }
+    outcomes = [
+        {
+            "avit": number,
+            "disposition": "TRUE POSITIVE",
+            "completed": True,
+            "report": f"att{index}",
+            "attachment_name": f"{number}-threatlint-fp-review.docx",
+        }
+        for index, number in enumerate(record["avits"], 1)
+    ]
+    first = ["read att1", f"attach {AVIT}", "read att2"]
+    if second == b"PKword":
+        assert len(isst.summarize(INSTANCE, "token", record, outcomes)["attachment_links"]) == 2
+        assert steps == [*first, f"attach {OTHER_BRANCH}"]
+    else:
+        with pytest.raises(ResolveError) as error:
+            isst.summarize(INSTANCE, "token", record, outcomes)
+        assert steps == first
+        assert str(error.value) == (
+            f"{OTHER_BRANCH} has no valid PDF report to attach to {ISST}. {ISST} is partly updated: reports of 1 "
+            "AVIT are attached, and the comment was not added. Run the summary again."
+        )
+
+
+def test_an_isst_that_waited_for_its_turn_reports_what_is_true_then(monkeypatch):
+    """Of what was read before the wait, only an AVIT that changed or is new on the branch is read again."""
+    from threatlint import sctask
+
+    listed, versions, reads, summarized = (
+        [AVIT, OTHER_BRANCH],
+        {AVIT: "1", OTHER_BRANCH: "1"},
+        [],
+        [],
+    )
+    record = {"number": ISST, "table": "u_isst_task", "sys_id": SYS_ID}
+    monkeypatch.setattr(isst, "discover", lambda *_: ({**record, "avits": [*listed]}, [*listed]))
+
+    def outcome(_instance, _token, number):
+        reads.append(number)
+        version = f"{versions[number]} 2026-12-29 10:00:00"
+        return {"avit": number, "disposition": "FALSE POSITIVE", "version": version}
+
+    def request(url, **_options):
+        assert "numberIN" in urllib.parse.unquote(url)
+        rows = [
+            {"number": number, "sys_mod_count": count, "sys_updated_on": "2026-12-29 10:00:00"}
+            for number, count in versions.items()
+        ]
+        return {"result": rows}
+
+    def turn():
+        assert reads == [AVIT, OTHER_BRANCH] and not summarized
+        versions.update({OTHER_BRANCH: "2", OTHER_PROJECT: "1"})
+        listed.append(OTHER_PROJECT)
+
+    def summarize(_instance, _token, current, outcomes):
+        summarized.append((current["avits"], [item["avit"] for item in outcomes]))
+        return {"attachment_links": {}, "closure_ready": True}
+
+    monkeypatch.setattr(sctask, "avit_outcome", outcome)
+    monkeypatch.setattr(sn, "_request_json", request)
+    monkeypatch.setattr(isst, "summarize", summarize)
+    isst.summarize_number(INSTANCE, "token", ISST, yes=True, turn=turn)
+    assert reads[2:] == [OTHER_BRANCH, OTHER_PROJECT]
+    assert summarized == [(listed, listed)]
 
 
 def test_summarize_number_errors_when_a_true_positive_has_no_report(monkeypatch):
@@ -452,10 +544,47 @@ def test_summarize_number_errors_when_a_true_positive_has_no_report(monkeypatch)
 
 
 def test_isst_discovery_has_no_avit_limit(monkeypatch):
-    """An ISST may name any number of AVITs; the Workbench reviews them one at a time, so discovery never caps them."""
-    many = [f"AVIT{9000000 + index:07d}" for index in range(57)]
+    """An ISST may name any number of AVITs, more than the 4,000 discovery once stopped at."""
+    many = [f"AVIT{9000000 + index:07d}" for index in range(4321)]
     fake = FakeServiceNow(avits=[avit(number) for number in many])
     monkeypatch.setattr(sn, "_request_json", fake)
     monkeypatch.setattr(sn, "field_labels", lambda *_: {})
     _record, numbers = isst.discover(INSTANCE, "token", ISST)
     assert numbers == many
+
+
+@pytest.mark.parametrize(
+    ("second_page", "message"),
+    [("error", "stopped answering after 200 AVITs"), ("same", "returned the same AVITs again")],
+)
+def test_isst_discovery_never_returns_a_part_of_the_avits(monkeypatch, second_page, message):
+    """A later page that fails, or an instance that ignores the offset, is an error: no AVIT is lost unseen."""
+    fake = FakeServiceNow(avits=[avit(f"AVIT{9000000 + index:07d}") for index in range(300)])
+
+    def request(url, **kwargs):
+        if "sysparm_offset=200" in url:
+            if second_page == "error":
+                raise sn.ServiceNowError("timed out")
+            url = url.replace("sysparm_offset=200", "sysparm_offset=0")
+        return fake(url, **kwargs)
+
+    monkeypatch.setattr(sn, "_request_json", request)
+    monkeypatch.setattr(sn, "field_labels", lambda *_: {})
+    with pytest.raises(ResolveError, match=message):
+        isst.discover(INSTANCE, "token", ISST)
+
+
+def test_isst_comment_names_every_avit_of_a_long_list(monkeypatch):
+    fake = FakeServiceNow()
+    monkeypatch.setattr(sn, "_request_json", fake)
+    many = [f"AVIT{9000000 + index:07d}" for index in range(2000)]
+    outcomes = [
+        {"avit": number, "disposition": "FALSE POSITIVE", "completed": True} for number in many
+    ]
+    record = {"number": ISST, "sys_id": SYS_ID, "table": "u_isst_task", "avits": many}
+    assert isst.summarize(INSTANCE, "token", record, outcomes)["closure_ready"] is True
+    comments = [
+        json.loads(data)["comments"] for method, _url, data in fake.calls if method == "PATCH"
+    ]
+    assert max(map(len, comments)) <= 3500
+    assert sn._AVIT_PATTERN.findall(" ".join(comments)) == many

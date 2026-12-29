@@ -105,7 +105,9 @@ report as `[ONE PAGER SUMMARY] <report name>.pdf`. If the summary cannot be
 rendered, `resolve` stops before changing the AVIT. To preview the summary first, run
 `threatlint one-pager review.md summary.pdf --avit AVIT...`.
 Use `--snow-instance URL` or saved instance settings, and `--aws-profile PROFILE`
-when credentials come from a named AWS profile. Fetch also accepts repeated
+when credentials come from a named AWS profile. A saved client ID and secret are used only
+with the instance they were saved for; for another one, set `THREATLINT_SNOW_CLIENT_ID`
+and `THREATLINT_SNOW_CLIENT_SECRET`, or save its connection. Fetch also accepts repeated
 `--avit` values or `--avit-file` containing a list of numbers.
 
 **Read the operation receipts.** ServiceNow can override requested state values.
@@ -207,6 +209,16 @@ store when available, with owner-only JSON fallbacks. A secret saved in these fi
 encrypted with the key in `secrets.key` beside them (see
 [Secrets at rest](workbench.md#secrets-at-rest)). `THREATLINT_HOME` relocates
 this configuration. On Windows, `~` means `%USERPROFILE%`.
+
+**Which client goes to which instance.** Credentials are looked for in this order:
+
+1. `THREATLINT_SNOW_CLIENT_ID` and `THREATLINT_SNOW_CLIENT_SECRET`, for the instance in use.
+2. The saved connection in `servicenow.json`, only for the instance it was saved with. When
+   `THREATLINT_SNOW_INSTANCE`, `--snow-instance`, or a request to the Workbench names another
+   instance, or the file names none, the command or request stops and says for which instance the
+   saved credentials are. Nothing is sent.
+3. Parameter Store, when no connection is saved. A review set in the Workbench that names another
+   instance than the configured one must bring its own client ID and secret.
 
 Behind a TLS-inspecting proxy, Threatlint can build
 private per-process `~/.threatlint/ca-bundle-*.pem` files from macOS/Windows trust
@@ -572,6 +584,21 @@ non-conservative TRUE POSITIVE or FALSE POSITIVE with its report; otherwise it
 comments and leaves the task open. True-positive
 AVITs still need remediation. OAuth access must include `sc_task` and attachments.
 
+A report that cannot be downloaded at first is tried again, like every other read. When it still
+fails after other reports were attached, the error says that the task is partly updated and that
+the comment was not added. Run the command again: it replaces the reports it attached before. The
+same applies to an ISST summary.
+
+**Programs that run other updates too.** Reading the outcomes of a very large task can take hours,
+and only the update must not run beside another one. With `--yes --wait-for-turn`, `sctask close`
+and `isst summarize` read everything, print
+`Every outcome is read; waiting for a line on standard input before the update`, and wait. An empty
+line lets the command go on; when standard input ends, it stops and changes nothing. What was read
+stays in the command, so nothing sent to it changes the outcomes. Before it writes, it reads the
+task, or the AVITs of the ISST, again and asks ServiceNow for the version (`sys_mod_count` and
+`sys_updated_on`) of each AVIT, 50 at a time. An AVIT that is new, has changed, or shows no version
+is read again in full, and every check runs again. The Workbench finalizes its groups this way.
+
 ## Information Security tasks (ISST)
 
 An ISST identifies its AVITs by its exact repository and branch rather than by a
@@ -589,7 +616,10 @@ each **true-positive** AVIT's PDF report to the ISST and adds a comment that lis
 the attached reports (and, when every reviewed AVIT was a false positive, notes the
 ISST and SCAN request can be closed). **Threatlint never closes an ISST**: true
 positives need remediation, so closure stays with the owner. Each false-positive
-report stays on its closed AVIT. The ISST's concrete task table is resolved through
+report stays on its closed AVIT. An ISST can have any number of AVITs: they are read
+page by page, and when ServiceNow stops answering part way the command fails instead
+of listing a part. A comment longer than 3,500 characters is posted in parts, on an
+SCTASK too. The ISST's concrete task table is resolved through
 `task.sys_class_name` (override with `THREATLINT_SNOW_ISST_TABLE`); OAuth access must
 include that table and its attachments.
 
@@ -605,9 +635,16 @@ slow finding does not block the next available review slot. The slots are shared
 every ServiceNow, DefectDojo, and SonarQube set in the Workbench
 (`THREATLINT_REVIEW_SLOTS`, default **8**, or for now **4** in the web app), and up to
 `THREATLINT_REVIEW_SETS` of those sets run at once, counted together (default **4**);
-a start beyond that is refused until a set finishes or is stopped. Updates to
+a set started beyond that waits, first come, first served, until one of them ends, and its
+row and header say **Waiting for another review set to finish**. It keeps the scope and
+organization it was started with, and **Stop** takes it out of the queue. If ServiceNow is set
+to another instance by then, the set ends with that reason and nothing is reviewed. Any set
+uses the saved credentials only with the instance they were saved for. Any number of
+sets, reviews, and updates may wait. Updates to
 ServiceNow, Semgrep, and fix PRs, and SCTASK and ISST finalization, run one at a time across every set and the
 Workbench's manual writes, so two writers never update records or tune rules concurrently.
+Finalization first reads the outcome of each AVIT, which can take hours for a very large
+SCTASK or ISST; other updates go on meanwhile, and **Stop** ends it.
 
 Sets belong to the Workbench, not the page: leaving Finding triage, reloading, closing
 the tab, or a dropped connection does not stop them. Returning, from any tab, lists every
@@ -679,7 +716,7 @@ records at the same time.
 ### ServiceNow updates to retry
 
 A kept review stays in the Workbench state directory (`pending-writebacks/`, readable
-only by the Workbench user) for up to 14 days, at most 200 at a time, with the
+only by the Workbench user) for up to 14 days, however many there are, with the
 ServiceNow instance it was reviewed for. The checkout is never kept. At most one review
 of an AVIT is kept for each instance: when a newer review of the same AVIT on the same
 instance starts its update, in any set, it replaces the kept one, and that set's log
@@ -734,7 +771,9 @@ ServiceNow requests in the CLI get up to three attempts on transient failures: a
 failed connection is retried for every request; a lost reply, or HTTP 502 or 504, only
 for reads, deletes, and the OAuth token request, since another POST or PATCH may
 already have been applied; HTTP 429 and 503 for every request, honoring `Retry-After`
-up to 60 s. Other HTTP errors are not retried. When a write's reply is lost or it gets
+up to 60 s. HTTP 401 on an access token that has expired gets a new token and the request
+is sent once more, so a command over thousands of AVITs outlasts one token. Other HTTP
+errors are not retried. When a write's reply is lost or it gets
 HTTP 500, 502 or 504, the error says ServiceNow may or may not have applied it; check
 the AVIT before resolving again. A TLS certificate failure, or a local TLS configuration
 error, is never retried.
@@ -921,7 +960,7 @@ not treated as citations.
 | OAuth client | Saved config or AWS Parameter Store → ServiceNow token endpoint |
 | AVIT evidence | ServiceNow → Markdown → reviewer; treat record content as untrusted data |
 | Source | ADO/GitHub → checkout → reviewer/model tools; not just a local-only operation when using a hosted model |
-| Report | Reviewer → temporary Markdown/PDF → ServiceNow PDF attachment when upload succeeds; manual CLI stages retain their reports, while headless AVIT workflows and Workbench review sets attempt cleanup even after failure. When a set does not complete the ServiceNow update, the Workbench keeps the redacted report and PDF in `pending-writebacks/` (owner-only) for up to 14 days, at most 200 at a time, until a retry updates ServiceNow or the review is discarded |
+| Report | Reviewer → temporary Markdown/PDF → ServiceNow PDF attachment when upload succeeds; manual CLI stages retain their reports, while headless AVIT workflows and Workbench review sets attempt cleanup even after failure. When a set does not complete the ServiceNow update, the Workbench keeps the redacted report and PDF in `pending-writebacks/` (owner-only) for up to 14 days, however many there are, until a retry updates ServiceNow or the review is discarded |
 | Semgrep token | Credential source → Semgrep API and rule publishing |
 | ADO service-account PAT | Configured AWS parameter → runtime memory → Azure DevOps; no local PAT copy |
 | Proposed fix | Reviewed diff → isolated applicability check → separate Azure DevOps or GitHub branch and PR with reviewers notified |

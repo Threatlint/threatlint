@@ -373,24 +373,26 @@ it('keeps settings, integration secrets, sessions and reports separate and persi
   );
 });
 
-it('Given more profiles than the computer has memory for, when the gateway starts in Docker mode, then it warns in its log and serves', async t => {
-  const settings = { THREATLINT_MAX_PROFILES: '100', THREATLINT_PROFILE_MEMORY_GB: '16' };
-  const saved = Object.keys(settings).map(key => [key, process.env[key]]);
-  t.after(() => {
-    for (const [key, value] of saved)
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+for (const value of ['3', '0', 'many', undefined])
+  it(`Given THREATLINT_MAX_PROFILES is ${value}, when the gateway starts in Docker mode, then it serves and ${value ? 'says once that the setting has no effect' : 'says nothing of it'}`, async t => {
+    const { THREATLINT_MAX_PROFILES: before } = process.env;
+    t.after(() => {
+      if (before === undefined) delete process.env.THREATLINT_MAX_PROFILES;
+      else process.env.THREATLINT_MAX_PROFILES = before;
+    });
+    if (value === undefined) delete process.env.THREATLINT_MAX_PROFILES;
+    else process.env.THREATLINT_MAX_PROFILES = value;
+    const lines = [];
+    const { web, origin } = await start(directory(t), {
+      mode: 'docker',
+      log: line => lines.push(line),
+    });
+    t.after(() => web.close());
+    assert.equal((await fetch(`${origin}/healthz`)).status, 200);
+    const said = lines.filter(line => line.includes('THREATLINT_MAX_PROFILES'));
+    assert.equal(said.length, value ? 1 : 0, lines.join('\n'));
+    if (value) assert.match(said[0], /has no effect/);
   });
-  Object.assign(process.env, settings);
-  const lines = [];
-  const { web, origin } = await start(directory(t), {
-    mode: 'docker',
-    log: line => lines.push(line),
-  });
-  t.after(() => web.close());
-  assert.equal((await fetch(`${origin}/healthz`)).status, 200);
-  assert.equal(lines.filter(line => /memory.*1602 GB/.test(line)).length, 1, lines.join('\n'));
-});
 
 it('authenticates WebSockets, scopes actions to the signed-in profile and revokes active sockets on logout', async t => {
   const root = directory(t),

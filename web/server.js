@@ -380,7 +380,7 @@ function createWorkbench(options = {}) {
     work,
     organizationModel,
   });
-  // One registry: the set limit, set names and retention count ServiceNow, DefectDojo and SonarQube sets together.
+  // One registry: the sets that run at once, set names and retention count ServiceNow, DefectDojo and SonarQube sets together.
   const sets = createReviewSetRegistry({ slots: reviewSlots.limit, work });
   const avitRuns = createAvitRuns(avitBatch, { registry: sets, work });
   const scannerRuns = createScannerRuns(scannerBatch, { registry: sets });

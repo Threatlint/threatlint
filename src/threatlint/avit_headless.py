@@ -768,7 +768,7 @@ def _run(
                         f"{record['number']} has no matching AVITs on its repository and branch"
                     )
                 isst_records.append(record)
-                numbers.extend(avit for avit in associated if avit not in numbers)
+                numbers = list(dict.fromkeys([*numbers, *associated]))
         if not numbers:
             raise ResolveError("No AVITs were found for this review")
         items, _missing, _excluded = sn.fetch_avits(instance, token, numbers)
@@ -830,7 +830,8 @@ def _run(
             outcomes.append({"avit": avit, "disposition": "NOT REVIEWED", "completed": False})
     for record in isst_records:
         try:
-            related = [item for item in outcomes if item["avit"] in record["avits"]]
+            associated = set(record["avits"])
+            related = [item for item in outcomes if item["avit"] in associated]
             isst.summarize(instance, token, record, related)
         except (ResolveError, sn.ServiceNowError, OSError, ValueError) as exc:
             print(f"ERROR: {record['number']}: {_safe_error(exc)}", file=sys.stderr)

@@ -46,6 +46,7 @@
  * the one recorded here).
  */
 const crypto = require('node:crypto');
+const { accessStatement } = require('../../lib/web-organizations/project-link.cjs');
 const { startSupabaseAuthStub, githubIdentity, ALICE_GITHUB } = require('./supabase-auth-stub.cjs');
 const {
   organizationData,
@@ -189,7 +190,7 @@ function twinOf(name) {
   if (name === 'threatlint_svc_web_github_connect') return 'threatlint_svc_github_connect';
   return name.replace(Object.hasOwn(WEB_CHANGE_FUNCTIONS, name) ? '_svc_' : '_gw_', '_');
 }
-/** A call as project-link.cjs writes it, with the names and types of its arguments. */
+/** A call as project-link.cjs writes it, with the names and types of its arguments. accessStatement() is another. */
 const GATEWAY_CALL =
   /^SELECT public\.(threatlint_gw_[a-z_]+)\(((?:(?:, )?p_[a-z_]+ => \$[1-9]::[a-z]+)+)\) AS result$/;
 
@@ -1482,6 +1483,12 @@ async function startOrganizationsProject(
 
   /** What a query of the gateway answers: its rows, or it throws as pg does. */
   async function gatewayQuery({ text, values }) {
+    if (text === accessStatement([]).text) {
+      const [actors, orgs] = values;
+      const body = n => ({ p_actor: actors[n], p_org: orgs[n] });
+      const answers = actors.map((_actor, n) => gatewayCall('threatlint_gw_access', body(n)));
+      return { rows: (await Promise.all(answers)).map(result => ({ result })) };
+    }
     const [, name, list] = GATEWAY_CALL.exec(text) ?? [];
     if (!name) throw new TypeError(`not a call of the gateway: ${text}`);
     const args = list.split(', ').map(each => /^(\w+) => \$(\d)::(\w+)$/.exec(each).slice(1));
@@ -1491,6 +1498,10 @@ async function startOrganizationsProject(
         throw new TypeError(`${name} has no ${key} of type ${type}`);
     if (values.length !== args.length) throw new TypeError(`${name} has other values`);
     const body = Object.fromEntries(args.map(([key], n) => [key, values[n]]));
+    return { rows: [{ result: await gatewayCall(name, body) }] };
+  }
+  /** What one function answers the gateway, or it throws as pg does. */
+  async function gatewayCall(name, body) {
     const called = callName(twinOf(name));
     const call = { name: called, method: 'gateway', path: name, query: {}, body, headers: {} };
     stub.calls.push(call);
@@ -1501,7 +1512,7 @@ async function startOrganizationsProject(
       losing.times--;
       answer = { status: losing.status, body: {} };
     }
-    if (answer.status < 300) return { rows: [{ result: answer.body }] };
+    if (answer.status < 300) return answer.body;
     const { code, message = 'Connection terminated unexpectedly' } = answer.body;
     throw Object.assign(new Error(message), code === undefined ? {} : { code });
   }

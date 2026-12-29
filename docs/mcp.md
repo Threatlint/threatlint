@@ -458,8 +458,8 @@ together with the Workbench's DefectDojo and SonarQube sets; an optional `label`
 `Set N · label`. It is cleaned as a page's is (one line, characters that show as nothing
 removed) and keeps its first 80 visible characters. Several sets can run at once in one Workbench, up to
 `THREATLINT_REVIEW_SETS` (default 4), counting ServiceNow,
-DefectDojo, and SonarQube sets together; a start beyond that returns an error naming how
-many sets are running, until one finishes or is stopped. All sets share the Workbench's
+DefectDojo, and SonarQube sets together; a set started beyond that has the status `waiting`
+and begins, first come, first served, when one finishes or is stopped. All sets share the Workbench's
 review slots (`THREATLINT_REVIEW_SLOTS`, default 8, or for now 4 hosted) with DefectDojo and
 SonarQube reviews, and ServiceNow sets share one external-update lane. A record already
 held by another running set is reviewed and updated once: this set's final event for it
@@ -470,11 +470,13 @@ repeats that result, with `sharedFrom` naming the set that produced it. See
 `offset`, `limit`, and `nextOffset`, plus the Workbench's `limits` (`sets` and `slots`).
 DefectDojo and SonarQube sets started on the page are not listed, but they count toward
 the same `sets` limit. A summary carries the set's `runId`, `name`, `origin` (`mcp` or
-`page`), `status` (`expanding`, `running`, `stopping`, `complete`, `cancelled`, or `error`),
+`page`), `status` (`waiting`, `expanding`, `running`, `stopping`, `complete`, `cancelled`, or `error`),
 `active`, and counts such as `total`, `done`, `results`, and `shared`. Poll one set with
 `get_avit_review` and its `runId`, using `offset`, `limit`, and `nextOffset` for event
-pages. `active:false` means the set finished; inspect its outcome/error events. Omitting
-`runId` selects the most recently started ServiceNow set. The Workbench retains the 12 most
+pages. A list of more than 100 numbers in an event, such as the `avits` of a large set, is
+given as its first 100 and, in `avitsTotal`, its length; every AVIT also has events of its
+own. `active:false` means the set finished; inspect its outcome/error events. Omitting
+`runId` selects the most recently started ServiceNow set. The Workbench retains the 100 most
 recently finished review sets of every kind, fewer when their event histories are large,
 removing the set that finished first; a set that has just finished goes last, so its
 final result can still be polled. A set that finishes with more than the 400,000 events
