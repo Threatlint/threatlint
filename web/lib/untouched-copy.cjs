@@ -20,7 +20,6 @@
  * the start. So a file counts as changed only when its bytes are neither those of the commit nor those that git
  * writes for it.
  */
-const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { FOR_COPIES, SAVED } = require('./copy-settings.cjs');
@@ -55,14 +54,6 @@ const OWN_ENTRIES = new Set([
 const SUBMODULE = '160000';
 /** A file as ls-files lists it: its mode, the name of its content, and its path. */
 const FILE = /^H (\d+) ([0-9a-f]+) 0\t(.+)$/s;
-
-/** The name git gives these bytes, in the kind of hash the repository uses. */
-const blobName = (bytes, like) =>
-  crypto
-    .createHash(like.length === 64 ? 'sha256' : 'sha1')
-    .update(`blob ${bytes.length}\0`)
-    .update(bytes)
-    .digest('hex');
 
 /** What git recorded of HEAD, the oldest first: { from, to, what }. */
 function headLog(repoPath) {
@@ -187,16 +178,25 @@ async function isUntouched({ git, repoPath, commit, url, tag }) {
   for (const name of new Set(programs))
     for (const file of await list('ls-files', '--', `:(attr:filter=${name})`)) compared.add(file);
 
+  // No program changes a link.
+  const plain = [...compared].filter(file => files.get(file).mode.startsWith('100'));
+  if (!plain.length) return true;
+  // What git calls the bytes of each as they are now.
+  const now = await run(['hash-object', '--no-filters', '--stdin-paths'], {
+    input: plain.map(file => `./${file}\n`).join(''),
+  });
+  const names = now.split('\n').filter(Boolean);
+  if (names.length !== plain.length) return false;
+
   // Of the files whose bytes are not those of the commit: what git is asked, and what it answers if nobody edited one.
   let asked = '';
   let expected = '';
-  for (const file of compared) {
-    const { mode, name } = files.get(file);
-    if (!mode.startsWith('100')) continue; // A link: no program changes it.
+  for (const [index, file] of plain.entries()) {
+    const { name } = files.get(file);
+    if (names[index] === name) continue;
     const place = path.join(repoPath, file);
     if (expected.length + fs.statSync(place).size > COMPARED_BYTES) return false;
     const bytes = await fs.promises.readFile(place);
-    if (blobName(bytes, name) === name) continue;
     asked += `${name} ${file}\n`;
     expected += `${name}\n${bytes.toString('latin1')}\n`;
   }
