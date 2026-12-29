@@ -563,7 +563,7 @@ test('the review scope tells the agent what the workspace holds and forbids clea
   assert.ok(scope.length < 12_000);
 });
 
-test('the sources facade exposes credentialFor only as a non-enumerable host accessor', async () => {
+test('the sources facade exposes credentialFor and restore only as non-enumerable host accessors', async () => {
   const { registerSourceRoutes } = require('../lib/routes/sources.cjs');
   const app = express();
   const scm = {
@@ -571,9 +571,11 @@ test('the sources facade exposes credentialFor only as a non-enumerable host acc
     credential: id => ({ provider: 'github', token: TOKENS[id], kind: 'user' }),
   };
   const facade = registerSourceRoutes(app, { store: {}, scm, integrations: { githubApp: {} } });
-  assert.equal(Object.keys(facade).includes('credentialFor'), false);
-  assert.equal(JSON.stringify(facade).includes('credentialFor'), false);
-  assert.equal({ ...facade }.credentialFor, undefined);
+  for (const name of ['credentialFor', 'restore']) {
+    assert.equal(typeof facade[name], 'function');
+    assert.equal(Object.keys(facade).includes(name), false);
+    assert.equal({ ...facade }[name], undefined);
+  }
   assert.equal((await facade.credentialFor(GITHUB.id)).token, TOKENS[GITHUB.id]);
   const legacy = registerSourceRoutes(express(), {
     store: {},

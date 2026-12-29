@@ -479,6 +479,24 @@ describe('Feature: the worker token never appears in command arguments or saved 
   );
 });
 
+describe('Feature: a person who comes back goes before the cleanup of the server', () => {
+  it('Scenario: Given a cleanup that takes the name of the container while the network of a start is made, when the Workbench starts, then the name is free again', async t => {
+    const user = person();
+    const ready = await readyWorkbench(t);
+    const containers = new Set();
+    const run = ([command, step, name]) => {
+      if (step === 'create') containers.add(`threatlint-core-test-${user.id}`);
+      if (command === 'rm') containers.delete(name);
+      return ready;
+    };
+    const taken = [];
+    const spawned = args => taken.push(containers.has(args[args.indexOf('--name') + 1]));
+    const workers = dockerWorkers(t, { run, spawned });
+    (await workers.acquire(user)).release();
+    assert.deepEqual(taken, [false]);
+  });
+});
+
 describe('Feature: many Workbenches that start in Docker at once do not make each other fail', () => {
   it('Scenario: Given 200 people who come at once and a processor that their starts share, when only a few start at a time, then every Workbench gets ready within its limit', async t => {
     skipPolls(t);

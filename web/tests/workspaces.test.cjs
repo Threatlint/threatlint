@@ -4,11 +4,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createDiskLimits } = require('../lib/disk-limits.cjs');
+const { createRepositoryCopies } = require('../lib/repository-copies.cjs');
+const { registerWorkspaceRoutes } = require('../lib/routes/workspace.cjs');
 const { createWorkspaces } = require('../lib/workspaces.cjs');
+const { FOR_COPIES, SAVED_BY_CLONE } = require('../lib/copy-settings.cjs');
 const { createStore } = require('../lib/store.cjs');
 const { withEnvironment } = require('./helpers/fs-env.cjs');
 const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
 const { gitConfig } = require('./helpers/scm-fixture.cjs');
+const { repositoryServer } = require('./helpers/repository-copies.cjs');
+const { until } = require('./helpers/wait.cjs');
 
 test('local workspaces normalize folders, reuse existing sessions and reject missing/file targets', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-workspaces-'));
@@ -23,6 +29,71 @@ test('local workspaces normalize folders, reuse existing sessions and reject mis
     () => workspaces.open({ repoPath: path.join(root, 'sessions.json') }),
     /not a file/,
   );
+});
+
+test('the folder of a clone is opened as that clone, also through a link, and a folder in it or above as one of its own', async t => {
+  const server = repositoryServer(t);
+  const store = createStore(null);
+  const workspaces = createWorkspaces({ store });
+  const link = path.join(server.root, 'link');
+  fs.symlinkSync(server.temporary, link, 'junction');
+  const copy = await server.clone(store, { folder: link });
+  const there = path.join(server.temporary, path.basename(copy.tempDir), 'repo');
+  for (const repoPath of [copy.repoPath, there])
+    assert.deepEqual(workspaces.open({ repoPath }), {
+      sessionId: copy.id,
+      repoPath: copy.repoPath,
+    });
+  for (const repoPath of [path.join(there, 'src'), path.dirname(there)])
+    assert.notEqual(workspaces.open({ repoPath }).sessionId, copy.id);
+  assert.equal(store.sessions.size, 3);
+});
+
+test('the workspace list says which files are here, kept or away, and a person deletes a copy, never a folder they opened', async t => {
+  const server = repositoryServer(t);
+  const store = createStore(null);
+  const copies = createRepositoryCopies({
+    ...{ store, diskLimits: createDiskLimits(), execFile: server.execFile, log: () => {} },
+  });
+  t.after(() => copies.close());
+  const handlers = new Map();
+  const on = method => (route, handler) => handlers.set(`${method} ${route}`, handler);
+  const app = { get: on('GET'), post: on('POST'), delete: on('DELETE') };
+  registerWorkspaceRoutes(app, { store, reports: {}, copies });
+  const call = (route, params) =>
+    new Promise(resolve => {
+      let status = 200;
+      const res = {
+        status: code => ((status = code), res),
+        json: body => resolve({ status, body }),
+      };
+      handlers.get(route)({ params }, res);
+    });
+  const listed = async ({ id }) => {
+    const { files, filesReason } = (await call('GET /api/sessions')).body.find(
+      item => item.id === id,
+    );
+    return [files, filesReason];
+  };
+  const remove = id => call('DELETE /api/session/:id/files', { id });
+
+  const copy = await server.clone(store);
+  const opened = store.sessions.get(store.create(server.served));
+  assert.deepEqual(await listed(copy), ['here', undefined]);
+  assert.deepEqual(await listed(opened), [null, undefined]);
+  fs.writeFileSync(path.join(copy.repoPath, 'app.js'), 'mine\n');
+  const release = await copies.use(copy, { scan: true });
+  assert.equal((await remove(copy.id)).status, 409, 'a scan uses it');
+  release();
+  await until(() => copies.state(copy).files === 'kept', 'the copy to be kept');
+  assert.deepEqual(await listed(copy), ['kept', 'changed']);
+  assert.deepEqual(await remove(copy.id), { status: 200, body: { id: copy.id } });
+  assert.deepEqual(await listed(copy), ['away', undefined]);
+  assert.equal(fs.existsSync(copy.tempDir), false);
+
+  assert.equal((await remove(opened.id)).status, 409);
+  assert.equal((await remove('unknown')).status, 404);
+  assert.equal(fs.readFileSync(path.join(server.served, 'app.js'), 'utf8'), 'one\n');
 });
 
 test('HTTPS clone reuses safe git flags, suppresses interactive credentials and preserves managed checkout metadata', async t => {
@@ -44,11 +115,13 @@ test('HTTPS clone reuses safe git flags, suppresses interactive credentials and 
     url: 'https://example.test/org/repo.git',
     branch: 'feature/security',
   });
-  assert.deepEqual(calls[0][1].slice(0, 7), [
-    '-c',
-    'core.hooksPath=',
+  assert.deepEqual(calls[0][1].slice(0, -2), [
+    ...FOR_COPIES,
     'clone',
     '--depth=20',
+    '--no-tags',
+    '--template=',
+    ...SAVED_BY_CLONE,
     '--branch',
     'feature/security',
     '--',

@@ -13,6 +13,8 @@
  * options.managedSources yields Integrations rows; options.connect(input) answers scm.connect (default: refused),
  * and a session it returns is listed until disconnected. options.githubApp mints the installation tokens of a GitHub
  * App (default: there is none), and options.ownSources() says whether what is saved here may be used.
+ * options.scm is a source manager in place of the recording one; options.store, savedInputs and organizationName go on
+ * as they are.
  */
 
 const fs = require('node:fs');
@@ -64,7 +66,7 @@ function savedTokenRoutes(t, options = {}) {
     return { code: 1, stdout: '', stderr: 'ERROR: none' };
   };
   const sessions = [];
-  const scm = {
+  const scm = options.scm || {
     list: () => [...sessions],
     connect: async input => {
       connects.push(input);
@@ -91,10 +93,12 @@ function savedTokenRoutes(t, options = {}) {
     clearTokens() {},
   };
   const facade = registerSourceRoutes(app, {
-    store: {},
+    store: options.store || {},
     scm,
     integrations: { threatlintCli: cli, githubApp, managedSources: options.managedSources },
     ownSources: options.ownSources,
+    savedInputs: options.savedInputs,
+    organizationName: options.organizationName,
   });
   return { facade, commands, connects, routes };
 }

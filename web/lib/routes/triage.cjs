@@ -18,6 +18,7 @@ const { canonicalAgentId } = require('../agents.cjs');
 const { closingDecisionForAll, closingFacts } = require('../finding-disposition.cjs');
 const { handle, HttpError } = require('../http.cjs');
 const { OWN_WORK } = require('../work-scope.cjs');
+const { NO_COPIES } = require('../repository-copies.cjs');
 const servicenow = require('../servicenow.cjs');
 const onePager = require('../one-pager.cjs');
 const semgrep = require('../semgrep-cloud.cjs');
@@ -108,7 +109,8 @@ function sharesRecord(report, finding, avit) {
 
 /**
  * `manualWrites` (manual-writes.cjs) is the Workbench's; without it the routes get a lane and claims of their own.
- * `diskLimits` (disk-limits.cjs) decides whether the clone of a code-scanner review has room.
+ * `diskLimits` (disk-limits.cjs) decides whether the clone of a code-scanner review has room. `copies`
+ * (repository-copies.cjs) gets the files that an exception is bound to when they are away.
  */
 function registerTriageRoutes(
   app,
@@ -120,6 +122,7 @@ function registerTriageRoutes(
     organizationModel,
     work = OWN_WORK,
     diskLimits,
+    copies = NO_COPIES,
   },
 ) {
   const fetchImpl = integrations.fetchImpl;
@@ -169,6 +172,21 @@ function registerTriageRoutes(
         409,
       );
     return { issue, connection: scanners.connection('sonar') };
+  }
+
+  /** Saves an exception for the exact file in the workspace; false when that file cannot be had. */
+  async function saveException(session, ...exception) {
+    let release;
+    try {
+      release = await copies.use(session, { work: work.current() });
+    } catch {
+      return false;
+    }
+    try {
+      return scannerPolicies?.save(session, ...exception) || false;
+    } finally {
+      release();
+    }
   }
 
   // What the person is asked to confirm. The finding may be another member's text, so the page shows
@@ -260,8 +278,7 @@ function registerTriageRoutes(
           `${report.id}-${finding.id}.trivyignore.yaml`,
         );
         fs.writeFileSync(file, content, { mode: 0o600 });
-        const appliedLocally =
-          scannerPolicies?.save(session, target, expires, report.id, finding.id) || false;
+        const appliedLocally = await saveException(session, target, expires, report.id, finding.id);
         return {
           scanner: 'trivy',
           action: 'saved-local-policy',
@@ -301,14 +318,13 @@ function registerTriageRoutes(
             409,
           );
         const expires = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
-        const appliedLocally =
-          scannerPolicies?.save(
-            session,
-            { kind: 'mobsf', rule, path: relative },
-            expires,
-            report.id,
-            finding.id,
-          ) || false;
+        const appliedLocally = await saveException(
+          session,
+          { kind: 'mobsf', rule, path: relative },
+          expires,
+          report.id,
+          finding.id,
+        );
         return {
           scanner: 'mobsf',
           action: appliedLocally ? 'saved-local-exception' : 'not-saved',

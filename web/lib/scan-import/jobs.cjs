@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { providerRequest, redact } = require('../pipeline.cjs');
+const { NO_COPIES } = require('../repository-copies.cjs');
 const { usesOrganizationModel, NO_ORGANIZATION_MODEL } = require('../organization-model.cjs');
 const { createOwner, createRecordFile, isGone, mergeFields } = require('../shared-records.cjs');
 const { ACCESS_ENDED, OWN_WORK, sameScope } = require('../work-scope.cjs');
@@ -223,7 +224,8 @@ const PROVIDER_FIELDS = [
  * manualWrites (manual-writes.cjs) is the Workbench's, so posts respect review sets and take the update lane.
  * organizationModel (organization-model.cjs) answers provider 'organization'; the job then only says that its model
  * is the organization's, and a later post asks for it again. diskLimits (disk-limits.cjs) decides whether the clone
- * of a post's code-scanner review has room.
+ * of a post's code-scanner review has room. copies (repository-copies.cjs) keeps the files of an import's workspace from
+ * its start to its end, also while it waits, and gets them again when they are away.
  * Job summaries (never the upload or provider credentials) persist in <store>/scan-imports.json.
  */
 function createScanImports({
@@ -235,6 +237,7 @@ function createScanImports({
   work = OWN_WORK,
   organizationModel = NO_ORGANIZATION_MODEL,
   diskLimits,
+  copies = NO_COPIES,
   indexLimit,
 }) {
   const index = store.directory ? path.join(store.directory, 'scan-imports.json') : null;
@@ -509,6 +512,7 @@ function createScanImports({
   async function runJob(job, detected, settings, workspace, supportingEvidence, signal) {
     const { organization = null } = job;
     const uploadedAt = new Date(job.createdAt);
+    let release = () => {};
     try {
       checkAbort(signal);
       update(job, { status: 'parsing', detail: 'Extracting and redacting findings' });
@@ -538,6 +542,15 @@ function createScanImports({
           ? `Triaging with ${settings.model}`
           : 'Saving findings without model review',
       });
+      const session = store.sessions.get(workspace?.id);
+      // Without a model nothing reads them.
+      if (session && settings)
+        release = await copies.use(session, {
+          scan: true,
+          signal,
+          work: organization,
+          onFetch: ({ name }) => update(job, { detail: `Getting the files of ${name} again` }),
+        });
       const verdicts = await fromTriage().triage(parsed, {
         settings,
         override,
@@ -605,6 +618,8 @@ function createScanImports({
     } catch (error) {
       failed(job, error, signal);
       return false;
+    } finally {
+      release();
     }
     return true;
   }
@@ -666,7 +681,17 @@ function createScanImports({
    * context is what the job and its report are for. An upload takes it here, before the first await.
    * A caller that fetches first (tracker tickets) takes startWork() before the fetch and passes it.
    */
-  async function create({ filename, content, fields = {}, context = startWork() }) {
+  async function create({ context = startWork(), ...upload }) {
+    const held = { release() {} };
+    try {
+      return await accept({ ...upload, context }, held);
+    } catch (error) {
+      held.release();
+      throw error;
+    }
+  }
+  /** create(), which ends what is held of the workspace when this refuses the upload. */
+  async function accept({ filename, content, fields = {}, context }, held) {
     if (closed) fail('The import runner is shutting down', 503);
     let execution;
     try {
@@ -704,9 +729,10 @@ function createScanImports({
     let workspace = null;
     if (fields.workspaceId) {
       const session = store.sessions.get(String(fields.workspaceId));
-      if (!session || !sameScope(session.organization, context) || !fs.existsSync(session.repoPath))
+      if (!session || !sameScope(session.organization, context) || !copies.available(session))
         fail('Workspace not found; open the repository in the Workbench first', 404);
       requireRepository(session, 'triage a scan report against it');
+      held.release = copies.hold(session, { scan: true });
       workspace = { id: session.id, repoPath: session.repoPath, provenance: session.provenance };
     }
     if (fields.sourceUrl) {
@@ -722,6 +748,7 @@ function createScanImports({
         fields.sourceBranch || '',
         context,
       );
+      held.release = copies.hold(store.sessions.get(workspace.id), { scan: true });
     }
     const fromOrganization = usesOrganizationModel(fields);
     // A person's own model is known at once: only the organization's is waited for.
@@ -784,7 +811,7 @@ function createScanImports({
     const accepted = { id: job.id, status: job.status };
     // Independent uploads may overlap. Supporting evidence and session keys remain only in this closure; admission is bounded.
     const controller = new AbortController();
-    const done = startImport(job, controller, () =>
+    const done = startImport(job, controller, held.release, () =>
       runJob(job, detected, settings, workspace, supportingEvidence, controller.signal),
     );
     return { job, accepted, done };
@@ -794,9 +821,10 @@ function createScanImports({
    * Runs `triage` (runJob) in admission, then the upload after it outside admission
    * (uploadAfterTriage); the import stays pending until both end. Built here rather than in create()
    * so the chain's closures do not share create()'s scope: an upload waiting for the update lane
-   * keeps only its job and controller, not the parsed upload, evidence and settings.
+   * keeps only its job and controller, not the parsed upload, evidence and settings. release() ends
+   * what is held of its workspace, also for an import that was stopped before it ran.
    */
-  function startImport(job, controller, triage) {
+  function startImport(job, controller, release, triage) {
     const { id } = job;
     const ended = stopWithRole(job, controller);
     const done = admitImport(triage, { signal: controller.signal })
@@ -804,6 +832,7 @@ function createScanImports({
       .catch(error => failed(job, error, controller.signal))
       .finally(() => {
         ended();
+        release();
         pending.delete(id);
       });
     pending.set(id, { controller, done });

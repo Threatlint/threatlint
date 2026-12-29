@@ -3,6 +3,7 @@
 const { AGENTS, SKILLS, publicAgent, canonicalAgentId } = require('./agents.cjs');
 const { executeTool } = require('./tools.cjs');
 const { createDecisionsSeen, seenIn, clientOf } = require('./mcp-decisions-seen.cjs');
+const { NO_COPIES } = require('./repository-copies.cjs');
 
 const MAX_RESULT_BYTES = 2 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 36 * 1024 * 1024;
@@ -29,11 +30,14 @@ function loadMcpSdk() {
  * on the page (desktop-access.cjs toolRefusal()): a tool takes the permission of the route that does the
  * same, `read` for one that only reads and `review` for one that changes something or asks a service.
  * tests/permission-routes.test.cjs lists every tool with its route.
+ *
+ * A tool may give a client the path of a clone, which it then reads with programs of its own. So each use of one
+ * keeps its files here for an hour (repository-copies.cjs visit()).
  */
 function createMcpServer(dependencies) {
   const { McpServer, z } = loadMcpSdk();
   const { findingInWorkspace } = require('./finding-intelligence-scope.cjs');
-  const { store, intelligence, reports, workspaces, sources } = dependencies;
+  const { store, intelligence, reports, workspaces, sources, copies = NO_COPIES } = dependencies;
   const activity = dependencies.mcpActivity || { active: 0 };
   // A server without a client's memory of its own (stdio) has one client.
   const seen =
@@ -63,6 +67,12 @@ function createMcpServer(dependencies) {
     const session = sessions().get(sessionId);
     if (!session) throw new Error('Workspace not found in this profile');
     return session;
+  };
+  /** result, of a tool that made the workspace of a clone. */
+  const visited = result => {
+    const session = store.sessions.get(result.sessionId);
+    if (session) copies.visit(session);
+    return result;
   };
   const permissionOf = ({ permission, readOnly, openWorld }) =>
     permission || (readOnly === false || openWorld ? 'review' : 'read');
@@ -206,7 +216,7 @@ function createMcpServer(dependencies) {
         branch: z.string().min(1).max(200).optional(),
         confirm: z.literal(true),
       },
-      input => workspaces.clone(input),
+      async input => visited(await workspaces.clone(input)),
       { readOnly: false, openWorld: true },
     );
     tool(
@@ -216,10 +226,17 @@ function createMcpServer(dependencies) {
       ({ sessionId }) => workspaces.get(sessionId),
     );
   }
-  const inspect = async (sessionId, name, input) => {
-    const text = await executeTool(name, input, workspace(sessionId).repoPath);
-    if (/^(?:Error:|Tool error:)/.test(text)) throw new Error(text);
-    return { text, trust: 'untrusted repository evidence' };
+  const inspect = async (sessionId, name, input, { signal } = {}) => {
+    const session = workspace(sessionId);
+    const release = await copies.use(session, { signal, work: session.organization });
+    try {
+      copies.visit(session);
+      const text = await executeTool(name, input, session.repoPath);
+      if (/^(?:Error:|Tool error:)/.test(text)) throw new Error(text);
+      return { text, trust: 'untrusted repository evidence' };
+    } finally {
+      release();
+    }
   };
   tool(
     'read_file',
@@ -230,7 +247,7 @@ function createMcpServer(dependencies) {
       offset: z.number().int().min(0).optional(),
       limit: z.number().int().min(1).max(2000).optional(),
     },
-    ({ sessionId, ...input }) => inspect(sessionId, 'Read', input),
+    ({ sessionId, ...input }, extra) => inspect(sessionId, 'Read', input, extra),
   );
   tool(
     'find_files',
@@ -239,7 +256,7 @@ function createMcpServer(dependencies) {
       sessionId: id,
       pattern: z.string().min(1).max(500),
     },
-    ({ sessionId, ...input }) => inspect(sessionId, 'Glob', input),
+    ({ sessionId, ...input }, extra) => inspect(sessionId, 'Glob', input, extra),
   );
   tool(
     'search_files',
@@ -250,7 +267,7 @@ function createMcpServer(dependencies) {
       path: z.string().max(4096).optional(),
       flags: z.enum(['i', '']).optional(),
     },
-    ({ sessionId, ...input }) => inspect(sessionId, 'Grep', input),
+    ({ sessionId, ...input }, extra) => inspect(sessionId, 'Grep', input, extra),
   );
   tool(
     'inspect_git',
@@ -272,10 +289,13 @@ function createMcpServer(dependencies) {
       ]),
       args: z.array(z.string().max(1000)).max(100).optional(),
     },
-    ({ sessionId, command, args = [] }) =>
-      inspect(sessionId, 'Bash', {
-        command: require('shell-quote').quote(['git', command, ...args]),
-      }),
+    ({ sessionId, command, args = [] }, extra) =>
+      inspect(
+        sessionId,
+        'Bash',
+        { command: require('shell-quote').quote(['git', command, ...args]) },
+        extra,
+      ),
   );
   findingTool(
     'list_findings',
@@ -361,6 +381,7 @@ function createMcpServer(dependencies) {
     reportFor,
     reports,
     sessions,
+    copies,
   });
   require('./mcp-provider-tools.cjs').registerProviderTools({
     tool,
@@ -379,7 +400,7 @@ function createMcpServer(dependencies) {
     intelligence,
     store,
   });
-  if (sources) require('./mcp-sources.cjs').registerSourceTools({ tool, z, id, sources });
+  if (sources) require('./mcp-sources.cjs').registerSourceTools({ tool, z, id, sources, visited });
   // Compatibility for embedders supplying the original minimal dependency object.
   else if (dependencies.scm) {
     tool(

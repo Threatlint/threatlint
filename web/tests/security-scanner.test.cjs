@@ -128,6 +128,7 @@ test('a workspace whose folder is gone is busy only with a scan of that folder',
     store.sessions.set(id, { id, repoPath: path.join(folder, id) });
   }
   const { id } = scanner.start({ sessionId: 'one' });
+  while (!release) await tick();
   for (const name of ['one', 'two']) fs.rmdirSync(path.join(folder, name));
   const busy = () => [...store.sessions.keys()].filter(name => scanner.isBusy(name));
   assert.deepEqual(busy(), ['one']);

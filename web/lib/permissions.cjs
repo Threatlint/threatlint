@@ -142,6 +142,7 @@ const WHILE_SUSPENDED = [
   'DELETE /api/management/connections/:id',
   'DELETE /api/scm/connections/:id',
   'DELETE /api/session/:id/reports/:reportId',
+  'DELETE /api/session/:id/files',
   'DELETE /api/library/reports/:id',
   'DELETE /api/design-inputs/:id',
   'DELETE /api/sidekick/loadouts/:name',

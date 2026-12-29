@@ -173,18 +173,27 @@ function withTreeKill(child, { env = process.env, spawn: start = spawn } = {}) {
 /**
  * execFile for a program that starts others, as git does: it resolves with { stdout, stderr } or rejects with an
  * error that has code, stdout and stderr, but only once the program has closed, and a stop (signal, timeout, more
- * than maxBuffer characters of output) ends its whole process tree.
+ * than maxBuffer characters of output) ends its whole process tree. With encoding 'latin1' each character of stdout
+ * is one byte of what the program wrote. input is what the program reads, if anything.
  */
-function execFileTree(file, args, { signal, timeout, maxBuffer, ...options }) {
+function execFileTree(
+  file,
+  args,
+  { signal, timeout, maxBuffer, encoding = 'utf8', input, ...options },
+) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const child = withTreeKill(
       spawn(file, args, {
         ...options,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
       }),
     );
+    if (child.stdin) {
+      child.stdin.on('error', () => {}); // The program ended before it had read all: its code says why.
+      child.stdin.end(input);
+    }
     const output = { stdout: '', stderr: '' };
     let code;
     child.once('error', error => {
@@ -204,7 +213,7 @@ function execFileTree(file, args, { signal, timeout, maxBuffer, ...options }) {
       },
     });
     for (const name of ['stdout', 'stderr'])
-      child[name]?.setEncoding('utf8').on('data', chunk => {
+      child[name]?.setEncoding(encoding).on('data', chunk => {
         output[name] += chunk;
         if (output[name].length > maxBuffer)
           lifecycle.stop(new Error(`${file} wrote too much output`));

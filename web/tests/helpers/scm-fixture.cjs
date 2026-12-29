@@ -7,6 +7,8 @@
  * and repository directory, plus the requests, Git runs and lookups it saw. Nothing reaches the network or the
  * developer's real home: every answer below is invented and every directory sits under the OS temp folder.
  *
+ * options.execute(args) sees each Git run first and may throw what Git would.
+ *
  * The provider answers are deliberately hostile: every web, clone and next-page URL a provider returns points at
  * FOREIGN, and the disabled or archived records carry the token as their name. A correct source manager builds
  * its own URLs, never follows a provider's link, and skips the excluded records before it looks at them.
@@ -401,7 +403,8 @@ function world(t, options = {}) {
   };
   const execFile = async (file, args, settings) => {
     // Copy now: the source manager blanks the header values once Git returns.
-    executions.push({ file, args: [...args], env: { ...settings.env } });
+    executions.push({ file, args: [...args], env: { ...settings.env }, cwd: settings.cwd });
+    await options.execute?.(args);
     if (args.includes('clone')) {
       await fsp.mkdir(path.join(args.at(-1), '.git'), { recursive: true });
       return { stdout: '', stderr: '' };
@@ -424,6 +427,7 @@ function world(t, options = {}) {
     lookup,
     createRepositoryDirectory: prefix => fsp.mkdtemp(path.join(root, prefix)),
     allowPrivateHosts: options.allowPrivateHosts === true,
+    ...(options.diskLimits ? { diskLimits: options.diskLimits } : {}),
   });
   return { manager, requests, executions, lookups, root };
 }

@@ -701,9 +701,67 @@
     state.sessions = await request('/api/sessions');
     renderSessions();
   }
+  // Why the files of a workspace are still here (GET /api/sessions filesReason).
+  const OPENED = 'you also opened this folder, or one inside it, as a workspace of its own.';
+  const KEPT_FILES = {
+    changed:
+      'they are not exactly those of the commit, so they may hold changes that are saved nowhere else.',
+    unknown_origin: 'Threatlint cannot tell where they came from.',
+    opened: OPENED,
+    opened_inside: OPENED,
+  };
+  /** What to know about the files that Threatlint fetched for a workspace, or '' when there is nothing to say. */
+  function filesText({ files, filesReason, provenance }) {
+    if (files === 'kept')
+      return `The files are kept: ${KEPT_FILES[filesReason] || 'they could not be removed.'}`;
+    if (files !== 'away') return '';
+    if (!filesReason)
+      return 'Files removed after the review. Threatlint gets them again when they are needed.';
+    return provenance?.kind === 'xshell-collection'
+      ? 'The collected files were removed because nobody used them for two days, or to make room. Start the review again to collect them.'
+      : 'The files are gone, and Threatlint cannot tell where they came from. Clone the repository again as a new workspace.';
+  }
+  async function deleteFiles(session) {
+    const { provenance, filesReason } = session;
+    const name = provenance?.repository || repoName(session.repoPath);
+    const comesBack =
+      filesReason !== 'unknown_origin' && provenance?.kind !== 'xshell-collection'
+        ? 'When the files are needed again, Threatlint gets the commit that it fetched first.'
+        : 'Threatlint cannot get these files again.';
+    if (
+      !confirm(
+        `Delete the files of ${name}? Changes in them that you did not save elsewhere are lost. The reports and findings stay. ${comesBack}`,
+      )
+    )
+      return;
+    try {
+      await request(`/api/session/${session.id}/files`, { method: 'DELETE' });
+      toast(`The files of ${name} were deleted.`);
+      await refreshSessions();
+      // The button that was pressed is gone.
+      $('refresh-sessions').focus();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+  /** The line below a workspace about its files; a person can delete a copy that was kept. */
+  function filesNote(session) {
+    const text = filesText(session);
+    if (!text) return [];
+    const note = el('div', 'session-files subtle small');
+    note.append(el('p', '', text));
+    if (session.files === 'kept' && session.filesReason !== 'opened_inside') {
+      const remove = button('Delete this copy', 'text-button', () => void deleteFiles(session));
+      remove.dataset.needs = 'review';
+      note.append(remove);
+    }
+    return [note];
+  }
   function renderSessions() {
+    // A kept copy takes up room until a person deletes it, so it is listed however old it is.
+    const listed = state.sessions.filter((session, at) => at < 8 || session.files === 'kept');
     $('session-list').replaceChildren(
-      ...state.sessions.slice(0, 8).map(session => {
+      ...listed.flatMap(session => {
         const node = button(
           '',
           `session-button${session.id === state.session?.id ? ' selected' : ''}`,
@@ -721,7 +779,7 @@
           el('span', 'session-name', repoName(session.repoPath)),
           el('small', '', session.reportCount),
         );
-        return node;
+        return [node, ...filesNote(session)];
       }),
     );
     if (!state.sessions.length)
@@ -806,7 +864,9 @@
       }
     } else {
       $('repository-error').textContent = '';
-      $('repo-path').value = state.session?.repoPath || '';
+      // The folder of a copy that Threatlint made is its workspace already, and not for opening.
+      const open = state.sessions.find(session => session.id === state.session?.id);
+      $('repo-path').value = open?.files ? '' : state.session?.repoPath || '';
       $('directory-browser').classList.add('hidden');
       $('repository-dialog').showModal();
     }
@@ -1375,6 +1435,8 @@
     if (profile?.web) return 'to your profile';
     return profile?.organization ? `for ${profile.organization.name}` : 'locally';
   }
+  const relayToChat = event =>
+    document.dispatchEvent(new CustomEvent('threatlint:chat-event', { detail: event }));
   function handleEvent(event) {
     switch (event.type) {
       // Finding triage: every set's events carry its runId, and the review-sets module routes
@@ -1579,12 +1641,17 @@
       case 'cancelled':
         log('Cancellation acknowledged. No incomplete report will be marked complete.');
         break;
+      case 'repository_fetch':
+        // The files of a workspace were removed after a review and are fetched again.
+        if (event.conversationId) relayToChat(event);
+        else log(`Getting the files of ${event.name} again…`);
+        break;
       case 'chat_start':
       case 'chat_chunk':
       case 'chat_tool':
       case 'chat_complete':
       case 'chat_error':
-        document.dispatchEvent(new CustomEvent('threatlint:chat-event', { detail: event }));
+        relayToChat(event);
         break;
       case 'error': {
         // This page does not name the organization that is open now (shared-organizations.js).
