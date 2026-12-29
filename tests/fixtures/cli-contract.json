@@ -3461,6 +3461,36 @@
     },
     {
      "choices": null,
+     "default": [],
+     "dest": "check",
+     "flags": [
+      "--check"
+     ],
+     "help": "Examine only this check; repeat for more (default: every check, see --list-checks)",
+     "hidden": false,
+     "kind": "AppendAction",
+     "metavar": "ID",
+     "nargs": null,
+     "required": false,
+     "type": null
+    },
+    {
+     "choices": null,
+     "default": false,
+     "dest": "list_checks",
+     "flags": [
+      "--list-checks"
+     ],
+     "help": "List the checks a scan examines, with their CWEs, and exit",
+     "hidden": false,
+     "kind": "StoreTrueAction",
+     "metavar": null,
+     "nargs": 0,
+     "required": false,
+     "type": null
+    },
+    {
+     "choices": null,
      "default": null,
      "dest": "merge",
      "flags": [

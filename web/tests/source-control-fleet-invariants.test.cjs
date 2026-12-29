@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const fleetModule = require('../lib/two-shell-fleet.cjs');
 const { createStore } = require('../lib/store.cjs');
+const { until } = require('./helpers/wait.cjs');
 
 const { createTwoShellFleet, reviewScope, spawnCli, COLLECTION_SCHEMA } = fleetModule;
 const { pythonPath } = require('../lib/avit-batch.cjs');
@@ -90,12 +91,8 @@ function fleetFixture(t, collector, { pipeline, sources } = {}) {
 }
 
 async function settle(fleet, id) {
-  for (let round = 0; round < 2000; round++) {
-    const job = fleet.get(id);
-    if (job.status !== 'running') return job;
-    await new Promise(resolve => setImmediate(resolve));
-  }
-  throw new Error('the review did not settle');
+  await until(() => fleet.get(id).status !== 'running', 'the review to settle');
+  return fleet.get(id);
 }
 const writeIndex = (value, body) => fs.writeFileSync(value('--output'), JSON.stringify(body));
 const start = (fleet, connections) => fleet.start({ ...MODEL, connections });
