@@ -750,7 +750,9 @@ Contacts the Git server and uses the Git credentials set up on the computer, exc
 | --- | --- |
 | 200 | `sessionId` and `repoPath`. |
 | 400 | An invalid URL or branch, the clone failed, or `SCM_PRIVATE_HOST`: the hosted web version does not allow a server on a private network. |
-| 503 | There is no usable local storage for the clone. |
+| 429 | `clone_limit`: two repositories are being cloned or checked out already. |
+| 503 | There is no usable local storage for the clone. `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read. |
+| 507 | `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ### `GET /api/session/{id}`
 
@@ -892,7 +894,8 @@ Contacts the team library and writes files on this computer. The new workspace h
 | 403 | `not_member`: you lost access to the organization. |
 | 404 | There is no team library here, the ID is not valid, the report or its text is not in the library, or the sign-in ended during the request. |
 | 409 | `organization_changed`: `organization` is missing or is not the open one. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. `not_supported`: the report needs a newer Threatlint. |
-| 503 | `library_unavailable`: the library cannot be reached. |
+| 503 | `library_unavailable`: the library cannot be reached. `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read. |
+| 507 | `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ## Conversations
 
@@ -1294,10 +1297,11 @@ Contacts the source provider and writes a shallow clone (latest commit only) to 
 | 403 | `SCM_AUTHORIZATION_FAILED`: the credential may not read the repository. |
 | 404 | `SCM_CONNECTION_NOT_FOUND`: the connection is unknown or was disconnected. |
 | 409 | `SCM_BRANCH_MOVED`: the branch changed during the checkout. `SCM_CREDENTIALS_REFRESHED`, or no code: the saved credential was replaced, or the connection was removed or disabled. List the connections again. |
-| 429 | `SCM_LIMIT`: four checkouts are running. |
+| 429 | `clone_limit`: two repositories are being cloned or checked out already. |
 | 502 | `SCM_PROVIDER_FAILED`, `SCM_INVALID_RESPONSE`, `SCM_RESPONSE_TOO_LARGE`, `SCM_GIT_TLS_FAILED` or `SCM_GIT_NETWORK_FAILED`: the provider or the clone connection failed. |
-| 503 | `SCM_GIT_NOT_FOUND`: Git is not installed. `SCM_STORAGE_UNAVAILABLE`: no local storage. `SCM_SAVED_CREDENTIAL_UNAVAILABLE`: the saved GitHub App credential could not be refreshed. |
+| 503 | `SCM_GIT_NOT_FOUND`: Git is not installed. `SCM_STORAGE_UNAVAILABLE`: no local storage. `SCM_SAVED_CREDENTIAL_UNAVAILABLE`: the saved GitHub App credential could not be refreshed. `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read. |
 | 504 | `SCM_TIMEOUT`: the provider or the clone took too long. |
+| 507 | `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ## Security scanner
 
@@ -1834,10 +1838,11 @@ Sends GET requests to the target, plus one POST to the token or login endpoint f
 | 404 | The source workspace is not found. |
 | 409 | `no_repository`: the workspace has no source code. With `source.url`, `SCM_BRANCH_MOVED`: the branch changed during the checkout. `organization_changed`: `organization` is missing or is not the one that is open. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended, so nothing new can start there. |
 | 412 | `source.url` is not readable with a connected account. |
-| 429 | Two scans of the same kind are running, the sandbox history is full of running scans, or four checkouts are running. |
+| 429 | Two scans of the same kind are running, the sandbox history is full of running scans, or two repositories are being cloned or checked out already (`clone_limit`). |
 | 502 | With `source.url`: the source provider failed. |
-| 503 | With `source.url`: Git is missing or local storage is not available. |
+| 503 | With `source.url`: Git is missing or local storage is not available. With `source`, `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read. |
 | 504 | With `source.url`: the source provider took too long. |
+| 507 | With `source`, whose files are copied for the scan, `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ### `GET /api/runtime/scans/{id}`
 
@@ -2021,10 +2026,11 @@ Send `application/json` or `multipart/form-data`. Sends redacted findings to the
 | 412 | `sourceUrl` is not readable with a connected account. |
 | 413 | The report is over 25 MB, or the saved list has no room. |
 | 415 | The content type is neither JSON nor `multipart/form-data`. |
-| 429 | With `sourceUrl`: four checkouts are running. |
+| 429 | With `sourceUrl`: two repositories are being cloned or checked out already (`clone_limit`). |
 | 502 | With `sourceUrl`: the source provider failed. |
-| 503 | The Workbench is closing, or with `sourceUrl`: Git or local storage is not available. |
+| 503 | The Workbench is closing, or with `sourceUrl`: Git or local storage is not available, or the free disk space, or the size of your storage on a shared server, could not be read. |
 | 504 | With `sourceUrl`: the source provider took too long. |
+| 507 | With `sourceUrl`: `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ### `GET /api/scan-import/{id}`
 
@@ -2140,7 +2146,9 @@ Writes to ServiceNow. An AVIT whose findings are all false positives is closed, 
 | 412 | A code-scanner false positive has no supported provider. |
 | 500 | The one-page summary could not be generated. Nothing was posted. |
 | 502 | ServiceNow or the code-scanner review refused or failed. `step` names the ServiceNow step. |
+| 503 | For a code-scanner AVIT, `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read. |
 | 504 | ServiceNow took too long. |
+| 507 | For a code-scanner AVIT, whose branch is cloned, `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ### `POST /api/scan-import/{id}/scanner`
 
@@ -2278,10 +2286,11 @@ Reads from the issue tracker and writes nothing to it. Sends redacted findings t
 | 409 | `no_repository`: the workspace has no source code. With `sourceUrl`, `SCM_BRANCH_MOVED`: the branch changed during the checkout. `organization_changed`: `organization` is missing or is not the one that is open. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended, so nothing new can start there. |
 | 412 | The tracker is not connected, or `sourceUrl` is not readable with a connected account. |
 | 413 | The saved list has no room. |
-| 429 | With `sourceUrl`: four checkouts are running. |
+| 429 | With `sourceUrl`: two repositories are being cloned or checked out already (`clone_limit`). |
 | 502 | The tracker refused the request or failed, or with `sourceUrl` the source provider did. |
-| 503 | The Workbench is closing, or with `sourceUrl`: Git or local storage is not available. |
+| 503 | The Workbench is closing, or with `sourceUrl`: Git or local storage is not available, or the free disk space, or the size of your storage on a shared server, could not be read. |
 | 504 | With `sourceUrl`: the source provider took too long. |
+| 507 | With `sourceUrl`: `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ## Scanner connections
 
@@ -2379,6 +2388,8 @@ Writes to the tracker. For a Semgrep false positive in DefectDojo it also checks
 | 409 | The report calls the finding a false positive and may not close it: another finding for the reference is not a proven false positive, the finding id is there more than once, the dispositions conflict, or the review left an open question. DefectDojo has no PDF report to attach. `record_in_review_set`: a running review set holds the finding. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended. |
 | 412 | The tool is not connected. |
 | 502 | The post failed, or the source for Semgrep tuning could not be checked out. |
+| 503 | `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read. |
+| 507 | `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ## False positive handling
 
@@ -2518,7 +2529,9 @@ Writes to ServiceNow at once: this route has no `confirm` field, so ask the user
 | 412 | A code-scanner AVIT has no supported provider. |
 | 500 | The one-page summary could not be generated. Nothing was posted. |
 | 502 | ServiceNow or the code-scanner review refused or failed. `step` names the ServiceNow step. |
+| 503 | For a code-scanner AVIT, `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read. |
 | 504 | ServiceNow took too long. |
+| 507 | For a code-scanner AVIT, whose branch is cloned, `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ### `POST /api/semgrep/false-positive/matches`
 

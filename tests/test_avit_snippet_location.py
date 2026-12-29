@@ -82,6 +82,26 @@ def test_snippet_lookup_respects_file_branch_and_explicit_scanner_line(tmp_path,
     assert avit_repositories.scanner_snippet_location(record, root, TARGET) == {}
 
 
+@pytest.mark.parametrize(
+    "supplied", [False, True], ids=["no-checkout", "checkout-without-the-file"]
+)
+def test_given_no_clone_when_the_flagged_file_is_missing_then_resolve_clones_nothing(
+    tmp_path, monkeypatch, supplied
+):
+    monkeypatch.setattr(servicenow, "repository_target", lambda _: TARGET)
+    monkeypatch.setattr(
+        servicenow, "checkout_repository", lambda *_: pytest.fail("resolve cloned the branch")
+    )
+    args = SimpleNamespace(checkout=str(tmp_path) if supplied else None, no_clone=True)
+    context = {**scanner_record("load(value)")["context"], "line": "2"}
+    with pytest.raises(ResolveError, match="--no-clone"):
+        with avit_resolve._tuning_checkout(args, "", AVIT, context, TARGET):
+            pass
+    # A supplied checkout is never replaced to locate a snippet.
+    with pytest.raises((ResolveError, avit_resolve.avit_semgrep_triage.TriageScopeBlocked)):
+        avit_resolve._locate_scanner_snippet(scanner_record("load(value)"), args)
+
+
 def test_resolver_corroborates_the_same_line_before_writing(tmp_path, monkeypatch):
     (tmp_path / "app.py").write_text("pass\n    load(value)\n")
     record = scanner_record("    load(value)")

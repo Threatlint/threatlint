@@ -230,6 +230,10 @@ describe('Feature: a call of the project', () => {
     assert.ok(limit > 0 && limit <= 3000);
     work.listeners.error(failure('ECONNRESET', PASSWORD));
     assert.deepEqual(seen.logs, ['Shared library: an idle database connection ended (network).']);
+    // The pool says that it has ended before its connections have, and a server may end them first.
+    await link.close();
+    work.listeners.error(failure('57P01', PASSWORD));
+    assert.equal(seen.logs.length, 1);
   });
 
   it('Scenario: Given a connection that is free too late, when access is asked for, then the query is not sent and the connection is kept', async t => {

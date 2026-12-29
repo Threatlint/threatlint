@@ -2796,8 +2796,14 @@
           "400": {
             "description": "An invalid URL or branch, the clone failed, or `SCM_PRIVATE_HOST`: the hosted web version does not allow a server on a private network."
           },
+          "429": {
+            "description": "`clone_limit`: two repositories are being cloned or checked out already."
+          },
           "503": {
-            "description": "There is no usable local storage for the clone."
+            "description": "There is no usable local storage for the clone. `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read."
+          },
+          "507": {
+            "description": "`disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       }
@@ -3574,7 +3580,10 @@
             "description": "`organization_changed`: `organization` is missing or is not the open one. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. `not_supported`: the report needs a newer Threatlint."
           },
           "503": {
-            "description": "`library_unavailable`: the library cannot be reached."
+            "description": "`library_unavailable`: the library cannot be reached. `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read."
+          },
+          "507": {
+            "description": "`disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       }
@@ -5053,16 +5062,19 @@
             "description": "`SCM_BRANCH_MOVED`: the branch changed during the checkout. `SCM_CREDENTIALS_REFRESHED`, or no code: the saved credential was replaced, or the connection was removed or disabled. List the connections again."
           },
           "429": {
-            "description": "`SCM_LIMIT`: four checkouts are running."
+            "description": "`clone_limit`: two repositories are being cloned or checked out already."
           },
           "502": {
             "description": "`SCM_PROVIDER_FAILED`, `SCM_INVALID_RESPONSE`, `SCM_RESPONSE_TOO_LARGE`, `SCM_GIT_TLS_FAILED` or `SCM_GIT_NETWORK_FAILED`: the provider or the clone connection failed."
           },
           "503": {
-            "description": "`SCM_GIT_NOT_FOUND`: Git is not installed. `SCM_STORAGE_UNAVAILABLE`: no local storage. `SCM_SAVED_CREDENTIAL_UNAVAILABLE`: the saved GitHub App credential could not be refreshed."
+            "description": "`SCM_GIT_NOT_FOUND`: Git is not installed. `SCM_STORAGE_UNAVAILABLE`: no local storage. `SCM_SAVED_CREDENTIAL_UNAVAILABLE`: the saved GitHub App credential could not be refreshed. `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read."
           },
           "504": {
             "description": "`SCM_TIMEOUT`: the provider or the clone took too long."
+          },
+          "507": {
+            "description": "`disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       }
@@ -8532,16 +8544,19 @@
             "description": "`source.url` is not readable with a connected account."
           },
           "429": {
-            "description": "Two scans of the same kind are running, the sandbox history is full of running scans, or four checkouts are running."
+            "description": "Two scans of the same kind are running, the sandbox history is full of running scans, or two repositories are being cloned or checked out already (`clone_limit`)."
           },
           "502": {
             "description": "With `source.url`: the source provider failed."
           },
           "503": {
-            "description": "With `source.url`: Git is missing or local storage is not available."
+            "description": "With `source.url`: Git is missing or local storage is not available. With `source`, `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read."
           },
           "504": {
             "description": "With `source.url`: the source provider took too long."
+          },
+          "507": {
+            "description": "With `source`, whose files are copied for the scan, `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       },
@@ -9405,16 +9420,19 @@
             "description": "The content type is neither JSON nor `multipart/form-data`."
           },
           "429": {
-            "description": "With `sourceUrl`: four checkouts are running."
+            "description": "With `sourceUrl`: two repositories are being cloned or checked out already (`clone_limit`)."
           },
           "502": {
             "description": "With `sourceUrl`: the source provider failed."
           },
           "503": {
-            "description": "The Workbench is closing, or with `sourceUrl`: Git or local storage is not available."
+            "description": "The Workbench is closing, or with `sourceUrl`: Git or local storage is not available, or the free disk space, or the size of your storage on a shared server, could not be read."
           },
           "504": {
             "description": "With `sourceUrl`: the source provider took too long."
+          },
+          "507": {
+            "description": "With `sourceUrl`: `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       },
@@ -10542,8 +10560,14 @@
           "502": {
             "description": "ServiceNow or the code-scanner review refused or failed. `step` names the ServiceNow step."
           },
+          "503": {
+            "description": "For a code-scanner AVIT, `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read."
+          },
           "504": {
             "description": "ServiceNow took too long."
+          },
+          "507": {
+            "description": "For a code-scanner AVIT, whose branch is cloned, `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       }
@@ -11163,16 +11187,19 @@
             "description": "The saved list has no room."
           },
           "429": {
-            "description": "With `sourceUrl`: four checkouts are running."
+            "description": "With `sourceUrl`: two repositories are being cloned or checked out already (`clone_limit`)."
           },
           "502": {
             "description": "The tracker refused the request or failed, or with `sourceUrl` the source provider did."
           },
           "503": {
-            "description": "The Workbench is closing, or with `sourceUrl`: Git or local storage is not available."
+            "description": "The Workbench is closing, or with `sourceUrl`: Git or local storage is not available, or the free disk space, or the size of your storage on a shared server, could not be read."
           },
           "504": {
             "description": "With `sourceUrl`: the source provider took too long."
+          },
+          "507": {
+            "description": "With `sourceUrl`: `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       }
@@ -11600,6 +11627,12 @@
           },
           "502": {
             "description": "The post failed, or the source for Semgrep tuning could not be checked out."
+          },
+          "503": {
+            "description": "`disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read."
+          },
+          "507": {
+            "description": "`disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       }
@@ -12125,8 +12158,14 @@
           "502": {
             "description": "ServiceNow or the code-scanner review refused or failed. `step` names the ServiceNow step."
           },
+          "503": {
+            "description": "For a code-scanner AVIT, `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read."
+          },
           "504": {
             "description": "ServiceNow took too long."
+          },
+          "507": {
+            "description": "For a code-scanner AVIT, whose branch is cloned, `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       }

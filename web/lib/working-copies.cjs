@@ -40,6 +40,7 @@ const path = require('node:path');
 const { HttpError } = require('./http.cjs');
 const { isKnownAgentId } = require('./agents.cjs');
 const { OWN_WORK, scopeKey } = require('./work-scope.cjs');
+const { createDiskLimits } = require('./disk-limits.cjs');
 
 const KIND = 'library-copy';
 const refusal = (message, status, code) => Object.assign(new HttpError(message, status), { code });
@@ -76,7 +77,13 @@ function folderName(workspace) {
   return `copy-of-${name || 'report'}`;
 }
 
-function createWorkingCopies({ store, reports, library, work = OWN_WORK }) {
+function createWorkingCopies({
+  store,
+  reports,
+  library,
+  work = OWN_WORK,
+  diskLimits = createDiskLimits(),
+}) {
   /** Copies being made, by scope and report: a second click waits for the first. */
   const making = new Map();
 
@@ -99,6 +106,7 @@ function createWorkingCopies({ store, reports, library, work = OWN_WORK }) {
       );
     if (!markdown.trim())
       throw refusal('The text of this report is no longer in the library.', 404, 'not_found');
+    await diskLimits.admit(store.directory || os.tmpdir());
     // A model reads where a workspace comes from: not whose report this is, nor its title.
     const provenance = { kind: KIND, repository: workspace, report: id, version };
     const sessionId = store.create(folderFor(workspace), false, null, organization, provenance);

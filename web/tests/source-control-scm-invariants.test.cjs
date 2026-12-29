@@ -15,6 +15,7 @@ const {
   SOURCE_MANAGER_CAPABILITIES,
 } = require('../lib/scm.cjs');
 const { git } = require('./helpers/test-git.cjs');
+const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
 
 // Every credential, DNS answer, provider response and Git run below is synthetic.
 const FIXTURES = path.join(__dirname, 'fixtures', 'js-source-control');
@@ -149,6 +150,7 @@ function sandbox(t, settings = {}) {
     execFile,
     lookup,
     allowPrivateHosts: settings.allowPrivateHosts ?? false,
+    ...(settings.diskLimits ? { diskLimits: settings.diskLimits } : {}),
     createRepositoryDirectory:
       settings.createRepositoryDirectory || (prefix => fsp.mkdtemp(path.join(root, prefix))),
   });
@@ -567,8 +569,8 @@ describe('Feature: Resource limits and serialized work per connection', () => {
   );
 
   it(
-    'Scenario: Given four checkouts in flight, when a fifth starts, then SCM_LIMIT is returned ' +
-      'before any provider request, and a slot frees when one finishes',
+    'Scenario: Given two checkouts in flight, when a third starts, then it is refused before any ' +
+      'provider request, and a slot frees when one finishes',
     async t => {
       const gate = deferred();
       const started = deferred();
@@ -577,7 +579,7 @@ describe('Feature: Resource limits and serialized work per connection', () => {
         execute: async args => {
           if (!args.includes('clone')) return undefined;
           clones++;
-          if (clones === 4) started.resolve();
+          if (clones === 2) started.resolve();
           await gate.promise;
           await fsp.mkdir(path.join(args.at(-1), '.git'), { recursive: true });
           return { stdout: '', stderr: '' };
@@ -585,18 +587,18 @@ describe('Feature: Resource limits and serialized work per connection', () => {
       });
       const { connection } = await s.discovered();
       const id = connection.id;
-      const running = Array.from({ length: 4 }, () =>
+      const running = Array.from({ length: 2 }, () =>
         s.managers.checkout(id, { repositoryId: '1' }),
       );
-      // Wait for the fourth clone itself: temp-directory I/O makes a fixed flush count flaky.
+      // Wait for the second clone itself: temp-directory I/O makes a fixed flush count flaky.
       const early = Promise.all(running).then(() =>
         assert.fail('a checkout ended before its clone'),
       );
       await Promise.race([started.promise, early]);
-      assert.equal(clones, 4);
+      assert.equal(clones, 2);
       const requests = s.requests.length;
       const lookups = s.lookups.length;
-      await rejectsWith(() => s.managers.checkout(id, { repositoryId: '1' }), 'SCM_LIMIT');
+      await assert.rejects(s.managers.checkout(id, { repositoryId: '1' }), { code: 'clone_limit' });
       assert.equal(s.requests.length, requests);
       assert.equal(s.lookups.length, lookups);
       gate.resolve();
@@ -605,6 +607,40 @@ describe('Feature: Resource limits and serialized work per connection', () => {
       assert.equal(again.provenance.commit, COMMIT);
     },
   );
+
+  it('Scenario: Given a clone that is stopped, when git has not ended yet, then the checkout waits for it before it removes the folder and gives its place away', async t => {
+    const started = deferred();
+    const ended = deferred();
+    const s = sandbox(t, {
+      execute: async (args, { signal }) => {
+        if (!args.includes('clone')) return undefined;
+        started.resolve(signal);
+        await ended.promise;
+        throw new Error('git was stopped');
+      },
+    });
+    const { connection } = await s.discovered();
+    let settled = false;
+    const checkout = assert
+      .rejects(s.managers.checkout(connection.id, { repositoryId: '1' }))
+      .then(() => (settled = true));
+    const signal = await started.promise;
+    s.managers.disconnect(connection.id);
+    assert.equal(signal.aborted, true);
+    for (let round = 0; round < 10; round++) await flush();
+    assert.deepEqual([settled, fs.readdirSync(s.root).length], [false, 1]);
+    ended.resolve();
+    await checkout;
+    assert.deepEqual(fs.readdirSync(s.root), []);
+  });
+
+  it('Scenario: Given a full disk, when a checkout starts, then the refusal reaches the caller, git never runs and its folder is gone', async t => {
+    const s = sandbox(t, { diskLimits: fullDisk() });
+    const { connection } = await s.discovered();
+    const checkout = s.managers.checkout(connection.id, { repositoryId: '1' });
+    await assert.rejects(checkout, { code: 'storage_full', message: FULL });
+    assert.deepEqual([s.executions, fs.readdirSync(s.root)], [[], []]);
+  });
 
   it(
     'Scenario: Given a branch page still loading, when another page of the same connection is ' +
@@ -819,7 +855,6 @@ describe('Feature: Checkout ordering and Git process options', () => {
         assert.deepEqual(args.slice(0, 2), ['--no-pager', '--no-optional-locks']);
         assert.equal(options.shell, false);
         assert.equal(options.windowsHide, true);
-        assert.equal(options.killSignal, 'SIGKILL');
         assert.equal(options.encoding, 'utf8');
       }
       assert.equal(s.executions[0].options.cwd, result.tempDir);

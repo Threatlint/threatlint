@@ -87,6 +87,7 @@ function superviseChild(
   });
   child.once('close', code => {
     closed = true;
+    if (stopping) child.killRest?.();
     if (settled) return;
     if (stopping) {
       finish(stopping);
@@ -118,6 +119,9 @@ function superviseChild(
  * a child the real spawn started; a child from an injected spawnImpl is a stand-in that is ended
  * through its own kill(), so its made-up process id never reaches process.kill or taskkill. taskkill
  * is started with `spawn`, the caller's own spawn (the one that started the child).
+ * It also gives the child killRest(), which superviseChild calls once a stopped child has closed: on POSIX it ends
+ * what ignored the first signal, which a child that is gone can no longer be asked to do. (taskkill /F lets nothing
+ * ignore it.)
  */
 function withTreeKill(child, { env = process.env, spawn: start = spawn } = {}) {
   const originalKill = child.kill.bind(child);
@@ -140,7 +144,59 @@ function withTreeKill(child, { env = process.env, spawn: start = spawn } = {}) {
     }
     return originalKill(signal);
   };
+  child.killRest = () => {
+    if (!child.pid || process.platform === 'win32') return;
+    try {
+      // Throws when the group has nobody left. While it has, no other process or group can get its id.
+      process.kill(-child.pid, 0);
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      /* ended */
+    }
+  };
   return child;
 }
 
-module.exports = { superviseChild, awakeTimer, withTreeKill };
+/**
+ * execFile for a program that starts others, as git does: it resolves with { stdout, stderr } or rejects with an
+ * error that has code, stdout and stderr, but only once the program has closed, and a stop (signal, timeout, more
+ * than maxBuffer characters of output) ends its whole process tree.
+ */
+function execFileTree(file, args, { signal, timeout, maxBuffer, ...options }) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const child = withTreeKill(
+      spawn(file, args, {
+        ...options,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+      }),
+    );
+    const output = { stdout: '', stderr: '' };
+    let code;
+    child.once('error', error => {
+      code = error.code;
+    });
+    const lifecycle = superviseChild(child, {
+      signal,
+      timeoutMs: timeout,
+      timeoutMessage: `${file} exceeded its time limit`,
+      startMessage: `${file} could not start`,
+      resolve,
+      reject: error => reject(Object.assign(error, { code }, output)),
+      onClose: (exitCode, finish) => {
+        code = exitCode;
+        if (exitCode === 0) finish(null, output);
+        else finish(new Error(`${file} failed`));
+      },
+    });
+    for (const name of ['stdout', 'stderr'])
+      child[name]?.setEncoding('utf8').on('data', chunk => {
+        output[name] += chunk;
+        if (output[name].length > maxBuffer)
+          lifecycle.stop(new Error(`${file} wrote too much output`));
+      });
+  });
+}
+
+module.exports = { superviseChild, awakeTimer, withTreeKill, execFileTree };

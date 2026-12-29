@@ -2058,6 +2058,21 @@
       {
        "choices": null,
        "default": false,
+       "dest": "no_clone",
+       "flags": [
+        "--no-clone"
+       ],
+       "help": "Never clone the AVIT branch: without the flagged file in --checkout, the Semgrep step is logged for repair later",
+       "hidden": false,
+       "kind": "StoreTrueAction",
+       "metavar": null,
+       "nargs": 0,
+       "required": false,
+       "type": null
+      },
+      {
+       "choices": null,
+       "default": false,
        "dest": "keep_checkout",
        "flags": [
         "--keep-checkout"

@@ -28,6 +28,9 @@ const { HttpError } = require('../http.cjs');
 const servicenow = require('../servicenow.cjs');
 const { summaryRenderFailure } = require('../servicenow-client.cjs');
 const onePager = require('../one-pager.cjs');
+const { createDiskLimits } = require('../disk-limits.cjs');
+const { createRepositoryDirectory } = require('../repo-store.cjs');
+const { discardFolder } = require('../remove-folder.cjs');
 const scanners = require('../scanners.cjs');
 const { sourceEntry } = require('../scan-sources.cjs');
 const { reportDocument, UNAVAILABLE: DOCUMENT_UNAVAILABLE } = require('../report-document.cjs');
@@ -258,6 +261,48 @@ async function bridgeModel({ job, body, organizationModel, work }) {
   return { provider, settings: providerRequest({ ...kept, ...body, provider }) };
 }
 
+// avit_headless.py prints this once the AVIT's branch is cloned, before it asks the model.
+const CLONED = /^ {2}Reviewing /m;
+
+/**
+ * Runs the CLI's own review of one AVIT, which clones the AVIT's branch, writes to ServiceNow, and must not be stopped
+ * then: the disk limits watch the folder it clones into, and may stop it, only until the clone is made. When that clone
+ * is found to be over a limit afterwards, the review still finishes, and the next clone is refused.
+ */
+async function runWithinDisk(cli, args, env, diskLimits) {
+  const folder = createRepositoryDirectory('threatlint-avit-');
+  const clone = new AbortController();
+  let review,
+    cloned = false;
+  try {
+    await diskLimits.within(
+      folder,
+      stopped =>
+        new Promise((resolve, reject) => {
+          const stop = () => cloned || clone.abort();
+          stopped.addEventListener('abort', stop);
+          if (stopped.aborted) stop();
+          review = cli(args, {
+            env: { ...env, THREATLINT_REPO_STORE: folder },
+            signal: clone.signal,
+            onStdout: printed => {
+              if (clone.signal.aborted || !CLONED.test(printed)) return;
+              cloned = true;
+              resolve();
+            },
+          });
+          review.then(resolve, reject);
+        }),
+    );
+    return await review;
+  } catch (error) {
+    if (!cloned) throw error;
+    return await review;
+  } finally {
+    await discardFolder(folder);
+  }
+}
+
 async function reviewSemgrepAvit(
   avit,
   {
@@ -267,6 +312,7 @@ async function reviewSemgrepAvit(
     integrations = {},
     organizationModel = NO_ORGANIZATION_MODEL,
     work = job.organization ?? null,
+    diskLimits = createDiskLimits(),
   },
 ) {
   const { provider, settings } = await bridgeModel({ job, body, organizationModel, work });
@@ -297,7 +343,7 @@ async function reviewSemgrepAvit(
     if (!/^[\w.@+][\w.@+-]{0,127}$/.test(body.awsProfile)) fail('Invalid AWS profile name');
     args.push('--aws-profile', body.awsProfile);
   }
-  const printed = await (integrations.threatlintCli || runCli)(args, { env });
+  const printed = await runWithinDisk(integrations.threatlintCli || runCli, args, env, diskLimits);
   const clean = text =>
     settings.key ? String(text ?? '').replaceAll(settings.key, '[REDACTED]') : text;
   const result = { ...printed, stdout: clean(printed.stdout), stderr: clean(printed.stderr) };
@@ -496,7 +542,7 @@ function sonarReportLocation(reportUrl, title, document) {
  * 404, update(job, changes) persists the job and tells its listeners, reports finds the saved report,
  * integrations.fetchImpl is the tracker transport, and manualWrites (manual-writes.cjs) is the Workbench's; without
  * it the posts get a lane and claims of their own. organizationModel (organization-model.cjs) is asked again when the
- * job ran with it.
+ * job ran with it. diskLimits (disk-limits.cjs) decides whether the clone of a code-scanner review has room.
  */
 function createPosting({
   jobFor,
@@ -505,6 +551,7 @@ function createPosting({
   integrations,
   manualWrites = createManualWrites(),
   organizationModel,
+  diskLimits,
 }) {
   /**
    * Attach the report after confirmation. AVITs retain the reviewed verdict workflow. Once the body is
@@ -617,7 +664,7 @@ function createPosting({
             source: job.source,
             reviewSemgrep: avit =>
               reviewSemgrepAvit(avit, {
-                ...{ job, body, credentials, integrations, organizationModel },
+                ...{ job, body, credentials, integrations, organizationModel, diskLimits },
               }),
           },
         );

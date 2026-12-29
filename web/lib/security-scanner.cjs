@@ -12,6 +12,7 @@ const { HttpError } = require('./http.cjs');
 const { runCli } = require('./python-cli.cjs');
 const { OWN_WORK, sameScope } = require('./work-scope.cjs');
 const { requireRepository } = require('./working-copies.cjs');
+const { discardFolder } = require('./remove-folder.cjs');
 
 const LIMIT = 25;
 const FIX_RULES = new Set(['TL-DEBUG-ENABLED', 'TL-PY-YAML', 'TL-TLS-VERIFY-OFF']);
@@ -57,18 +58,18 @@ function createSecurityScanner({
   }
   async function invoke(args, input, signal, session) {
     const policies = scannerPolicies?.forSession(session) || [];
-    let directory,
-      policyFile = '';
+    // Its temporary folder: a command that is killed leaves the snapshot it gave to an engine there.
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-sc-'));
+    let policyFile = '';
     try {
       if (policies.length) {
-        directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-reviewed-policy-'));
         policyFile = path.join(directory, 'approved.json');
         fs.writeFileSync(policyFile, JSON.stringify(policies), { mode: 0o600 });
       }
       const result = await cli(['security-scanner', ...args], {
         input: input === undefined ? undefined : JSON.stringify(input),
         signal,
-        env: { THREATLINT_REVIEWED_TRIVY_POLICY: policyFile },
+        env: { THREATLINT_REVIEWED_TRIVY_POLICY: policyFile, TMPDIR: directory },
       });
       if (result.code !== 0) {
         let detail = 'Security scanner failed; no clean result is claimed';
@@ -85,7 +86,7 @@ function createSecurityScanner({
         throw new HttpError('Security scanner returned invalid output');
       }
     } finally {
-      if (directory) fs.rmSync(directory, { recursive: true, force: true });
+      await discardFolder(directory);
     }
   }
   const engineArgs = engines => engines.flatMap(engine => ['--engine', engine]);

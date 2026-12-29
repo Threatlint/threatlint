@@ -102,6 +102,7 @@ async function computer(
     requireSignIn = false,
     linked = false,
     runtime = runtimeScanner(),
+    diskLimits,
   } = {},
 ) {
   t.mock.method(console, 'error', () => {});
@@ -125,6 +126,7 @@ async function computer(
     requireSignIn,
     runProvider,
     runtimeScanner: runtime,
+    diskLimits,
     integrations: {
       convertToPdf,
       threatlintCli: async () => ({ code: 1, stdout: '', stderr: 'synthetic: nothing there' }),

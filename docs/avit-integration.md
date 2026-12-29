@@ -330,7 +330,11 @@ triage but skips rule replacement. Neither option prevents ServiceNow write-back
 
 `resolve --checkout DIR` and the standalone `semgrep --checkout` command clean up
 checkouts marked as created by Threatlint, including after an error; `--keep-checkout`
-retains them. Existing unmarked user repositories and report files are preserved.
+retains them. With `resolve --no-clone`, `resolve` uses only that checkout: when it is
+missing or lacks the flagged file, the AVIT is still closed and its Semgrep step is
+[logged for repair later](#semgrep-follow-ups-logged-for-repair-later). The Workbench passes
+this flag, because its [disk limits](architecture.md#execution-controls) must see every
+clone. Existing unmarked user repositories and report files are preserved.
 If storage disappears or cleanup is blocked, Threatlint reports the remaining cleanup
 work without changing a completed triage result. See [Repository storage](setup.md#where-scanned-repositories-are-cloned).
 
@@ -489,9 +493,11 @@ local checkout cannot reproduce the line.
 
 Workbench and the headless runner check the proposed rule and fixtures against
 the flagged file. The configured model gets up to two attempts to repair an
-invalid proposal. When proof is still missing, Threatlint attaches the reviewed
-PDF report, requests closure of the evidence-backed FP, and reports **Rule not
-tuned** with the remaining reason. Failed report replacement, unconfirmed
+invalid proposal. If Semgrep itself was stopped during a check, for example because
+memory ran out, the check says nothing about the rule: the model is not asked to repair
+it, and the reason starts with "Semgrep was stopped". When proof is still missing,
+Threatlint attaches the reviewed PDF report, requests closure of the evidence-backed
+FP, and reports **Rule not tuned** with the remaining reason. Failed report replacement, unconfirmed
 closure, and an explicitly conflicting verdict still require attention.
 
 ### Semgrep follow-ups logged for repair later
@@ -597,12 +603,11 @@ once: it defaults to **3** and accepts **1–8**, and **1** reviews that set one
 a time. There is no total AVIT limit. Each review uses its own checkout and report, so a
 slow finding does not block the next available review slot. The slots are shared by
 every ServiceNow, DefectDojo, and SonarQube set in the Workbench
-(`THREATLINT_REVIEW_SLOTS`, default **8**, or **4** in the web app), and up to
-`THREATLINT_REVIEW_SETS` of those sets run at once, counted together (default **4**, or
-**2** in the web app); a start beyond that is refused until a set finishes or is
-stopped. Updates to ServiceNow, Semgrep, and fix PRs, and SCTASK and ISST finalization,
-run one at a time across every set and the Workbench's manual writes, so two writers
-never update records or tune rules concurrently.
+(`THREATLINT_REVIEW_SLOTS`, default **8**, or for now **4** in the web app), and up to
+`THREATLINT_REVIEW_SETS` of those sets run at once, counted together (default **4**);
+a start beyond that is refused until a set finishes or is stopped. Updates to
+ServiceNow, Semgrep, and fix PRs, and SCTASK and ISST finalization, run one at a time across every set and the
+Workbench's manual writes, so two writers never update records or tune rules concurrently.
 
 Sets belong to the Workbench, not the page: leaving Finding triage, reloading, closing
 the tab, or a dropped connection does not stop them. Returning, from any tab, lists every
@@ -683,9 +688,11 @@ says so.
 Retry or discard a kept review under **ServiceNow updates to retry**, above the review
 sets on the Finding triage page; each item shows the instance it was kept for. A retry
 runs `avit resolve` again with the kept report, the attachment name chosen when it was
-kept, `--unless-newer-report`, and no checkout (Semgrep steps for a false positive clone
-the AVIT branch themselves). It never opens a fix PR. A retry runs beside the review
-sets, so sets can start while it runs and it can start while they run, but one retry
+kept and `--unless-newer-report`. For the Semgrep steps of a false positive it first clones
+the AVIT branch again, and removes that checkout afterwards. When the disk has no room for
+it, ServiceNow is not changed and the review stays kept; when the branch no longer exists
+or cannot be cloned for another reason, the AVIT is closed and its Semgrep step is logged
+for repair later. It never opens a fix PR. A retry runs beside the review sets, so sets can start while it runs and it can start while they run, but one retry
 runs at a time in the Workbench. It claims the AVIT as a set does (see
 [Records in more than one set](#records-in-more-than-one-set)):
 
@@ -927,6 +934,7 @@ not treated as citations.
 | ServiceNow kept another state/substate | Inspect stored values and business rules before claiming closure. |
 | Wrong/missing repository or branch | Check AVIT form fields, per-organization credentials, rename/default-branch messages, and actual checkout scope. |
 | Semgrep unchanged / no match | Check deployment, original project name, file, rule, and flagged line. Do not broaden suppression to make it match. |
+| Rule not tuned: `Semgrep was stopped before it finished` | The system ended Semgrep, most often for want of memory. Run fewer reviews at once or give the computer more memory; in the web app the administrator can raise [`THREATLINT_PROFILE_MEMORY_GB`](web-app.md#profiles-memory-and-the-size-of-the-server). Then review the AVIT again. |
 | Rule not tuned | Check the validator's diagnostic and include a matching and a nonmatching fixture for the exact tuned rule. |
 | Fix PR not prepared | The report is attached and the AVIT left open. Fix the issues named in the detail by hand, or rerun the AVIT after the checkout changes. |
 | ServiceNow succeeded, Semgrep failed | Review the recorded tracker outcome and reconcile the affected finding IDs in Semgrep before making further changes. |
