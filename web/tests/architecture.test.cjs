@@ -1164,17 +1164,7 @@ const ALLOWED_SERVICE_WORK = Object.freeze([
   {
     from: 'lib/routes/workspace.cjs',
     target: 'lib/python-cli.cjs',
-    reason: 'asks the command line about Semgrep and the setup; the settings become a service',
-  },
-  {
-    from: 'lib/routes/workspace.cjs',
-    target: 'lib/threatlint-config.cjs',
-    reason: 'reads and saves the settings of ServiceNow and Semgrep; they become a service',
-  },
-  {
-    from: 'lib/routes/workspace.cjs',
-    target: 'lib/servicenow-client.cjs',
-    reason: 'signs in to ServiceNow before it saves; the settings become a service',
+    reason: 'asks the command line what is set up: one call, which it only passes on',
   },
 ]);
 
