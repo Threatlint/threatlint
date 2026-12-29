@@ -3,9 +3,10 @@
 /**
  * The names more than one part of the scan-report import uses: its error type and refusal, the catalog
  * lookup that refuses an unknown source, text clipping and normalising, the severity scale, the shared
- * limits, the ServiceNow records an import uploads to, whether its failed upload can be retried or its
- * partial upload completed, and the loader that brings a stage in on first use. It requires only the HTTP error type and
- * the scan-source catalog, so the start-up modules that need a limit or a refusal load nothing else.
+ * limits, the reading of a JSON upload, the ServiceNow records an import uploads to, whether its failed
+ * upload can be retried or its partial upload completed, and the loader that brings a stage in on first
+ * use. It requires only the HTTP error type and the scan-source catalog, so the start-up modules that
+ * need a limit or a refusal load nothing else.
  */
 
 const { HttpError, loadOnFirstUse } = require('../http.cjs');
@@ -13,6 +14,9 @@ const { sourceEntry } = require('../scan-sources.cjs');
 
 const AGENT_ID = 'appsec-findings-reviewer';
 const MAX_UPLOAD = 25 * 1024 * 1024;
+/** The longest text field beside the uploaded file. */
+const MAX_FIELD = 64 * 1024;
+const STRICT_BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const BATCH_SIZE = 20;
 const TEXT_LIMIT = 4000;
 // As in src/threatlint/abap_scanner.py. Refused, not cut: a path also says which file a suppression is for.
@@ -24,6 +28,26 @@ class ScanImportError extends HttpError {}
 const fail = (message, status = 400) => {
   throw new ScanImportError(message, status);
 };
+
+/** An upload {filename, content (base64), ...fields}, by HTTP or MCP, as { filename, content, fields }. */
+function parseJsonUpload(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    throw new HttpError('Send {filename, content} with the report base64-encoded in content');
+  const { filename, content, ...fields } = body;
+  if (typeof content !== 'string' || !content)
+    throw new HttpError('content (the base64-encoded report) is required');
+  const compact = content.replace(/\s+/g, '');
+  if (!STRICT_BASE64.test(compact))
+    throw new HttpError('content must be the base64-encoded report');
+  const buffer = Buffer.from(compact, 'base64');
+  if (buffer.length > MAX_UPLOAD)
+    throw new HttpError(`The upload exceeds the ${MAX_UPLOAD / 1024 / 1024} MB limit`, 413);
+  for (const [key, value] of Object.entries(fields))
+    if (typeof value === 'string' && value.length > MAX_FIELD)
+      throw new HttpError(`The ${key} field is too long`);
+  return { filename: typeof filename === 'string' ? filename : '', content: buffer, fields };
+}
+
 /** The catalog entry for a parsed report's source; a source the catalog does not list is refused, never defaulted. */
 const entryFor = source => sourceEntry(source) || fail(`${source} reports are not supported`);
 const clip = (value, limit = TEXT_LIMIT) => {
@@ -213,12 +237,14 @@ const onFirstUse = load => loadOnFirstUse(load, () => new ScanImportError(STAGE_
 module.exports = {
   AGENT_ID,
   MAX_UPLOAD,
+  MAX_FIELD,
   MAX_PATH,
   BATCH_SIZE,
   SEVERITIES,
   NOT_TRIAGED,
   ScanImportError,
   fail,
+  parseJsonUpload,
   entryFor,
   clip,
   checkPath,

@@ -395,8 +395,7 @@ function registerWorkflowTools({
           .max(10),
         ...confirm,
       },
-      ({ files }) =>
-        designInputs.create(require('./routes/design-inputs.cjs').parseFiles({ files })),
+      ({ files }) => designInputs.create(require('./design-inputs.cjs').parseFiles({ files })),
       mutate,
     );
     tool(
@@ -427,7 +426,7 @@ function registerWorkflowTools({
           ...(source ? { source } : {}),
           ...(sessionId ? { workspaceId: sessionId } : {}),
         };
-        const upload = require('./routes/scan-import.cjs').parseJsonUpload({
+        const upload = require('./scan-import/vocabulary.cjs').parseJsonUpload({
           ...fields,
           filename,
           content,

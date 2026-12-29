@@ -15,8 +15,7 @@ const {
   sizeText,
   isDataError,
   dataRejection,
-} = require('../data/library-model.cjs');
-const { workerFetch, workerJson } = require('./worker-fetch.cjs');
+} = require('./library-model.cjs');
 
 const DEFAULTS = Object.freeze({
   throttleMs: 3000,
@@ -163,12 +162,17 @@ function refusalReason(refusal) {
  *   published: …" for a report the library does not hold, "Not updated: …" for a new version of one
  *   it holds (it still lists the earlier version).
  * - Every failure is logged with the member's profile id and the report id, never a path or token.
+ *
+ * The caller says how a worker is asked: fetchJson(worker, path, options) answers the parsed JSON and
+ * fetchBinary(worker, path, options) { body }. The web gateway passes those of gateway/worker-fetch.cjs,
+ * the desktop app's publisher its own (shared-library/publisher.cjs). Both are required: a missing one
+ * would count as a failure of each report.
  */
 function createLibrarySync({
   library,
   workers,
-  fetchJson = workerJson,
-  fetchBinary = workerFetch,
+  fetchJson,
+  fetchBinary,
   canPublish = () => true,
   now = Date.now,
   log = message => console.error(message),
@@ -176,6 +180,8 @@ function createLibrarySync({
 } = {}) {
   if (typeof library?.upsert !== 'function' || typeof library.versions !== 'function')
     throw new TypeError('The library sync needs a report library');
+  if (typeof fetchJson !== 'function' || typeof fetchBinary !== 'function')
+    throw new TypeError('The library sync needs fetchJson and fetchBinary');
   const settings = { ...DEFAULTS, ...options };
   const supported =
     typeof workers?.leaseIfReady === 'function' && typeof workers.runningIds === 'function';

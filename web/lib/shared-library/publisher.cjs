@@ -2,7 +2,7 @@
 
 /**
  * Publishes the signed-in member's reports to the team's shared library with the web gateway's own
- * sync (gateway/library-sync.cjs), unchanged: the member is its only "worker", and the worker calls
+ * sync (data/library-sync.cjs), unchanged: the member is its only "worker", and the worker calls
  * are in-process calls to this Workbench's local library (lib/report-library.cjs).
  *
  * Where to is a target (publish-target.cjs): the members' library of migration 0001, which the next
@@ -83,7 +83,7 @@
  */
 const fs = require('node:fs');
 const { HttpError } = require('../http.cjs');
-const { createLibrarySync, SYNC_DEFAULTS } = require('../gateway/library-sync.cjs');
+const { createLibrarySync, SYNC_DEFAULTS } = require('../data/library-sync.cjs');
 const { SCOPE } = require('./repository.cjs');
 const { createPublishTargets, passId } = require('./publish-target.cjs');
 const { SupabaseError } = require('./client.cjs');

@@ -10,9 +10,8 @@
 
 const express = require('express');
 const { handle, HttpError } = require('../http.cjs');
-const { MAX_UPLOAD } = require('../scan-import/vocabulary.cjs');
+const { MAX_UPLOAD, MAX_FIELD, parseJsonUpload } = require('../scan-import/vocabulary.cjs');
 
-const MAX_FIELD = 64 * 1024;
 const MAX_PARTS = 40;
 // JSON uploads carry the file base64-encoded (a third larger): 25 MB of report fits in 36 MiB of JSON.
 const JSON_LIMIT = 36 * 1024 * 1024;
@@ -51,25 +50,6 @@ function parseMultipart(body, contentType) {
   }
   if (!file) throw new HttpError('Attach the scan report as a file field');
   return { ...file, fields };
-}
-
-const STRICT_BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
-function parseJsonUpload(body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body))
-    throw new HttpError('Send {filename, content} with the report base64-encoded in content');
-  const { filename, content, ...fields } = body;
-  if (typeof content !== 'string' || !content)
-    throw new HttpError('content (the base64-encoded report) is required');
-  const compact = content.replace(/\s+/g, '');
-  if (!STRICT_BASE64.test(compact))
-    throw new HttpError('content must be the base64-encoded report');
-  const buffer = Buffer.from(compact, 'base64');
-  if (buffer.length > MAX_UPLOAD)
-    throw new HttpError(`The upload exceeds the ${MAX_UPLOAD / 1024 / 1024} MB limit`, 413);
-  for (const [key, value] of Object.entries(fields))
-    if (typeof value === 'string' && value.length > MAX_FIELD)
-      throw new HttpError(`The ${key} field is too long`);
-  return { filename: typeof filename === 'string' ? filename : '', content: buffer, fields };
 }
 
 /** Upload-sized body parsers for this route only; mounted before the Workbench's 7 MB JSON parser. */
@@ -148,6 +128,5 @@ module.exports = {
   registerScanImportRoutes,
   scanImportBodyParsers,
   parseMultipart,
-  parseJsonUpload,
   JSON_LIMIT,
 };
