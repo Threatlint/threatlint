@@ -5,16 +5,17 @@
  * memory: a part of helpers/supabase-orgs-fake.cjs, whose people, organizations and events it uses. No
  * test reaches a real project.
  *
- * It copies deploy/supabase/migrations/0011_threatlint_web_model.sql: each function below names the SQL
- * function it follows and keeps the order of its checks, its codes, texts, events and answer keys.
- * Change the two together; helpers/organizations-conformance.cjs runs both.
+ * It copies deploy/supabase/migrations/0011_threatlint_web_model.sql, with who confirmed the members of
+ * 0013_threatlint_web_changes.sql: each function below names the SQL function it follows and keeps the
+ * order of its checks, its codes, texts, events and answer keys. Change them together;
+ * helpers/organizations-conformance.cjs runs both.
  *
  * What a trigger does there is a call of confirmNew or confirmChanged here, by the functions that give a
  * role. A context has `session`: 'authenticated', 'threatlint_gateway' or 'service_role'. The helpers of
  * the fake give a role as the project's owner would, so theirs is confirmed.
  *
- * project.webModelPermissions = null makes it a project without 0011: its functions are PGRST202, and
- * every role opens what it did before.
+ * project.webModelPermissions = null makes it a project without 0011 and 0012: the functions are PGRST202,
+ * every role opens what it did before, and every administrator changes the configuration.
  */
 const crypto = require('node:crypto');
 
@@ -47,10 +48,10 @@ function organizationWebModel(project, tools) {
   const { deny, refuse, memberRole, requireAdministrator, logEvent, personRef, timestamp } = tools;
   const { micros, current, currentOf, isAdministrator, isAutomatic, linkOf } = tools;
   const { requireLastingAdministrator, requireConfigurator, requireNotSuspended } = tools;
-  const { newestModel, useIntegration } = tools;
+  const { newestModel, useIntegration, clock } = tools;
   /** web_model_tickets, by person and choice. */
   const tickets = new Map();
-  /** confirmed_roles: { grant (the row of a membership, an invitation or a link), role, by } */
+  /** confirmed_roles: { grant (the row of a membership, an invitation or a link), role, by, at } */
   const confirmedRoles = [];
   Object.assign(project, { webModelPermissions: [], webModelTickets: tickets, confirmedRoles });
 
@@ -59,7 +60,8 @@ function organizationWebModel(project, tools) {
   /** confirmed_role */
   const confirmedRole = grant =>
     confirmedRoles.findLast(each => each.grant === grant)?.role ?? null;
-  const record = (grant, role, by = null) => confirmedRoles.push({ grant, role, by });
+  const record = (grant, role, by = null, at = clock()) =>
+    confirmedRoles.push({ grant, role, by, at });
   const covers = (grant, role) => rankOf(role) <= rankOf(confirmedRole(grant));
   const hasRow = grant => covers(grant, grant.role);
   /** has_confirmed_role */
@@ -87,7 +89,7 @@ function organizationWebModel(project, tools) {
     const isFromWeb = Boolean(ticket) && ticket.issued_at > now - 5 * MINUTE;
     if (session !== 'service_role' || isFromWeb) return;
     if (isAdministrator(orgId, by) && hasConfirmedRole(orgId, by))
-      record(link, link.default_role, by);
+      record(link, link.default_role, by, now);
   }
   /** Whether somebody set a role for the person in an automatic membership of the organization. */
   const hadRoleSet = ({ org_id: orgId, github_id: githubId }) =>
@@ -97,18 +99,18 @@ function organizationWebModel(project, tools) {
     });
   /** confirm_new_role, of an invitation or a membership */
   function confirmNew(context, row) {
-    const { session } = context;
+    const { session, now } = context;
     const { via, org_id: orgId, role } = row;
     if (via === 'creator') record(row, role);
     else if (isAutomatic(row)) {
       if (session === 'service_role' && covers(linkOf(orgId), role) && !hadRoleSet(row))
-        record(row, role);
+        record(row, role, null, row.added_at);
     } else if (via === 'github_login') {
       if (session === 'authenticated' && covers(project.invitations.get(row.invitation_id), role))
-        record(row, role);
+        record(row, role, null, row.added_at);
     } else {
       const by = confirmingPerson(context, orgId);
-      if (by !== null) record(row, role, by);
+      if (by !== null) record(row, role, by, now);
     }
   }
   /** confirm_changed_role: role is the new one of the grant, which had `before` */
@@ -117,8 +119,42 @@ function organizationWebModel(project, tools) {
     if (confirmed === null) return;
     if (rankOf(role) > rankOf(before)) {
       const by = grant === linkOf(grant.org_id) ? confirmingPerson(context, grant.org_id) : null;
-      if (by !== null) record(grant, role, by);
+      if (by !== null) record(grant, role, by, context.now);
     } else if (rankOf(role) < rankOf(confirmed)) record(grant, role);
+  }
+
+  /** last_confirmation: before is the place of a row */
+  const lastConfirmation = (grant, before = Infinity) =>
+    confirmedRoles
+      .filter((each, n) => each.grant === grant && n < before)
+      .findLast((each, n, rows) => n === 0 || rankOf(each.role) >= rankOf(rows[n - 1].role));
+
+  /** The confirmed of op_unconfirmed_members */
+  function confirmations(orgId) {
+    /** Whose word the last confirmation is; of who was confirmed by joining, that for what they came with. */
+    const latest = row => {
+      const own = lastConfirmation(row);
+      if (own.by !== null || own.at !== row.added_at) return own;
+      const grant = isAutomatic(row) ? linkOf(orgId) : project.invitations.get(row.invitation_id);
+      return lastConfirmation(grant, confirmedRoles.indexOf(own));
+    };
+    const isAbout = (event, grant) =>
+      grant === linkOf(orgId)
+        ? ['github_linked', 'github_role_set'].includes(event.kind)
+        : [event.membership_id, event.invitation_id].includes(grant.id);
+    const appOf = ({ grant, at }) =>
+      project.events.find(
+        event => event.org_id === orgId && micros(event) === at && isAbout(event, grant),
+      )?.app ?? null;
+    return currentOf(orgId)
+      .filter(row => row.accepted_at !== null && hasRow(row) && confirmedRole(row) !== null)
+      .map(row => ({ row, said: latest(row) }))
+      .filter(({ said }) => said && said.by !== null)
+      .sort((a, b) => b.said.at - a.said.at || Number(a.row.github_id) - Number(b.row.github_id))
+      .map(({ row, said }) => ({
+        ...{ person: personRef(row.github_id), by: personRef(said.by), at: timestamp(said.at) },
+        app: appOf(said),
+      }));
   }
 
   /** op_unconfirmed_members */
@@ -143,6 +179,9 @@ function organizationWebModel(project, tools) {
           role: row.role,
           since: timestamp(since(row)),
         })),
+      ...(project.webChanges && role === 'administrator'
+        ? { confirmed: confirmations(orgId) }
+        : {}),
     };
   }
 
@@ -157,7 +196,7 @@ function organizationWebModel(project, tools) {
     if (role !== null && role !== row.role)
       refuse('conflict', 'the role of this member was changed after you read it');
     if (!hasRow(row)) {
-      record(row, row.role, actor);
+      record(row, row.role, actor, context.now);
       logEvent(context, orgId, 'member_confirmed', {
         subject_github_id: Number(githubId),
         membership_id: row.id,
@@ -245,7 +284,8 @@ function organizationWebModel(project, tools) {
     return { ticket };
   }
   /** op_open_web_model */
-  function open({ now }, { p_ticket: ticket, p_purpose: purpose }) {
+  function open(caller, { p_ticket: ticket, p_purpose: purpose }) {
+    const { now } = caller;
     if (!['review', 'chat'].includes(purpose))
       refuse('invalid', 'the model is used for a review or a chat');
     const row = [...tickets.values()].find(
@@ -258,7 +298,7 @@ function organizationWebModel(project, tools) {
     );
     memberRole(actor, orgId, { lock: true });
     requireWebModel(orgId, choice);
-    const context = { actor, now };
+    const context = { ...caller, actor };
     const used = useIntegration(
       context,
       { p_org: orgId, p_integration: integration, p_purpose: purpose },
@@ -279,6 +319,8 @@ function organizationWebModel(project, tools) {
 
   return {
     ...{ confirmNew, confirmNewLink, confirmChanged, record, requireConfirmedRole },
+    ...{ hasConfirmedRole, confirmedRole, allowWebModel: allow },
+    isHigher: (role, before) => rankOf(role) > rankOf(before),
     operations: {
       threatlint_web_model: readWebModel,
       threatlint_set_web_model: (context, { p_org: orgId, p_choice: choice }) =>

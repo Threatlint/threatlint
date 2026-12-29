@@ -20,9 +20,9 @@
 // administrator who would stay without GitHub: that choice is off for them.
 //
 // An administrator or analyst whose role nobody confirmed (confirmed false) cannot use saved connections.
-// An administrator confirms them in the desktop app only (canConfirm); the web app says so. The question
-// names the GitHub number, since the web app's word may be all there is for the name and username. A
-// higher role needs a confirmation too, so whoever can give one is asked the same question for it.
+// An administrator who is confirmed, and did not join through GitHub, confirms them (canConfirm). The
+// question names the GitHub number, since the web app's word may be all there is for the name and username.
+// A higher role needs a confirmation too, so whoever can give one is asked the same question for it.
 (window.ThreatlintManagement ||= {}).createMembersPanel = function createMembersPanel({
   $,
   document,
@@ -133,11 +133,11 @@
   // The form that adds people stays the same one, so that what is typed outlives a list drawn again.
   let form = null;
   /**
-   * add is { heading, help, more, label, input, roleLabel, send, submit }. more is an element after the
-   * help, if any, which its owner hides and shows. submit(value, role) ends the step, or answers what the
-   * administrator has to choose first: { text, label, run(role) }, where a label is a button.
+   * add is { heading, help, label, input, roleLabel, send, submit }. submit(value, role) ends the step, or
+   * answers what the administrator has to choose first: { text, label, run(role) }, where a label is a
+   * button.
    */
-  function addForm({ heading, help, more, label, input, roleLabel, send, submit }) {
+  function addForm({ heading, help, label, input, roleLabel, send, submit }) {
     const element = node('form', 'management-invite-member');
     element.setAttribute('aria-label', heading);
     const field = Object.assign(node('input'), { required: true, autocomplete: 'off', ...input });
@@ -202,7 +202,6 @@
     element.append(
       node('h3', '', heading),
       node('p', 'small subtle', help),
-      ...(more ? [more] : []),
       title,
       controls,
       offer,
@@ -444,21 +443,14 @@
       return `Added by ${at(member.addedBy?.login)}`;
     }
 
-    /**
-     * Why this member cannot use saved connections yet, and what ends that. The web app shows nobody
-     * their own number: a server that somebody took over could show another one.
-     */
+    /** Why this member cannot use saved connections yet, and what ends that. */
     function unconfirmedText({ you, githubId }, canConfirm) {
-      if (you) {
-        const number = profile.web
-          ? 'You find your GitHub account number in the Threatlint desktop app.'
-          : `Your GitHub account number is ${githubId}. Tell it to the administrator.`;
-        return `You cannot use saved connections yet. Another administrator confirms you in the desktop app. ${number}`;
-      }
+      if (you)
+        return `You cannot use saved connections yet. Another administrator confirms you here. Your GitHub account number is ${githubId}. Tell it to the administrator.`;
       const who = `Cannot use saved connections yet. This is GitHub account ${githubId}.`;
       return canConfirm
         ? who
-        : `${who} An administrator who is confirmed, and who did not join through GitHub, confirms them in the desktop app.`;
+        : `${who} An administrator who is confirmed, and who did not join through GitHub, confirms them here.`;
     }
     /**
      * What is asked before an account can use the saved connections with this role. The number comes
@@ -494,6 +486,11 @@
           ? ['Paused: GitHub has not confirmed the membership lately. No access until it does.']
           : []),
         ...(isUnconfirmed ? [unconfirmedText(member, canConfirm)] : []),
+        ...(member.confirmedBy
+          ? [
+              `Confirmed by ${at(member.confirmedBy.login)}${dayOf(member.confirmedAt)}${member.confirmedOnWeb ? ' in the web app' : ''}`,
+            ]
+          : []),
       ];
       const about = {
         key: githubId || `@${login}`,
@@ -577,15 +574,9 @@
       steps: [revoke(id, `@${login}`)],
     });
 
-    const addedOnWeb = node(
-      'p',
-      'small subtle',
-      'An administrator or analyst whom you add here is confirmed in the desktop app before they can use saved connections.',
-    );
     const add = {
       heading: 'Add a member',
       help: 'Enter a GitHub username. Threatlint looks it up on GitHub, and adds nobody before you have seen the account. No email is sent: tell the person to sign in to Threatlint with GitHub.',
-      more: addedOnWeb,
       label: 'GitHub username',
       input: { type: 'text', maxLength: 41, spellcheck: false },
       roleLabel: 'Role for the added member',
@@ -638,10 +629,9 @@
       // The project lists the invitations for an administrator only.
       const canChange = Array.isArray(answer.invitations);
       const isLimited = canChange && members.some(member => member.you && isThroughGithub(member));
-      const canConfirm = !profile.web && answer.canConfirm === true;
+      const canConfirm = answer.canConfirm === true;
       // Not in a project without migration 0011: there every role opens the saved connections.
       const isConfirming = members.some(({ you, confirmed }) => you && confirmed !== null);
-      addedOnWeb.hidden = !(profile.web && isConfirming);
       draw({
         members: members.map(member => memberRow(member, { canChange, isLimited, canConfirm })),
         notice: answer.notice,

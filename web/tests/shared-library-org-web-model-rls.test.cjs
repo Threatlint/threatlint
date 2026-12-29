@@ -1,9 +1,11 @@
 'use strict';
 
 /**
- * The organization's model in the web app, and who may open saved secrets: migration 0011
- * (deploy/supabase/migrations/0011_threatlint_web_model.sql) over 0001 to 0010 on a real PostgreSQL
- * server, checked against deploy/supabase/organizations-contract.md, section 17.
+ * The organization's model in the web app, who may open saved secrets, and who may change connections, the
+ * model and settings: migrations 0011 and 0012 (deploy/supabase/migrations/0011_threatlint_web_model.sql
+ * and 0012_threatlint_confirmed_configuration.sql) over 0001 to 0010 on a real PostgreSQL server, checked
+ * against deploy/supabase/organizations-contract.md, sections 17 and 18. What an administrator changes in
+ * the web app (0013) is in shared-library-org-web-changes-rls.test.cjs.
  *
  * Alice made Acme and administers it, Bob is an analyst and Carol a viewer; Alice gave both their role in
  * the desktop app. Acme has a model connection with a sealed key and chose it. Eve is a stranger. `gate`
@@ -24,262 +26,90 @@ const {
   transaction,
   runAs,
   addGithubPerson,
-  signInAgain,
   SKIP,
   ANON_ROLE,
   GATEWAY_ROLE,
+  SERVICE_ROLE,
 } = require('./helpers/supabase-pg.cjs');
+const {
+  ALICE,
+  BEFORE,
+  BOB,
+  CAROL,
+  CONFLICT,
+  CORP,
+  DENIED,
+  EVE,
+  EVES,
+  FORBIDDEN,
+  HUBOT,
+  INVALID,
+  LIMIT,
+  MIGRATIONS,
+  MONA,
+  NOT_ALLOWED,
+  NOT_FOUND,
+  NOT_MEMBER,
+  SEALED,
+  SUSPENDED,
+  TICKET_REFUSED,
+  UNCONFIRMED,
+  add,
+  all,
+  allow,
+  answered,
+  choose,
+  confirm,
+  connect,
+  connectOnWeb,
+  contents,
+  desk,
+  enter,
+  eventsOf,
+  gate,
+  inTurn,
+  invite,
+  one,
+  open,
+  opens,
+  person,
+  pin,
+  project,
+  refusal,
+  remove,
+  save,
+  saying,
+  setRole,
+  signIn,
+  statement,
+  suspend,
+  ticketOf,
+  unconfirmed,
+  use,
+  waitForBlocked,
+} = require('./helpers/organization-access.cjs');
 const { readmeStatements } = require('./helpers/owner-readme.cjs');
+const { personRecordAfterSync } = require('../lib/shared-library/organization-state.cjs');
 
 const CONTRACT = path.join(__dirname, '../../deploy/supabase/organizations-contract.md');
 const README = path.join(__dirname, '../../deploy/supabase/README.md');
-const BEFORE = Object.freeze([
-  ...['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010'],
-]);
-const MIGRATIONS = Object.freeze([...BEFORE, '0011']);
-const person = (n, githubId, login) =>
-  Object.freeze({
-    userId: `${String(n).repeat(8)}-${String(n).repeat(4)}-4${String(n).repeat(3)}-8${String(n).repeat(3)}-${String(n).repeat(12)}`,
-    ...{ githubId, login, name: login, email: `${login}@example.com` },
-  });
-const ALICE = person(1, 1000001, 'alice');
-const BOB = person(2, 1000002, 'bob');
-const CAROL = person(3, 1000003, 'carol');
-const EVE = person(4, 1000004, 'eve');
-const MONA = person(5, 1000005, 'mona');
-const HUBOT = person(6, 480938, 'hubot');
-const PEOPLE = Object.freeze([ALICE, BOB, CAROL, EVE, MONA, HUBOT]);
-const SERVICE_ROLE = Object.freeze({
-  role: 'service_role',
-  claims: Object.freeze({ role: 'service_role' }),
-});
-/** The format of a sealed secret, of nothing: the project cannot tell. */
-const SEALED = `v1:0123abcd:${Buffer.alloc(40, 7).toString('base64')}`;
-/** The project's App, and the GitHub organizations that installed it. */
-const APP = 424242;
-const CORP = Object.freeze({ id: 9001, login: 'acme-corp', installation: 7001 });
-const EVES = Object.freeze({ id: 9002, login: 'eve-corp', installation: 7002 });
 const TABLES = Object.freeze(['web_model_permissions', 'web_model_tickets', 'confirmed_roles']);
-
-// ── Calls ────────────────────────────────────────────────────────────────────
-
-const TYPES = Object.freeze({
-  ...{ p_org: 'text', p_login: 'text', p_name: 'text', p_role: 'text', p_via: 'text' },
-  ...{ p_purpose: 'text', p_ticket: 'text', p_action: 'text' },
-  ...{ p_request: 'uuid', p_link: 'uuid' },
-  ...{ p_integration: 'uuid', p_revision: 'integer', p_from: 'bigint', p_choice: 'bigint' },
-  ...{ p_actor: 'bigint', p_github_id: 'bigint', p_app: 'bigint', p_github_org: 'bigint' },
-  ...{ p_as_of: 'timestamptz', p_invited_at: 'timestamptz', p_fresh_at: 'timestamptz' },
-});
-const statement = (name, args) => {
-  const typeOf = key =>
-    name === 'svc_github_connect' && key === 'p_installation' ? 'bigint' : (TYPES[key] ?? 'jsonb');
-  const list = Object.keys(args).map((key, n) => `${key} => $${n + 1}::${typeOf(key)}`);
-  return [
-    `SELECT public.threatlint_${name}(${list.join(', ')}) AS result`,
-    Object.values(args).map(value =>
-      value && typeof value === 'object' ? JSON.stringify(value) : value,
-    ),
-  ];
-};
-/** public.threatlint_<name> as a person or a role, each argument named as PostgREST passes it. */
-async function desk(db, who, name, args = {}) {
-  const { rows } = await runAs(db, who.userId ? personRole(who) : who, ...statement(name, args));
-  return rows[0].result;
-}
-/** public.threatlint_gw_<name> as the web gateway, for the person. */
-const gate = (db, who, name, args = {}) =>
-  desk(db, GATEWAY_ROLE, `gw_${name}`, { p_actor: who.githubId, ...args });
-
-const refusal = (state, code) => error => {
-  assert.equal(error.code, state, error.message);
-  assert.ok(String(error.message).startsWith(`${code}:`), `expected ${code}: ${error.message}`);
-  return true;
-};
-const FORBIDDEN = refusal('42501', 'forbidden');
-const NOT_MEMBER = refusal('42501', 'not_member');
-const NOT_FOUND = refusal('P0001', 'not_found');
-const CONFLICT = refusal('P0001', 'conflict');
-const INVALID = refusal('P0001', 'invalid');
-const SUSPENDED = refusal('P0001', 'suspended');
-const LIMIT = refusal('P0001', 'limit');
-const DENIED = error => (assert.match(error.message, /permission denied/), true);
-const saying = text => error => {
-  assert.equal(error.message, `forbidden: ${text}`);
-  return FORBIDDEN(error);
-};
-const UNCONFIRMED = saying(
-  'your access has to be confirmed first: ask an administrator of this organization to confirm you in the Threatlint desktop app',
-);
-const NOT_ALLOWED = saying('this organization does not allow its model in the web app');
-const TICKET_REFUSED = saying('this ticket is not valid; ask for a new one');
-
-const all = async (db, sql, params = []) => (await db.query(sql, params)).rows;
-const one = async (db, sql, params = []) => (await all(db, sql, params))[0] ?? null;
-const eventsOf = (db, ...kinds) =>
-  all(
-    db,
-    `SELECT kind, actor::int, subject_github_id::int AS subject, role, reason,
-       integration_id AS integration
-     FROM threatlint_private.events WHERE kind = ANY ($1) ORDER BY id`,
-    [kinds],
-  );
-/** Everything this database keeps of organizations, for "nothing changed". */
-async function contents(db) {
-  const names = await all(
-    db,
-    `SELECT tablename AS name FROM pg_tables WHERE schemaname = 'threatlint_private'
-     AND tablename <> 'schema_version' ORDER BY 1`,
-  );
-  const kept = {};
-  for (const { name } of names)
-    kept[name] = await all(
-      db,
-      `SELECT to_jsonb(r)::text AS row FROM threatlint_private.${name} r ORDER BY 1`,
-    );
-  return kept;
-}
-const suspend = (db, suspended) =>
-  db.query(
-    'UPDATE threatlint_private.organizations SET suspended_at = CASE WHEN $1 THEN now() END',
-    [suspended],
-  );
-
-// ── People and access ────────────────────────────────────────────────────────
-
-const pin = (org, { githubId, login, name }, role) => ({
-  ...{ p_org: org, p_github_id: githubId, p_login: login, p_name: name, p_role: role },
-});
-const enter = (db, who, org) => desk(db, who, 'accept_organization', { p_org: org });
-async function add(db, org, who, role, { by = ALICE, act = desk } = {}) {
-  await act(db, by, 'add_member', pin(org, who, role));
-  await enter(db, who, org);
-}
-const invite = (db, org, login, role, { by = ALICE, act = desk } = {}) =>
-  act(db, by, 'invite', { p_org: org, p_login: login, p_role: role });
-const setRole = (db, org, who, role, { by = ALICE, act = desk } = {}) =>
-  act(db, by, 'set_role', { p_org: org, p_github_id: who.githubId, p_role: role });
-const remove = (db, org, who, { act = desk } = {}) =>
-  act(db, ALICE, 'remove_member', { p_org: org, p_github_id: who.githubId });
-/** The person signs in to GitHub again, and their desktop app syncs: an invitation binds then. */
-async function signIn(db, who) {
-  await signInAgain(db, who);
-  await desk(db, who, 'sync_me');
-}
-const confirm = (db, org, who, { by = ALICE, ...more } = {}) =>
-  desk(db, by, 'confirm_member', { p_org: org, p_github_id: who.githubId, ...more });
-const unconfirmed = async (db, who, org, act = desk) =>
-  (await act(db, who, 'unconfirmed_members', { p_org: org })).people.map(
-    ({ person: { githubId }, role }) => `${githubId} ${role}`,
-  );
-
-/** The answers of GitHub, as the Edge Function threatlint-github records them. */
-/** Connects as somebody in the desktop app, or on the web, where the gateway gets a ticket for them. */
-const connect = (db, org, who, github, role) =>
-  desk(db, SERVICE_ROLE, 'svc_github_connect', {
-    ...{ p_actor: who.githubId, p_org: org, p_app: APP, p_installation: github.installation },
-    ...{ p_github_org: github.id, p_login: github.login, p_role: role },
-  });
-async function connectOnWeb(db, org, who, github, role) {
-  const { ticket } = await gate(db, who, 'github_ticket', { p_action: 'connect', p_org: org });
-  await desk(db, SERVICE_ROLE, 'svc_github_ticket', { p_ticket: ticket });
-  // It was used at the end of its minute, and GitHub was slow.
-  await db.query(
-    "UPDATE threatlint_private.web_tickets SET issued_at = issued_at - interval '90 seconds'",
-  );
-  await connect(db, org, who, github, role);
-}
-async function answered(db, org, who, member) {
-  const { id, login, at } = await one(
-    db,
-    `SELECT id, login, clock_timestamp()::text AS at
-     FROM threatlint_private.github_links WHERE org_id = $1 AND ended_at IS NULL`,
-    [org],
-  );
-  return desk(db, SERVICE_ROLE, 'svc_github_record', {
-    ...{ p_link: id, p_app: APP, p_as_of: at },
-    p_installation: { state: 'active', login, refused: false },
-    p_checks: [{ githubId: who.githubId, login: who.login, member }],
-  });
-}
-
-// ── The project ──────────────────────────────────────────────────────────────
-
-/** Saves a model service of the organization, with a key: its id. */
-async function save(db, org, { id = crypto.randomUUID(), from = 0, key = true } = {}) {
-  await desk(db, ALICE, 'save_integration', {
-    ...{ p_org: org, p_integration: id, p_revision: from },
-    p_connection: {
-      ...{ provider: 'claude', name: 'Model service', enabled: true, isDefault: false },
-      fields: { model: 'model-a' },
-    },
-    p_secrets: key ? { apiKey: SEALED } : {},
-  });
-  return id;
-}
-const modelOf = async (db, org) =>
-  (await desk(db, ALICE, 'organization_model', { p_org: org })).model;
-/** Chooses the connection's model, or none: the id of the choice. */
-async function choose(db, org, integration, act = desk) {
-  const from = (await modelOf(db, org))?.id ?? null;
-  const said = await act(db, ALICE, 'set_organization_model', {
-    ...{ p_org: org, p_integration: integration, p_from: from },
-  });
-  return said.model?.id ?? null;
-}
-
-/** Acme with its people, connection and choice: { db, acme, key, choice }. */
-async function project(t, options = { migrations: MIGRATIONS }) {
-  const db = await supabaseDatabase(t, options);
-  for (const each of PEOPLE) {
-    await addGithubPerson(db, each);
-    await desk(db, each, 'sync_me');
-  }
-  const request = { p_name: 'Acme', p_request: crypto.randomUUID() };
-  const { id: acme } = await desk(db, ALICE, 'create_organization', request);
-  await add(db, acme, BOB, 'analyst');
-  await add(db, acme, CAROL, 'viewer');
-  const key = await save(db, acme);
-  return { db, acme, key, choice: await choose(db, acme, key) };
-}
-/** Opens the saved key as the person, as the desktop app does. */
-const open = (db, who, org, key) =>
-  desk(db, who, 'use_integration', { p_org: org, p_integration: key, p_purpose: 'review' });
-const opens = async (db, who, org, key) => {
+/**
+ * Applies 0012 while a transaction of the gateway that made the call `first` is open and the call `then`
+ * comes: the migration waits for the first, and the second for the migration. Before the first commits,
+ * meanwhile(client) sees what it sees. The outcome of the second.
+ */
+async function whileApplied(db, first, then, meanwhile = () => {}) {
+  const held = await transaction(db, GATEWAY_ROLE);
   try {
-    return (await open(db, who, org, key)).secrets.apiKey === SEALED;
-  } catch (error) {
-    UNCONFIRMED(error);
-    return false;
-  }
-};
-const allow = (db, org, choice, who = ALICE) =>
-  desk(db, who, 'set_web_model', { p_org: org, p_choice: choice });
-const ticketOf = async (db, who, org) =>
-  (await gate(db, who, 'web_model_ticket', { p_org: org })).ticket;
-const use = (db, ticket, purpose = 'review') =>
-  desk(db, SERVICE_ROLE, 'svc_open_web_model', { p_ticket: ticket, p_purpose: purpose });
-
-/** Waits until a call waits for a lock that the transaction of pid holds. */
-async function waitForBlocked(db, pid) {
-  const end = Date.now() + 2500;
-  for (let blocked = 0; !blocked;) {
-    assert.ok(Date.now() < end, 'a call waits for the lock');
-    ({ blocked } = await one(
-      db,
-      'SELECT count(*)::int AS blocked FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))',
-      [pid],
-    ));
-  }
-}
-/** first runs and stays open; second waits for it; first commits: the outcome of second. */
-async function inTurn(db, first, second) {
-  const held = await transaction(db, first[0].userId ? personRole(first[0]) : first[0]);
-  try {
-    await held.client.query(...statement(first[1], first[2]));
-    const waiting = Promise.allSettled([desk(db, ...second)]);
-    await waitForBlocked(db, held.pid);
+    await held.client.query(...statement(...first));
+    const migrating = Promise.allSettled([db.migrate('0012')]);
+    const migration = await waitForBlocked(db, held.pid);
+    const waiting = Promise.allSettled([desk(db, GATEWAY_ROLE, ...then)]);
+    await waitForBlocked(db, migration);
+    await meanwhile(held.client);
     await held.end(true);
+    assert.equal((await migrating)[0].reason, undefined);
     return (await waiting)[0];
   } finally {
     await held.end(false);
@@ -506,7 +336,7 @@ describe('Feature: only a confirmed role opens saved keys', { skip: SKIP }, () =
           assert.deepEqual(await unconfirmed(db, asking, acme, act), [`${who.githubId} ${role}`]);
 
         const before = (await desk(db, ALICE, 'organization_state', { p_org: acme })).changes;
-        assert.deepEqual(await confirm(db, acme, who, { p_role: role }), { people: [] });
+        assert.deepEqual((await confirm(db, acme, who, { p_role: role })).people, []);
         const after = (await desk(db, ALICE, 'organization_state', { p_org: acme })).changes;
         assert.ok(after.members > before.members);
         assert.equal(await opens(db, who, acme, key), true);
@@ -750,7 +580,7 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
       assert.equal((await allow(db, acme, null)).allowed, false);
     });
 
-    it('Scenario: Given an allowed choice when the gateway chooses another connection and the first again then neither is allowed; a new key of the same choice changes nothing', async t => {
+    it('Scenario: Given an allowed choice when another connection is chosen and the first again then neither is allowed; a new key of the same choice changes nothing', async t => {
       const { db, acme, key, choice } = await project(t);
       const other = await save(db, acme);
       await allow(db, acme, choice);
@@ -758,7 +588,7 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
       assert.equal(await allowedOf(db, ALICE, acme), true);
       const ticket = await ticketOf(db, BOB, acme);
       for (const integration of [other, key]) {
-        await choose(db, acme, integration, gate);
+        await choose(db, acme, integration);
         assert.equal(await allowedOf(db, ALICE, acme), false);
         await assert.rejects(ticketOf(db, BOB, acme), NOT_ALLOWED);
         await assert.rejects(use(db, ticket), NOT_ALLOWED);
@@ -832,7 +662,7 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
     /** What ends the access between the ticket and its use, and what both then answer. */
     const ENDS = [
       ['the permission is ended', (db, acme) => allow(db, acme, null), NOT_ALLOWED],
-      ['the model is chosen away', (db, acme) => choose(db, acme, null, gate), NOT_ALLOWED],
+      ['the model is chosen away', (db, acme) => choose(db, acme, null), NOT_ALLOWED],
       [
         'the connection is removed',
         (db, acme, key) =>
@@ -944,6 +774,257 @@ describe('Feature: the organization’s model in the web app', { skip: SKIP }, (
   });
 });
 
+describe('Feature: who changes connections, the model and settings (0012)', { skip: SKIP }, () => {
+  const OWN_SIGN_IN = saying("this is changed only with the administrator's own sign-in");
+  const TOKENLESS = Object.freeze({
+    ...{ provider: 'claude', name: 'Elsewhere', enabled: true, isDefault: false },
+    fields: { model: 'model-a', baseUrl: 'https://elsewhere.example' },
+  });
+  /** Every change of the configuration there is, each of which would do something: [name, arguments]. */
+  const changes = ({ acme, key, other, choice }) => {
+    const connect = (p_integration, p_revision, more) => [
+      'save_integration',
+      {
+        ...{ p_org: acme, p_integration, p_revision },
+        ...{ p_connection: { ...TOKENLESS, ...more }, p_secrets: { apiKey: SEALED } },
+      },
+    ];
+    const chooses = p_integration => [
+      'set_organization_model',
+      { p_org: acme, p_integration, p_from: choice },
+    ];
+    return [
+      connect(crypto.randomUUID(), 0),
+      connect(key, 1),
+      connect(key, 1, { enabled: false }),
+      ['set_default_integration', { p_org: acme, p_integration: key }],
+      chooses(other),
+      chooses(null),
+      ['remove_integration', { p_org: acme, p_integration: key }],
+      ['remove_integration', { p_org: acme, p_integration: other }],
+      ['set_setting', { p_org: acme, p_name: 'scan_model', p_value: '"model-b"', p_from: null }],
+    ];
+  };
+  /** Acme with a second connection to choose. */
+  async function configured(t) {
+    const made = await project(t);
+    return { ...made, other: await save(made.db, made.acme) };
+  }
+  async function refusesAll(made, who, act, refused) {
+    const before = await contents(made.db);
+    for (const [name, args] of changes(made)) {
+      await assert.rejects(act(made.db, who, name, args), refused, name);
+      assert.deepEqual(await contents(made.db), before, name);
+    }
+  }
+
+  for (const [what, who, act, refused, prepare] of [
+    ['the web gateway names a confirmed administrator', ...[ALICE, gate, OWN_SIGN_IN, () => {}]],
+    [
+      'an account that the gateway made an administrator uses its own desktop app',
+      ...[EVE, desk, UNCONFIRMED],
+      (db, acme) => add(db, acme, EVE, 'administrator', { act: gate }),
+    ],
+    [
+      'a confirmed analyst whom the gateway made an administrator uses his',
+      ...[BOB, desk, UNCONFIRMED],
+      (db, acme) => setRole(db, acme, BOB, 'administrator', { act: gate }),
+    ],
+  ])
+    it(`Scenario: Given ${what} when each change is tried then it is refused, and nothing is changed, not even in a suspended organization`, async t => {
+      const made = await configured(t);
+      const { db, acme, other } = made;
+      await prepare(db, acme);
+      await refusesAll(made, who, act, refused);
+      await suspend(db, true);
+      const taking = ['remove_integration', { p_org: acme, p_integration: other }];
+      await assert.rejects(act(db, who, ...taking), refused);
+      await suspend(db, false);
+      if (who === ALICE) return;
+      await confirm(db, acme, who);
+      for (const [name, args] of changes(made).slice(3, 5)) await desk(db, who, name, args);
+      await suspend(db, true);
+      await desk(db, who, ...taking);
+    });
+
+  it('Scenario: Given the gateway’s login that sets the claims of an administrator itself when it saves a connection then it is refused', async t => {
+    const made = await configured(t);
+    const { db } = made;
+    const [[name, args]] = changes(made);
+    const held = await transaction(db, GATEWAY_ROLE);
+    try {
+      await held.client.query("SELECT set_config('request.jwt.claims', $1, true)", [
+        JSON.stringify(personRole(ALICE).claims),
+      ]);
+      await assert.rejects(
+        held.client.query(...statement(`gw_${name}`, { p_actor: ALICE.githubId, ...args })),
+        OWN_SIGN_IN,
+      );
+    } finally {
+      await held.end(false);
+    }
+  });
+
+  it('Scenario: Given an organization with saved keys when it is deleted through the web gateway then it goes, and so do its keys', async t => {
+    const { db, acme } = await project(t);
+    await gate(db, ALICE, 'delete_organization', { p_org: acme });
+    const { live } = await one(
+      db,
+      `SELECT count(*)::int AS live FROM threatlint_private.integration_secrets
+       WHERE ended_at IS NULL`,
+    );
+    assert.equal(live, 0);
+  });
+
+  it('Scenario: Given a project without 0011 when 0012 is applied then it refuses and changes nothing', async t => {
+    const db = await supabaseDatabase(t, { migrations: BEFORE, later: false });
+    await assert.rejects(db.migrate('0012'), /Apply 0011_threatlint_web_model.sql first/);
+    const { made } = await one(
+      db,
+      `SELECT to_regproc('threatlint_private.require_confirmed_configurator')::text AS made`,
+    );
+    assert.equal(made, null);
+  });
+
+  it('Scenario: Given a project with 0011 in which the gateway changed connections when 0012 is applied while a transaction of the gateway with one more is open and another comes then it waits for the first and refuses the second, what was saved stays, and the README’s queries show all changes since 0010 and who used the connection', async t => {
+    const { db, acme } = await project(t, { migrations: MIGRATIONS, later: false });
+    await db.query(
+      "UPDATE threatlint_private.schema_version SET applied_at = clock_timestamp() WHERE version = '0010'",
+    );
+    const saving = (p_integration, name) => [
+      'gw_save_integration',
+      {
+        ...{ p_actor: ALICE.githubId, p_org: acme, p_integration, p_revision: 0 },
+        ...{ p_connection: { ...TOKENLESS, name }, p_secrets: { apiKey: SEALED } },
+      },
+    ];
+    const id = crypto.randomUUID();
+    await desk(db, GATEWAY_ROLE, ...saving(id, 'Elsewhere'));
+    await choose(db, acme, id, gate);
+    await open(db, BOB, acme, id);
+    await gate(db, ALICE, 'set_setting', {
+      ...{ p_org: acme, p_name: 'scan_model', p_value: '"model-b"', p_from: null },
+    });
+    let before;
+    const late = await whileApplied(
+      db,
+      saving(crypto.randomUUID(), 'Held open'),
+      saving(crypto.randomUUID(), 'Too late'),
+      async held => {
+        await held.query('RESET ROLE');
+        before = await contents(held);
+      },
+    );
+    saying(
+      'the connections, model and settings of an organization are changed only in the Threatlint desktop app',
+    )(late.reason ?? assert.fail('the connection was saved'));
+    assert.deepEqual(await contents(db), before);
+
+    const shown = await all(db, readmeStatements("'integration_secret_set'")[0]);
+    const place = 'baseUrl = https://elsewhere.example, model = model-a';
+    assert.deepEqual(
+      shown.map(row => [
+        row.kind,
+        row.connection,
+        row.setting_or_secret,
+        row.in_use,
+        row.goes_to_now,
+      ]),
+      [
+        ['integration_secret_set', 'Held open', 'apiKey', true, place],
+        ['integration_saved', 'Held open', null, true, place],
+        ['setting_set', null, 'scan_model', null, null],
+        ['organization_model_set', 'Elsewhere', null, true, place],
+        ['integration_secret_set', 'Elsewhere', 'apiKey', true, place],
+        ['integration_saved', 'Elsewhere', null, true, place],
+      ],
+    );
+    for (const { slug, by_name: by, github_number: number } of shown)
+      assert.deepEqual([slug, by, Number(number)], ['acme', 'alice', ALICE.githubId]);
+    const [used] = readmeStatements('used_for', { '<connection>': 'Elsewhere' });
+    assert.deepEqual(
+      (await all(db, used)).map(({ login, used_for: purpose }) => [login, purpose]),
+      [['bob', 'review']],
+    );
+  });
+});
+
+describe('Feature: which organization a desktop app opens first (0012)', { skip: SKIP }, () => {
+  /** Eve's own organization, also named Acme, with Bob in it, whom the gateway makes accept and open it. */
+  async function lookalike(db) {
+    const request = { p_name: 'Acme', p_request: crypto.randomUUID() };
+    const { id, slug } = await desk(db, EVE, 'create_organization', request);
+    await desk(db, EVE, 'add_member', pin(id, BOB, 'analyst'));
+    await gate(db, BOB, 'accept_organization', { p_org: id });
+    assert.equal((await gate(db, BOB, 'open_organization', { p_org: id })).opened, true);
+    return { id, slug };
+  }
+  /** What a desktop app without a record of Bob has open after his first sync there: null is the chooser. */
+  const opensFirst = async db =>
+    personRecordAfterSync(null, await desk(db, BOB, 'sync_me'), { now: 1 }).active;
+
+  it('Scenario: Given a look-alike organization that the gateway opened in Bob’s name when he signs in on a new computer then it is not open: the one he opened in the desktop app is, or none, and the README’s query shows the owner the look-alike', async t => {
+    const { db, acme } = await project(t);
+    const { slug } = await lookalike(db);
+    assert.equal(await opensFirst(db), null);
+    await desk(db, BOB, 'open_organization', { p_org: acme });
+    const again = await lookalike(db);
+    assert.equal(await opensFirst(db), acme);
+
+    const [made] = readmeStatements("'organization_created'");
+    assert.deepEqual(
+      (await all(db, made)).map(row => [row.slug, row.name, row.made_by, row.members]),
+      [
+        [again.slug, 'Acme', 'eve', 'bob, eve'],
+        [slug, 'Acme', 'eve', 'bob, eve'],
+        ['acme', 'Acme', 'alice', 'alice, bob, carol'],
+      ],
+    );
+  });
+
+  it('Scenario: Given Bob, who opened no organization, when 0012 is applied while a transaction of the gateway that opened the look-alike for him is open and another comes that does then a new computer still asks him which one to open', async t => {
+    const { db } = await project(t, { migrations: MIGRATIONS, later: false });
+    const { id } = await lookalike(db);
+    await db.query('UPDATE threatlint_private.people SET last_org_id = NULL');
+    const opening = ['gw_open_organization', { p_actor: BOB.githubId, p_org: id }];
+    const late = await whileApplied(db, opening, opening);
+    assert.equal(late.value?.id, id, late.reason?.message);
+    assert.equal(await opensFirst(db), null);
+  });
+
+  it('Scenario: Given somebody whose sign-in is being recorded when 0012 is applied then it fails at once, as each would wait for the other, and changes nothing', async t => {
+    const { db } = await project(t, { migrations: MIGRATIONS, later: false });
+    const recording = await db.pool.connect();
+    try {
+      await recording.query('BEGIN');
+      await recording.query('UPDATE threatlint_private.people SET login_seen_at = now()');
+      await assert.rejects(
+        db.migrate('0012'),
+        /could not obtain lock on relation "threatlint_private.people"/,
+      );
+    } finally {
+      await recording.query('ROLLBACK');
+      recording.release();
+    }
+    const { made } = await one(
+      db,
+      `SELECT to_regproc('threatlint_private.keep_last_organization')::text AS made`,
+    );
+    assert.equal(made, null);
+  });
+
+  it('Scenario: Given a look-alike organization that the gateway opened before 0012 when 0012 is applied then a new computer asks Bob which one to open; applied again, it keeps what he opened since', async t => {
+    const { db, acme } = await project(t, { migrations: MIGRATIONS, later: false });
+    const { id } = await lookalike(db);
+    assert.equal(await opensFirst(db), id);
+    await db.migrate('0012');
+    assert.equal(await opensFirst(db), null);
+    await desk(db, BOB, 'open_organization', { p_org: acme });
+    await db.migrate('0012');
+    assert.equal(await opensFirst(db), acme);
+  });
+});
+
 describe('Feature: applying 0011', { skip: SKIP }, () => {
   it('Scenario: Given a project without 0010 when 0011 is applied then it refuses and changes nothing', async t => {
     const db = await supabaseDatabase(t, { migrations: BEFORE.slice(0, -1), later: false });
@@ -955,7 +1036,7 @@ describe('Feature: applying 0011', { skip: SKIP }, () => {
     assert.equal(made, null);
   });
 
-  it('Scenario: Given a project with every new kind of row when 0002 and 0006 to 0011 are applied again, in any order, then nothing changes, and the rules hold', async t => {
+  it('Scenario: Given a project with every new kind of row when 0002 and 0006 to 0013 are applied again, in any order, then nothing changes, and the rules hold', async t => {
     const { db, acme, key, choice } = await project(t);
     await allow(db, acme, choice);
     await use(db, await ticketOf(db, BOB, acme));
@@ -965,7 +1046,10 @@ describe('Feature: applying 0011', { skip: SKIP }, () => {
     await confirm(db, acme, CAROL);
     await setRole(db, acme, BOB, 'administrator', { act: gate });
     const before = await contents(db);
-    const again = ['0011', '0002', '0006', '0007', '0008', '0009', '0010', '0011', '0009', '0008'];
+    const again = [
+      ...['0013', '0012', '0011', '0002', '0006', '0007', '0008', '0009', '0010', '0011', '0009'],
+      ...['0008', '0013'],
+    ];
     for (const migration of again) {
       await db.migrate(migration);
       assert.deepEqual(await contents(db), before, migration);
@@ -973,6 +1057,11 @@ describe('Feature: applying 0011', { skip: SKIP }, () => {
     assert.equal(await opens(db, CAROL, acme, key), true);
     assert.equal(await opens(db, BOB, acme, key), false);
     await use(db, await ticketOf(db, CAROL, acme));
+    // 0009 has require_configurator, and does not take the rule of 0012 away.
+    const removal = ['remove_integration', { p_org: acme, p_integration: key }];
+    await assert.rejects(gate(db, ALICE, ...removal), FORBIDDEN);
+    await assert.rejects(desk(db, BOB, ...removal), UNCONFIRMED);
+    await assert.rejects(choose(db, acme, null, gate), FORBIDDEN);
   });
 
   it('Scenario: Given roles from before and after 0010 when 0011 is applied then only what may have come through the web app is unconfirmed, and applying it again decides nothing new', async t => {
@@ -1089,6 +1178,6 @@ describe('Feature: applying 0011', { skip: SKIP }, () => {
     await db.query(sql.replace('<slug>', 'acme').replace('<GitHub number>', String(EVE.githubId)));
     assert.equal(await opens(db, EVE, acme, key), true);
     await setRole(db, acme, CAROL, 'administrator', { by: EVE, act: gate });
-    assert.deepEqual(await confirm(db, acme, CAROL, { by: EVE }), { people: [] });
+    assert.deepEqual((await confirm(db, acme, CAROL, { by: EVE })).people, []);
   });
 });

@@ -33,6 +33,7 @@ const {
   addGithubPerson,
   SKIP,
   GATEWAY_ROLE,
+  SERVICE_ROLE,
   ANON_ROLE,
 } = require('./helpers/supabase-pg.cjs');
 const { readmeStatements, runAsOwner } = require('./helpers/owner-readme.cjs');
@@ -121,6 +122,8 @@ async function desk(db, who, name, args = {}, prefix = '', params = []) {
 /** public.threatlint_gw_<name> as the web gateway, for the person. */
 const gate = (db, who, name, args) => desk(db, GATEWAY_ROLE, name, args, 'gw_', [who.githubId]);
 const ENTRANCES = Object.freeze({ desktop: desk, gateway: gate });
+/** public.threatlint_svc_<name> as an Edge Function of the web app, for the person. */
+const service = (db, who, name, args) => desk(db, SERVICE_ROLE, name, args, 'svc_', [who.githubId]);
 
 const refusal = (state, code) => error => {
   assert.equal(error.code, state, error.message);
@@ -241,6 +244,9 @@ const operations = (org, id, from) => ({
   organization_settings: { p_org: org },
   set_setting: { p_org: org, p_name: 'report_footer', p_value: 'Footer', p_from: null },
 });
+/** Those of an entrance: the gateway's login opens no connection (0013). */
+const offered = (act, ...of) =>
+  Object.entries(operations(...of)).filter(([name]) => act !== gate || name !== 'use_integration');
 const READS = ['integrations', 'integration_history', 'organization_settings'];
 
 /** Everything 0005 keeps, for "nothing changed". */
@@ -257,12 +263,12 @@ async function contents(db) {
 describe('Feature: an organization’s connections and settings (0005)', { skip: SKIP }, () => {
   describe('Rule: every member reads the configuration, only administrators change it', () => {
     for (const [entrance, act] of Object.entries(ENTRANCES)) {
-      it(`Scenario: Given the ${entrance} entrance when each role calls each function then a viewer and an analyst read, only an analyst also uses, and every change is refused`, async t => {
+      it(`Scenario: Given the ${entrance} entrance when each role calls each function then a viewer and an analyst read, only an analyst also uses, in the desktop app, and every change is refused`, async t => {
         const { db, acme } = await project(t);
         const { id } = await save(db, acme, jira(), { secret: 'token-1' });
         const allowed = { [BOB.login]: [...READS, 'use_integration'], [CAROL.login]: READS };
         for (const who of [BOB, CAROL])
-          for (const [name, args] of Object.entries(operations(acme, id, 1))) {
+          for (const [name, args] of offered(act, acme, id, 1)) {
             if (allowed[who.login].includes(name)) await act(db, who, name, args);
             else {
               const before = await contents(db);
@@ -270,7 +276,7 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
               assert.deepEqual(await contents(db), before, `${who.login} ${name}`);
             }
           }
-        for (const [name, args] of Object.entries(operations(acme, id, 1)))
+        for (const [name, args] of offered(act, acme, id, 1))
           await assert.rejects(act(db, OCTOCAT, name, args), NOT_ACCEPTED, name);
       });
 
@@ -279,7 +285,7 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
         const { id } = await save(db, acme, jira(), { secret: 'token-1' });
         const nobody = `org_${'0'.repeat(32)}`;
         const before = await contents(db);
-        for (const name of Object.keys(operations(acme, id, 1))) {
+        for (const [name] of offered(act, acme, id, 1)) {
           const said = [];
           for (const org of [acme, nobody])
             await assert.rejects(act(db, DAVE, name, operations(org, id, 1)[name]), error => {
@@ -288,14 +294,8 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
             });
           assert.equal(said[0], said[1], name);
         }
-        for (const name of [
-          'save_integration',
-          'remove_integration',
-          'set_default_integration',
-          'integration_history',
-          'use_integration',
-        ])
-          await assert.rejects(act(db, DAVE, name, operations(beta, id, 1)[name]), NOT_FOUND, name);
+        for (const [name, args] of offered(act, beta, id, 1))
+          if (args.p_integration) await assert.rejects(act(db, DAVE, name, args), NOT_FOUND, name);
         await assert.rejects(
           act(db, DAVE, 'save_integration', operations(beta, id, 0).save_integration),
           INVALID,
@@ -304,11 +304,11 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
         assert.deepEqual((await act(db, DAVE, 'integrations', { p_org: beta })).integrations, []);
       });
 
-      it(`Scenario: Given the ${entrance} entrance when an administrator saves, reads, sets a default, uses, sets a setting and removes then every member sees the same`, async t => {
+      it(`Scenario: Given the ${entrance} entrance when an administrator saves, sets a default, sets a setting and removes in the desktop app, and everybody reads there, then every member sees the same`, async t => {
         const { db, acme } = await project(t);
         const id = crypto.randomUUID();
         const connection = jira();
-        const saved = await act(db, ALICE, 'save_integration', {
+        const saved = await desk(db, ALICE, 'save_integration', {
           p_org: acme,
           p_integration: id,
           p_revision: 0,
@@ -336,11 +336,11 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
         assert.deepEqual(secrets, { token: { setBy: alice, setAt: changedAt } });
 
         assert.equal(
-          (await act(db, ALICE, 'set_default_integration', { p_org: acme, p_integration: id }))
+          (await desk(db, ALICE, 'set_default_integration', { p_org: acme, p_integration: id }))
             .isDefault,
           true,
         );
-        const footer = await act(db, ALICE, 'set_setting', {
+        const footer = await desk(db, ALICE, 'set_setting', {
           p_org: acme,
           p_name: 'report_footer',
           p_value: 'Acme internal',
@@ -358,7 +358,7 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
         assert.equal(lists[0][0].change, 3);
         assert.deepEqual(lists[0][1], { change: 3, settings: { report_footer: footer } });
 
-        const used = await act(db, BOB, 'use_integration', {
+        const used = await desk(db, BOB, 'use_integration', {
           p_org: acme,
           p_integration: id,
           p_purpose: 'review',
@@ -378,7 +378,7 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
           'token-1',
         );
         assert.deepEqual(
-          await act(db, ALICE, 'remove_integration', { p_org: acme, p_integration: id }),
+          await desk(db, ALICE, 'remove_integration', { p_org: acme, p_integration: id }),
           { id },
         );
         assert.deepEqual((await act(db, CAROL, 'integrations', { p_org: acme })).integrations, []);
@@ -399,8 +399,9 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
       for (const [name, args] of Object.entries(operations(acme, crypto.randomUUID(), 0))) {
         await assert.rejects(desk(db, ANON_ROLE, name, args), denied, name);
         await assert.rejects(desk(db, GATEWAY_ROLE, name, args), denied, name);
-        await assert.rejects(desk(db, ALICE, name, args, 'gw_', [ALICE.githubId]), denied, name);
       }
+      for (const [name, args] of offered(gate, acme, crypto.randomUUID(), 0))
+        await assert.rejects(desk(db, ALICE, name, args, 'gw_', [ALICE.githubId]), denied, name);
     });
   });
 
@@ -775,8 +776,8 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
         { person: ALICE.githubId, integration: first.id },
       ];
       assert.deepEqual(await receipts(), received);
-      // The gateway keeps the secret on the server.
-      await use(ALICE, second.id, gate);
+      // The web app keeps the secret on the server.
+      await use(ALICE, second.id, service);
       assert.deepEqual(await receipts(), received);
       assert.equal((await events(db, ['credential_used'])).length, 5);
     });
@@ -802,7 +803,7 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
     async function held(db, who, name, args) {
       const request = await transaction(db, who.githubId ? personRole(who) : who);
       db.beforeDrop.push(() => request.end(false));
-      const actor = who === GATEWAY_ROLE ? 'gw_' : '';
+      const actor = who === SERVICE_ROLE ? 'svc_' : '';
       const keys = Object.keys(args);
       const answer = request.client.query(
         `SELECT public.threatlint_${actor}${name}(${keys
@@ -852,11 +853,11 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
       const { db, acme } = await project(t);
       const { id } = await save(db, acme, jira(), { secret: 'token-1' });
       const args = {
-        ...{ p_actor: BOB.githubId, p_org: acme, p_integration: id, p_purpose: 'review' },
+        ...{ p_actor: ALICE.githubId, p_org: acme, p_integration: id, p_purpose: 'review' },
       };
-      const first = await held(db, GATEWAY_ROLE, 'use_integration', args);
+      const first = await held(db, SERVICE_ROLE, 'use_integration', args);
       await first.answer;
-      const second = await held(db, GATEWAY_ROLE, 'use_integration', args);
+      const second = await held(db, SERVICE_ROLE, 'use_integration', args);
       assert.equal(await waits(db, second), true);
       await first.end(true);
       await second.answer;
@@ -886,13 +887,14 @@ describe('Feature: an organization’s connections and settings (0005)', { skip:
         p_integration: id,
       });
       assert.deepEqual([history.id, history.provider, history.name], [id, 'jira', 'Tickets']);
-      for (const { at, by } of history.entries) {
+      for (const { at, by, app } of history.entries) {
         assert.ok(!Number.isNaN(Date.parse(at)));
+        assert.equal(app, null);
         assert.deepEqual(by, { githubId: ALICE.githubId, login: 'alice' });
       }
       const from = (field, before, to) => ({ field, from: before, to });
       assert.deepEqual(
-        history.entries.map(({ at: _at, by: _by, ...entry }) => entry),
+        history.entries.map(({ at: _at, by: _by, app: _app, ...entry }) => entry),
         [
           { kind: 'removed' },
           { kind: 'secret_ended', secret: 'token', reason: 'removed' },

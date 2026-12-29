@@ -417,9 +417,25 @@ function createDatabase({
     return pool.query(text, params);
   }
 
+  /**
+   * A connection of the pool for several statements, and giveBack(error), which ends it when there is an
+   * error. The pool listens to it only while it is idle. One that breaks while it is checked out emits
+   * 'error', and without a listener Node would exit. One that goes back sheds it, so no listeners pile up.
+   */
+  async function checkOut() {
+    const client = await pool.connect();
+    const ignore = () => {};
+    client.on?.('error', ignore);
+    const giveBack = error => {
+      client.removeListener?.('error', ignore);
+      client.release(error);
+    };
+    return { client, giveBack };
+  }
+
   async function transaction(work) {
     assertOpen();
-    const client = await pool.connect();
+    const { client, giveBack } = await checkOut();
     let broken = null;
     try {
       await client.query('BEGIN');
@@ -441,13 +457,13 @@ function createDatabase({
       }
       throw error;
     } finally {
-      client.release(broken || undefined);
+      giveBack(broken || undefined);
     }
   }
 
   async function migrate() {
     assertOpen();
-    const client = await pool.connect();
+    const { client, giveBack } = await checkOut();
     let broken = null;
     const applied = [];
     try {
@@ -484,7 +500,7 @@ function createDatabase({
         });
       }
     } finally {
-      client.release(broken || undefined);
+      giveBack(broken || undefined);
     }
     return { applied };
   }
@@ -495,15 +511,7 @@ function createDatabase({
    * session holds the lock, after resetting the client's session settings and giving it back.
    */
   async function takeLock() {
-    const client = await pool.connect();
-    // A checked-out client that fails emits 'error'; without a listener Node would exit. A client that
-    // goes back to the pool sheds it, so repeated attempts never pile listeners onto one connection.
-    const ignore = () => {};
-    client.on?.('error', ignore);
-    const giveBack = error => {
-      client.removeListener?.('error', ignore);
-      client.release(error);
-    };
+    const { client, giveBack } = await checkOut();
     let taken = false,
       schema = '',
       pid = null;

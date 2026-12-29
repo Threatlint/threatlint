@@ -26,6 +26,9 @@ const { registerMemberRoutes } = require('./lib/gateway/member-routes.cjs');
 const { registerAccountRoutes } = require('./lib/gateway/account-routes.cjs');
 const { createMembership, pausedAccess } = require('./lib/gateway/membership.cjs');
 const { createOrganizationModels } = require('./lib/gateway/organization-models.cjs');
+const { createOrganizationPlaces } = require('./lib/gateway/organization-place.cjs');
+const { createWebConnections } = require('./lib/gateway/organization-connections.cjs');
+const { createKeptTokens } = require('./lib/gateway/kept-tokens.cjs');
 const { createGithubFreshness } = require('./lib/gateway/github-freshness.cjs');
 const {
   registerOrganizationRoutes,
@@ -44,6 +47,7 @@ const { createUsersConfig, createSupabaseUsers } = require('./lib/supabase-users
 const { createWorkerProxy } = require('./lib/gateway/worker-proxy.cjs');
 const { webOrigin, originAllowed } = require('./lib/gateway/origin-policy.cjs');
 const { requestPath, withoutParameter } = require('./lib/gateway/request-path.cjs');
+const { registerPageFiles, registerPageShell } = require('./lib/routes/page-files.cjs');
 const { registerLibraryRoutes } = require('./lib/gateway/library-routes.cjs');
 const { createLibrarySync } = require('./lib/gateway/library-sync.cjs');
 const { createFileReportLibrary } = require('./lib/data/report-library-file.cjs');
@@ -57,17 +61,14 @@ const {
 // One loopback set for the Workbench: lib/http.cjs guards the local runner with the same three hosts.
 const { HttpError, LOOPBACK_HOSTS } = require('./lib/http.cjs');
 
-// The install's web/ folder: the sign-in pages and the packaged Auth0 SPA SDK are served from here.
+// The install's web/ folder: the sign-in pages, the Workbench page and the packaged Auth0 SPA SDK are
+// served from here.
 const webRoot = __dirname;
 /**
- * With organizations in Supabase, where a page load goes when the Workbench cannot be opened now, by the
- * code of the refusal. Fixed addresses that are served before the session gate, so none leads back here.
+ * With organizations in Supabase, the refusals of the session gate that send a page load to the sign-in
+ * page, which is served before the gate, so it does not lead back here.
  */
-const SIGN_IN_PAGES = new Map([
-  ['paused', '/login'],
-  ['access_unknown', '/login'],
-  ['profile_capacity', '/login?notice=full'],
-]);
+const SIGN_IN_CODES = new Set(['paused', 'access_unknown']);
 /** Whether a browser loads a page. The pages' own requests take any type, and get the refusal itself. */
 const isPageLoad = ({ method, path: route, headers }) =>
   method === 'GET' &&
@@ -92,7 +93,9 @@ function createWebApp(options = {}) {
   const shared = options.webOrganizations || null;
   const authShutdown = new AbortController();
   const tenantOrigin = `https://${configuration.domain}`;
-  const csp = `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss: ${tenantOrigin}; frame-src ${tenantOrigin}; worker-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+  // Named, because not every browser counts the WebSocket of this host as 'self'.
+  const socketOrigin = `${origin.protocol === 'https:' ? 'wss' : 'ws'}://${origin.host}`;
+  const csp = `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ${socketOrigin} ${tenantOrigin}; frame-src ${tenantOrigin}; worker-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
   // These are official SDK transports. Test injection changes transport, never token validation.
   /** How often the tenant did not answer: the SDK says the same of that as of a token that is wrong. */
   let auth0Failures = 0;
@@ -144,6 +147,8 @@ function createWebApp(options = {}) {
   let link = null,
     membership = null,
     models = null,
+    connections = null,
+    kept = null,
     freshness = null;
   // Settles once the organization records are brought up to date at startup (never rejects).
   let recordsStartup = Promise.resolve();
@@ -183,11 +188,13 @@ function createWebApp(options = {}) {
   }
   try {
     companies = createCompanies({ companies: options.companies, directory, documents });
+    if (shared) kept = createKeptTokens({ isLive: hash => auth.isLive(hash), now: options.now });
     auth = createAuth({
       directory,
       sessionTtlMs: options.sessionTtlMs,
       now: options.now,
       documents,
+      onSessionEnded: kept?.ended,
     });
     if (shared) {
       if (companies.list().length)
@@ -198,9 +205,11 @@ function createWebApp(options = {}) {
       link = createProjectLink({ config, createPool, fetchImpl, log: logLine });
       membership = createMembership({ link, auth, issuer: `${tenantOrigin}/`, now });
       freshness = createGithubFreshness({ link, membership, now, log: logLine });
+      const inOrganizations = createOrganizationPlaces({ link, membership });
       models = createOrganizationModels({
-        ...{ link, membership, project: config.host, log: logLine },
+        ...{ link, places: inOrganizations, project: config.host, log: logLine },
       });
+      connections = createWebConnections({ places: inOrganizations, log: logLine });
     }
     access = createAccessControl({
       directory,
@@ -308,6 +317,7 @@ function createWebApp(options = {}) {
       });
   } catch (error) {
     void link?.close();
+    kept?.close();
     release();
     throw error;
   }
@@ -353,6 +363,12 @@ function createWebApp(options = {}) {
   app.disable('x-powered-by');
   const server = http.createServer(app);
   server.headersTimeout = 15_000;
+  // Every open connection, for close(): the HTTP server forgets one that asks for an upgrade.
+  const sockets = new Set();
+  server.on('connection', socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
   const { limit, admitSignIn } = createRateLimiter({
     trustProxy: options.trustProxy ?? process.env.THREATLINT_WEB_TRUST_PROXY === '1',
   });
@@ -381,6 +397,7 @@ function createWebApp(options = {}) {
     const lookup = shared.lookup || createGitHubLookup();
     sets = createModuleSets({
       ...{ link, lookup, names: createGitHubNames({ lookup }), project: shared.config.host },
+      tokenOf: kept.tokenOf,
       onAccessChanged: organizationId => live.recheck(organizationId),
       pausedText: name => pausedAccess(name).message,
       log: logLine,
@@ -422,8 +439,8 @@ function createWebApp(options = {}) {
   app.use('/internal', (_req, res) => res.status(404).json({ error: 'Not found' }));
   if (shared)
     registerOrganizationRoutes(app, {
-      ...{ auth, live, membership, models, sets, endSet, limit, isClosing, secure },
-      ...{ project: shared.config.host, log: logLine, places },
+      ...{ auth, live, membership, models, connections, kept, sets, endSet, limit, isClosing },
+      ...{ project: shared.config.host, log: logLine, places, secure },
       ...{ auth0Router, clientId: configuration.clientId, tenantOrigin },
       auth0Failures: () => auth0Failures,
     });
@@ -449,6 +466,12 @@ function createWebApp(options = {}) {
     secure,
     organizationsInSupabase: Boolean(shared),
     sessionEnded: endSet,
+    ...(kept
+      ? {
+          sessionStarted: ({ tokenHash, expiresAt }, signIn) =>
+            kept.keep(tokenHash, { ...signIn, expiresAt }),
+        }
+      : {}),
     supabaseUsers:
       supabaseProject &&
       createSupabaseUsers({
@@ -569,6 +592,9 @@ function createWebApp(options = {}) {
   });
   // The company-shared report library, served by the gateway; the worker's own library is never reached.
   registerLibraryRoutes(app, { library, sync: librarySync, access });
+  // The page comes from here, never from a worker (lib/routes/page-files.cjs).
+  registerPageFiles(app, { webRoot });
+  registerPageShell(app, { webRoot });
   const { forward, upgrade } = createWorkerProxy({
     workers,
     access,
@@ -583,8 +609,10 @@ function createWebApp(options = {}) {
   });
   app.use(forward);
   app.use((error, req, res, _next) => {
-    if (shared && SIGN_IN_PAGES.has(error.code) && isPageLoad(req))
-      return res.redirect(SIGN_IN_PAGES.get(error.code));
+    if (shared && SIGN_IN_CODES.has(error.code) && isPageLoad(req)) return res.redirect('/login');
+    // The parser's own message can quote the body, which may hold a key.
+    if (error.type === 'entity.parse.failed')
+      return res.status(400).json({ error: 'The request is not valid JSON' });
     const status =
       Number.isInteger(error.status) && error.status >= 400 && error.status < 600
         ? error.status
@@ -633,6 +661,7 @@ function createWebApp(options = {}) {
     closing = true;
     authShutdown.abort();
     models?.close();
+    kept?.close();
     stopSweep();
     closeTunnels();
     // Then in this order, each step even when an earlier one rejected; the lock is released last and
@@ -670,8 +699,9 @@ function createWebApp(options = {}) {
       () => workers.close(),
       async () => {
         if (server.listening) {
-          server.closeAllConnections();
-          await new Promise(resolve => server.close(resolve));
+          const closed = new Promise(resolve => server.close(resolve));
+          for (const socket of sockets) socket.destroy();
+          await closed;
         }
       },
       () => sets?.close(),
@@ -779,6 +809,29 @@ function shutdownFailure(error) {
   return error?.reported ? null : `The gateway did not stop cleanly: ${error?.message || error}`;
 }
 
+/**
+ * Serves web at host and port. An address that cannot be served ends the gateway. Once it listens, an
+ * error is about a connection that could not be accepted, such as with too many open files, and the
+ * gateway goes on for everybody else.
+ */
+function serve(web, { port, host }) {
+  const { server } = web;
+  server.on('error', error => {
+    console.error(error.message);
+    if (server.listening) return;
+    web
+      .close()
+      .catch(closeError => {
+        const failure = shutdownFailure(closeError);
+        if (failure) console.error(failure);
+      })
+      .finally(() => {
+        process.exitCode = 1;
+      });
+  });
+  server.listen(port, host, () => console.log(`Threatlint web app: ${web.origin}`));
+}
+
 async function main() {
   const host = process.env.THREATLINT_WEB_HOST || '127.0.0.1';
   if (process.env.THREATLINT_PROFILE_MODE === 'process' && !LOOPBACK_HOSTS.has(host))
@@ -838,21 +891,7 @@ async function main() {
     console.error('Stopped before the gateway started.');
     process.exit(exitCode);
   }
-  web.server.listen(Number(process.env.PORT || 3000), host, () =>
-    console.log(`Threatlint web app: ${web.origin}`),
-  );
-  web.server.once('error', error => {
-    console.error(error.message);
-    web
-      .close()
-      .catch(closeError => {
-        const failure = shutdownFailure(closeError);
-        if (failure) console.error(failure);
-      })
-      .finally(() => {
-        process.exitCode = 1;
-      });
-  });
+  serve(web, { port: Number(process.env.PORT || 3000), host });
 }
 
 if (require.main === module) {
@@ -861,4 +900,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = { createWebApp, webOrigin };
+module.exports = { createWebApp, serve, webOrigin };

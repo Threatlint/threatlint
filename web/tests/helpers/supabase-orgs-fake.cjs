@@ -60,6 +60,10 @@ const {
   WEB_MODEL_SERVICE_FUNCTIONS,
 } = require('./supabase-orgs-web-model-fake.cjs');
 const {
+  organizationWebChanges,
+  WEB_CHANGE_FUNCTIONS,
+} = require('./supabase-orgs-web-changes-fake.cjs');
+const {
   organizationGithub,
   GITHUB_FUNCTIONS,
   SERVICE_FUNCTIONS,
@@ -147,6 +151,7 @@ const FUNCTIONS = Object.freeze({
   ...WEB_MODEL_FUNCTIONS,
   ...SERVICE_FUNCTIONS,
   ...WEB_MODEL_SERVICE_FUNCTIONS,
+  ...WEB_CHANGE_FUNCTIONS,
 });
 /** Who asks with the project's secret key, in the place of an account. */
 const SERVICE_ROLE = Object.freeze({ role: 'service_role' });
@@ -158,7 +163,7 @@ const TWINS = Object.freeze([
   ...['leave_organization', 'delete_organization', 'members', 'add_member', 'invite'],
   ...['revoke_invitation', 'set_role', 'remove_member', 'organization_state', 'github_link'],
   ...['set_github_role', 'unlink_github', 'integrations', 'organization_model', 'web_model'],
-  'unconfirmed_members',
+  ...['unconfirmed_members', 'integration_history', 'received_secrets'],
 ]);
 const GATEWAY_FUNCTIONS = Object.freeze({
   threatlint_gw_sync_person: {
@@ -174,9 +179,16 @@ const GATEWAY_FUNCTIONS = Object.freeze({
     ]),
   ),
 });
-/** A gateway function as a call of its desktop twin: tests count, hold and fail both alike. */
-const twinOf = name =>
-  name === 'threatlint_gw_sync_person' ? 'threatlint_sync_me' : name.replace('_gw_', '_');
+/**
+ * A gateway function, or one that makes a change for the web app, as a call of its desktop twin: tests
+ * count, hold and fail them alike.
+ */
+function twinOf(name) {
+  if (name === 'threatlint_gw_sync_person') return 'threatlint_sync_me';
+  if (name === 'threatlint_svc_allow_web_model') return 'threatlint_set_web_model';
+  if (name === 'threatlint_svc_web_github_connect') return 'threatlint_svc_github_connect';
+  return name.replace(Object.hasOwn(WEB_CHANGE_FUNCTIONS, name) ? '_svc_' : '_gw_', '_');
+}
 /** A call as project-link.cjs writes it, with the names and types of its arguments. */
 const GATEWAY_CALL =
   /^SELECT public\.(threatlint_gw_[a-z_]+)\(((?:(?:, )?p_[a-z_]+ => \$[1-9]::[a-z]+)+)\) AS result$/;
@@ -472,8 +484,22 @@ async function startOrganizationsProject(
   const grantedBy = row => row.added_by ?? invitations.get(row.invitation_id)?.invited_by ?? null;
   const isOpen = (row, now) => row.status === 'pending' && row.expires_at > now;
 
+  /** set_event_app */
+  function eventApp({ session, app }, { integration_id: integration = null }) {
+    const isWeb =
+      session === 'threatlint_gateway' ||
+      (session === 'service_role' && (integration !== null || app === 'web'));
+    return project.webChanges && isWeb ? 'web' : null;
+  }
+  /** The app of the first event at that time with this column, as integration_change_app reads it. */
+  const appOf = (at, columns) => {
+    const [[column, value]] = Object.entries(columns);
+    return events.find(row => row[column] === value && microsOf(row.at) === at)?.app ?? null;
+  };
+
   /** log_event: columns are snake_case, as in the events table; absent ones are null. */
-  function logEvent({ actor, now }, orgId, kind, columns = {}) {
+  function logEvent(context, orgId, kind, columns = {}) {
+    const { actor, now } = context;
     events.push({
       id: events.length + 1,
       at: timestamp(now),
@@ -488,6 +514,7 @@ async function startOrganizationsProject(
       reason: null,
       count: null,
       integration_id: null,
+      app: eventApp(context, columns),
       ...columns,
     });
     if (MEMBER_EVENTS.has(kind)) project.recordChange(orgId, 'members');
@@ -721,12 +748,13 @@ async function startOrganizationsProject(
     requireLastingAdministrator: (...args) => github.requireLastingAdministrator(...args),
     requireConfigurator: (...args) => data.requireConfigurator(...args),
     requireNotSuspended: orgId => data.requireNotSuspended(orgId),
+    clock,
     newestModel: orgId => data.newestModel(orgId),
     useIntegration: (...args) => data.useIntegration(...args),
   });
   const data = organizationData(project, {
     ...{ deny, refuse, memberRole, requireAdministrator, logEvent, personRef, cleanText },
-    ...{ timestamp, micros: event => microsOf(event.at) },
+    ...{ timestamp, appOf, micros: event => microsOf(event.at) },
     requireConfirmedRole: confirmation.requireConfirmedRole,
   });
   const github = organizationGithub(project, {
@@ -1000,14 +1028,14 @@ async function startOrganizationsProject(
     logEvent(context, orgId, 'membership_declined', ownColumns(actor, row));
   }
 
-  /** op_open_organization */
+  /** op_open_organization, and the trigger of 0012 on last_org_id */
   function openOrganization(context, { p_org: orgId }) {
     const { actor, now } = context;
     memberRole(actor, orgId, { lock: true });
     registerPerson(context);
     const row = current(orgId, actor);
     row.opened_at ??= now;
-    people.get(actor).last_org_id = orgId;
+    if (context.session === 'authenticated') people.get(actor).last_org_id = orgId;
     logEvent(context, orgId, 'organization_opened', { membership_id: row.id });
     return orgEntry(actor, orgId);
   }
@@ -1302,6 +1330,13 @@ async function startOrganizationsProject(
     ...organizationDecisions(project, { deny, refuse, memberRole, personRef, timestamp }),
     ...github.operations,
   };
+  Object.assign(
+    OPERATIONS,
+    organizationWebChanges(project, {
+      ...{ refuse, requireAdministrator, current, confirmation, github, data },
+      ...{ checkActor: github.checkActor, operations: OPERATIONS },
+    }),
+  );
 
   // ── PostgREST ──
 
@@ -1341,6 +1376,7 @@ async function startOrganizationsProject(
       !types ||
       (project.organizationModels === null && Object.hasOwn(MODEL_FUNCTIONS, twinOf(name))) ||
       (project.webModelPermissions === null && is0011) ||
+      (!project.webChanges && Object.hasOwn(WEB_CHANGE_FUNCTIONS, name)) ||
       !Object.keys(types).every(key => keys.includes(key) || types[key].endsWith('?')) ||
       !keys.every(key => Object.hasOwn(types, key))
     )
@@ -1371,7 +1407,7 @@ async function startOrganizationsProject(
   /** perform, and then what project.loseAnswer says of its answer. */
   function reply(account, name, body) {
     const answer = perform(account, name, body);
-    const losing = lost.get(name);
+    const losing = lost.get(twinOf(name));
     if (!answer || !losing?.times) return answer;
     losing.times--;
     return { status: losing.status, body: { message: 'upstream request timeout' } };
@@ -1414,7 +1450,7 @@ async function startOrganizationsProject(
     )
       return fetchImpl(input, init);
     const rpc = pathname.slice(RPC_PATH.length);
-    const name = callName(rpc);
+    const name = callName(twinOf(rpc));
     const body = JSON.parse(init.body);
     const call = { name, method: init.method, path: pathname, query: {}, body };
     stub.calls.push({ ...call, headers: Object.fromEntries(headers) });
@@ -1567,7 +1603,7 @@ async function startOrganizationsProject(
         added_by: addedBy ? String(addedBy.githubId) : administratorOf(orgId),
         added_at: now,
       });
-    if (confirmed) confirmation.record(row, role);
+    if (confirmed) confirmation.record(row, role, null, now);
     if (accepted) {
       row.accepted_at ??= now;
       record(person);

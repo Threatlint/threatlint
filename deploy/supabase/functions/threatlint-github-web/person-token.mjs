@@ -1,11 +1,14 @@
 /**
- * The check of a person's own sign-in token, for the web app's entrance of the GitHub access service
- * (deploy/supabase/organizations-contract.md, section 16). A ticket proves only that the web gateway asks. To connect a
- * GitHub organization the person has to be there as well: they send an access token that the web app's
- * Auth0 tenant gave them in the last five minutes.
+ * The check of a person's own sign-in token, for the web app's entrances of the GitHub access service and
+ * of the credential service (deploy/supabase/organizations-contract.md, sections 16 and 19). The web
+ * gateway only says for whom it asks. To connect a GitHub organization, or to change what only an
+ * administrator may, the person has to have signed in as well: their access token, which the web app's
+ * Auth0 tenant gave them not long ago, comes with the request.
  *
- *   createPersonCheck({ issuer, audience, clientId, fetchImpl, now, timers }) -> { ready, personIn(token) }
+ *   createPersonCheck({ issuer, audience, clientId, maxAgeSeconds, fetchImpl, now, timers })
+ *       -> { ready, personIn(token) }
  *     issuer    the tenant's issuer, an https address that ends with a slash
+ *     maxAgeSeconds   how old a token may be: five minutes, unless the entrance says otherwise
  *     ready     whether all three settings are usable
  *     personIn  resolves to the GitHub number the token was signed for, or to null when the token does not
  *               prove one; it throws when the tenant's keys could not be read
@@ -13,8 +16,8 @@
  * The three settings are no secrets. The token is not kept, and nothing here logs.
  */
 const ANSWER_MS = 5_000;
-/** How old a token may be, and how far ahead the tenant's clock. */
 const FRESH_SECONDS = 5 * 60;
+/** How far ahead the tenant's clock may be. */
 const AHEAD_SECONDS = 60;
 const KEYS_KEPT_MS = 10 * 60_000;
 /** A key that is not known makes the keys be read again, but not more often than this. */
@@ -49,6 +52,7 @@ export function createPersonCheck({
   issuer = '',
   audience = '',
   clientId = '',
+  maxAgeSeconds = FRESH_SECONDS,
   fetchImpl = globalThis.fetch,
   now = Date.now,
   timers = { signal: ms => AbortSignal.timeout(ms) },
@@ -100,7 +104,7 @@ export function createPersonCheck({
       exp > seconds &&
       nbf <= seconds + AHEAD_SECONDS &&
       iat <= seconds + AHEAD_SECONDS &&
-      iat >= seconds - FRESH_SECONDS
+      iat >= seconds - maxAgeSeconds
     );
   }
 

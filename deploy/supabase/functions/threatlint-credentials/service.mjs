@@ -28,7 +28,7 @@
  * { code, message } in the form of the database's. None, and no log line, holds a secret, a token or
  * the key.
  *
- * What the web app's entrance (../threatlint-credentials-web/service.mjs) does in the same way is exported.
+ * What the web app's entrance (../threatlint-credentials-web/) does in the same way is exported.
  */
 import { BINDINGS } from './bindings.mjs';
 
@@ -44,7 +44,8 @@ const PURPOSE = /^[a-z][a-z-]{0,39}$/;
 const BEARER = /^Bearer [A-Za-z0-9._~+/-]+=*$/;
 
 const encoder = new TextEncoder();
-const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+export const isObject = value =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 export class Refusal extends Error {
   constructor(status, body) {
@@ -174,6 +175,56 @@ async function open({ byId }, value, binding) {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(text);
 }
 
+/** Refuses anything but texts, for secrets that the provider has. */
+function checkSecrets({ provider, fields, secrets }) {
+  if (!Object.hasOwn(BINDINGS, String(provider))) throw invalid('this provider is not known');
+  if (!isObject(fields) || Object.values(fields).some(value => typeof value !== 'string'))
+    throw invalid('the fields are not complete');
+  if (!isObject(secrets) || !Object.keys(secrets).length) throw invalid('there is no secret');
+  for (const [name, text] of Object.entries(secrets)) {
+    if (!Object.hasOwn(BINDINGS[provider].secrets, name))
+      throw invalid('this provider has no secret of that name');
+    if (typeof text !== 'string' || !text || encoder.encode(text).length > MAX_SECRET_BYTES)
+      throw invalid('a secret is a text of 1 byte to 32 KiB');
+  }
+}
+
+/** The secrets of a connection, { <name>: <text> }, sealed for it, its organization and its address. */
+async function sealSecrets(keys, { organization, integration, provider, fields, secrets }) {
+  const sealed = {};
+  for (const [name, text] of Object.entries(secrets))
+    sealed[name] = await seal(
+      keys,
+      text,
+      bindingOf({ organization, integration, provider, name, fields }),
+    );
+  return sealed;
+}
+
+/** Refuses anyone but an administrator, by what the database says of the organization to them. */
+export function requireAdministrator(state) {
+  if (state?.role !== 'administrator')
+    throw new Refusal(403, {
+      code: '42501',
+      message: 'forbidden: only an administrator of this organization can do this',
+    });
+  return state;
+}
+export function requireNotSuspended(state) {
+  if (state.suspended !== false) throw refuse('suspended', 'this organization is suspended');
+}
+
+/**
+ * What `seal` answers for a connection: { secrets }. stateOf() asks the database, as whoever calls, what
+ * it says of the organization to them; the form of the request and the keys come before that.
+ */
+export async function sealFor(requireKeys, stateOf, connection) {
+  checkSecrets(connection);
+  const keys = await requireKeys();
+  requireNotSuspended(requireAdministrator(await stateOf()));
+  return { secrets: await sealSecrets(keys, connection) };
+}
+
 /** The secrets of a connection of the organization, opened; `used` is what the database answers for it. */
 export async function openSecrets(keys, organization, { id: integration, ...used }) {
   const secrets = {};
@@ -216,6 +267,23 @@ export async function readBody(request) {
   }
   if (!isObject(body)) throw invalid('the request is not an object');
   return body;
+}
+
+export function requireOrganization({ organization }) {
+  if (typeof organization !== 'string' || !ORGANIZATION.test(organization))
+    throw invalid('the organization is missing');
+}
+export function requireIntegration({ integration }) {
+  if (typeof integration !== 'string' || !UUID.test(integration))
+    throw invalid('the connection is missing');
+}
+
+/** The headers with which the database is asked as the caller, who has to have a sign-in. */
+function callerHeaders(request) {
+  const authorization = request.headers.get('authorization') ?? '';
+  if (!BEARER.test(authorization))
+    throw new Refusal(401, { code: 'PGRST301', message: 'a sign-in is required' });
+  return { Authorization: authorization, apikey: request.headers.get('apikey') ?? '' };
 }
 
 /** Asks a function of the database with the headers of whoever calls; a refusal goes back as it is. */
@@ -270,57 +338,20 @@ export function createCredentialService({
 
   /** Asks the database as the caller. */
   const ask = (request, name, args) =>
-    askDatabase(
-      { projectUrl, fetchImpl },
-      {
-        Authorization: request.headers.get('authorization'),
-        apikey: request.headers.get('apikey') ?? '',
-      },
-      name,
-      args,
-    );
+    askDatabase({ projectUrl, fetchImpl }, callerHeaders(request), name, args);
 
-  /** What the database says of the organization to one of its administrators; anyone else is refused. */
-  async function askAsAdministrator(request, organization) {
-    const state = await ask(request, 'threatlint_organization_state', { p_org: organization });
-    if (state?.role !== 'administrator')
-      throw new Refusal(403, {
-        code: '42501',
-        message: 'forbidden: only an administrator of this organization can do this',
-      });
-    return state;
-  }
+  const stateOf = (request, organization) =>
+    ask(request, 'threatlint_organization_state', { p_org: organization });
 
-  async function sealAll(request, { organization, integration, provider, fields, secrets }) {
-    if (!Object.hasOwn(BINDINGS, String(provider))) throw invalid('this provider is not known');
-    if (!isObject(fields) || Object.values(fields).some(value => typeof value !== 'string'))
-      throw invalid('the fields are not complete');
-    if (!isObject(secrets) || !Object.keys(secrets).length) throw invalid('there is no secret');
-    for (const [name, text] of Object.entries(secrets)) {
-      if (!Object.hasOwn(BINDINGS[provider].secrets, name))
-        throw invalid('this provider has no secret of that name');
-      if (typeof text !== 'string' || !text || encoder.encode(text).length > MAX_SECRET_BYTES)
-        throw invalid('a secret is a text of 1 byte to 32 KiB');
-    }
-    const read = await requireKeys();
-    const state = await askAsAdministrator(request, organization);
-    if (state.suspended !== false) throw refuse('suspended', 'this organization is suspended');
-    const sealed = {};
-    for (const [name, text] of Object.entries(secrets))
-      sealed[name] = await seal(
-        read,
-        text,
-        bindingOf({ organization, integration, provider, name, fields }),
-      );
-    return { secrets: sealed };
-  }
+  const sealAll = (request, connection) =>
+    sealFor(requireKeys, () => stateOf(request, connection.organization), connection);
 
   async function openAll(request, { organization, integration, purpose }) {
     if (typeof purpose !== 'string' || !PURPOSE.test(purpose))
       throw invalid('say what the connection is used for');
     const read = await requireKeys();
     // The database opens a connection that is turned off for a test, and testing is an administrator's.
-    if (purpose === 'test') await askAsAdministrator(request, organization);
+    if (purpose === 'test') requireAdministrator(await stateOf(request, organization));
     const used = await ask(request, 'threatlint_use_integration', {
       p_org: organization,
       p_integration: integration,
@@ -338,15 +369,12 @@ export function createCredentialService({
   const ABOUT_ONE = { seal: sealAll, open: openAll };
 
   return answering(async request => {
-    if (!BEARER.test(request.headers.get('authorization') ?? ''))
-      throw new Refusal(401, { code: 'PGRST301', message: 'a sign-in is required' });
+    callerHeaders(request);
     const body = await readBody(request);
     if (body.action === 'status') return status();
     if (!Object.hasOwn(ABOUT_ONE, String(body.action))) throw invalid('this action is not known');
-    if (typeof body.organization !== 'string' || !ORGANIZATION.test(body.organization))
-      throw invalid('the organization is missing');
-    if (typeof body.integration !== 'string' || !UUID.test(body.integration))
-      throw invalid('the connection is missing');
+    requireOrganization(body);
+    requireIntegration(body);
     return ABOUT_ONE[body.action](request, body);
   });
 }

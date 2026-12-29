@@ -1,31 +1,40 @@
 'use strict';
 
 // The Integrations part of the Settings page: one list per group of integrations, each row with
-// its status and a Connect or Manage button, and the connect sub-card. Issue trackers and the
-// token source-control providers are saved connections, opened in #management-connection-dialog
-// with their provider locked; every other integration has one saved configuration whose form
-// (owned by workbench-integration-settings.js or scanners.js) is shown alone in
-// #integration-connect-dialog. Those scripts announce what they load and save with
-// threatlint:integration-status and threatlint:integration-connected, which management.js hears
-// and hands to integrationStatus and integrationConnected. management.js calls
-// createIntegrations once and passes, by name, every page global and helper these functions use;
-// no browser global but window is defined here (see eslint.config.cjs). No secret is read here.
+// its status and a Connect or Manage button. Issue trackers and the token source-control providers
+// are saved connections, opened in #management-connection-dialog with their provider locked; every
+// other integration has one saved configuration, whose form is shown by createForms
+// (management-integration-forms.js), or null in a view that only ever lists the connections of an
+// organization, which are all saved ones. The scripts that own those forms announce what they load
+// and save with threatlint:integration-status and threatlint:integration-connected, which
+// management.js hears and hands to integrationStatus and integrationConnected.
+// management-connection-view.js calls createIntegrations once for each view and passes, by name, every
+// page global and helper these functions use. opened is the organization the view starts with, or
+// null, and gate(control) marks a control that only an administrator may press; no browser global but
+// window is defined here (see eslint.config.cjs). No secret is read here.
 (window.ThreatlintManagement ||= {}).createIntegrations = function createIntegrations({
   $,
+  idOf,
+  nameOf,
   document,
   profile,
+  path,
+  opened,
   state,
   api,
   node,
   toast,
   can,
+  gate,
   mayChange,
   automaticServiceNow,
   openConnection,
   connectionCard,
   connectionsLoaded,
   reloadConnections,
+  providerFor,
   models,
+  createForms,
 }) {
   // The client catalog. providers: the saved-connection providers of a row (any number of named
   // connections each; the first is the one a new connection starts with); form: the id of the one
@@ -191,7 +200,23 @@
   }
   const OWN = catalogue(GROUPS);
   const SHARED = catalogue(ORGANIZATION_GROUPS);
-  const shown = () => (state.organization ? SHARED : OWN);
+  const NOTHING = catalogue([]);
+  /**
+   * The rows of the organization, of the kinds that its answer is about; all of them when it names none.
+   * Before the first answer there are none.
+   */
+  function shared({ unread, kinds }) {
+    if (unread) return NOTHING;
+    if (!kinds) return SHARED;
+    const isOffered = ({ providers }) =>
+      providers.some(id => kinds.includes(providerFor(id)?.kind));
+    const groups = ORGANIZATION_GROUPS.map(group => ({
+      ...group,
+      items: group.items.filter(isOffered),
+    }));
+    return catalogue(groups.filter(({ items }) => items.length));
+  }
+  const shown = () => (state.organization ? shared(state.organization) : OWN);
   // The Settings sections that name one integration. github is the GitHub App, as every earlier
   // link meant it; ado is Azure DevOps, whose service-account row its sign-in types replaced;
   // tracker-<id> are the triage tracker cards these rows replace. A Map compares without
@@ -204,15 +229,8 @@
     ['tracker-jira', 'jira'],
     ['tracker-azure-devops', 'azure-boards'],
   ]);
-  // Whether each single-configuration integration is connected, as its script last announced.
-  const configured = new Map();
   // The saved-connection rows whose connections are shown.
   const expanded = new Set();
-  // The integration whose form the sub-card shows.
-  let current = null;
-  // The sub-card's fields the user changed since it opened, with what they typed, so a status
-  // load that finishes while the sub-card is open does not overwrite them.
-  const edited = new Map();
   // Settings the standalone CLI saved that a local Workbench can import as saved connections, by
   // the row that offers them: the Azure DevOps organizations of `threatlint ado login` and the
   // App of `threatlint github login`. Only their names reach the page, never a secret.
@@ -236,7 +254,7 @@
     return connectionsOf(item).filter(connection => connection.enabled !== false);
   }
   function connected(item) {
-    return item.providers ? enabledOf(item).length > 0 : configured.get(item.id) === true;
+    return item.providers ? enabledOf(item).length > 0 : forms.isConnected(item);
   }
   /** What a row with these enabled connections is. Those of an organization are only kept, never tried. */
   function statusOf(enabled) {
@@ -274,12 +292,14 @@
     for (const group of shown().groups) {
       const section = node('section', 'integration-group');
       section.dataset.integrationGroup = group.id;
-      const heading = node('h3', '', group.title);
-      heading.id = `integration-group-${group.id}`;
+      const isModels = group.id === MODELS.id;
+      const title = isModels ? `${group.title} of ${state.organization.name}` : group.title;
+      const heading = node('h3', '', title);
+      heading.id = idOf(`integration-group-${group.id}`);
       section.setAttribute('aria-labelledby', heading.id);
       const rows = node('ul', 'integration-list');
       for (const item of group.items) rows.append(row(item));
-      section.append(heading, ...(group === MODELS ? models.summary() : []), rows);
+      section.append(heading, ...(isModels ? models.summary() : []), rows);
       list.append(section);
     }
     if (focused) controlOf(focused.dataset.integration, control)?.focus();
@@ -313,7 +333,7 @@
       action.setAttribute('aria-label', `Show ${item.name}`);
       action.hidden = !isConnected;
     } else {
-      action.dataset.managementAdmin = '';
+      gate(action);
       action.disabled = !mayChange();
     }
     const controls = node('div', 'integration-row-actions');
@@ -326,14 +346,14 @@
       // Every saved connection is listed, a disabled one with its Disabled badge. While none is
       // enabled the row offers Connect and its disabled connections stay in view.
       const details = node('div', 'integration-connections');
-      details.id = `integration-connections-${item.id}`;
+      details.id = idOf(`integration-connections-${item.id}`);
       details.hidden = isConnected && !expanded.has(item.id);
       for (const connection of saved) details.append(connectionCard(connection));
       if (isConnected) {
         const another = node('button', 'text-button integration-connect-another', 'Add connection');
         another.type = 'button';
         another.setAttribute('aria-label', `Add a ${item.name} connection`);
-        another.dataset.managementAdmin = '';
+        gate(another);
         another.disabled = !mayChange();
         another.hidden = readOnly;
         another.addEventListener('click', () => openIntegration(item.id));
@@ -362,12 +382,12 @@
       `Import ${item.name} settings saved by the Threatlint CLI: ${names.join(', ')}`,
     );
     control.title = `Saved by the Threatlint CLI: ${names.join(', ')}`;
-    control.dataset.managementAdmin = '';
+    gate(control);
     control.disabled = !can('manageSettings');
     control.addEventListener('click', async () => {
       control.disabled = true;
       try {
-        const result = await api(`/api/management/connections/import/${source}`, {
+        const result = await api(`${path}/connections/import/${source}`, {
           method: 'POST',
           body: {},
         });
@@ -401,7 +421,7 @@
     await Promise.all(
       [...IMPORTS.values()].map(async source => {
         try {
-          const listed = await api(`/api/management/connections/import/${source}`);
+          const listed = await api(`${path}/connections/import/${source}`);
           const names = (Array.isArray(listed?.items) ? listed.items : [])
             .map(entry => (typeof entry === 'string' ? entry : entry?.name))
             .filter(name => typeof name === 'string' && name);
@@ -413,15 +433,6 @@
     );
     if (importable.size) renderConnections();
   }
-  /** The sub-card's heading and submit wording for a single-configuration integration. */
-  function nameSubCard(item) {
-    const isConnected = connected(item);
-    const form = $(item.form);
-    const submit = form?.querySelector('button[type="submit"]');
-    if (submit) submit.textContent = isConnected ? 'Save and reconnect' : 'Connect';
-    $('integration-connect-title').textContent =
-      `${isConnected ? 'Manage' : 'Connect'} ${item.name}`;
-  }
   /** Opens the connect sub-card of one integration from the catalog; anything else is ignored. */
   function openIntegration(id) {
     const item = shown().items.get(id);
@@ -430,17 +441,7 @@
       openConnection(null, item.providers);
       return;
     }
-    current = item.id;
-    edited.clear();
-    for (const form of $('integration-connect-body').querySelectorAll('form')) {
-      form.hidden = form.id !== item.form;
-      if (form.hidden) continue;
-      const alert = form.querySelector('[role="alert"]');
-      if (alert) alert.textContent = '';
-    }
-    $('integration-connect-eyebrow').textContent = groupOf(item).title.toUpperCase();
-    nameSubCard(item);
-    $('integration-connect-dialog').showModal();
+    forms.open(item, groupOf(item).title);
   }
   /**
    * Brings a saved-connection provider's row into view with its saved connections shown, and the
@@ -464,7 +465,7 @@
   async function openSection(section) {
     if (section === 'models') {
       await connectionsLoaded();
-      const heading = document.getElementById(`integration-group-${MODELS.id}`);
+      const heading = $(`integration-group-${MODELS.id}`);
       if (!heading) return;
       heading.tabIndex = -1;
       heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -473,7 +474,7 @@
     }
     if (!SECTIONS.has(section)) return;
     const own = OWN.items.get(SECTIONS.get(section));
-    if (!own.providers && !profile?.organization) {
+    if (!own.providers && !opened) {
       openIntegration(own.id);
       return;
     }
@@ -488,7 +489,7 @@
   // secret (<id>-value) and naming an AWS Parameter Store parameter (<id>-reference). The script
   // that owns the form reads them when it connects; only the reference is sent, never a value.
   function showSecretSource(select) {
-    const id = select.id.replace(/-source$/, '');
+    const id = nameOf(select).replace(/-source$/, '');
     const reference = select.value === 'parameter';
     $(`${id}-value`).hidden = reference;
     $(`${id}-reference`).hidden = !reference;
@@ -501,7 +502,7 @@
     for (const select of root.querySelectorAll('.secret-source-select')) {
       select.value = 'value';
       for (const suffix of ['parameter', 'profile', 'region'])
-        $(`${select.id.replace(/-source$/, '')}-${suffix}`).value = '';
+        $(`${nameOf(select).replace(/-source$/, '')}-${suffix}`).value = '';
       showSecretSource(select);
     }
   }
@@ -515,37 +516,11 @@
     select.addEventListener('change', () => showSecretSource(select));
     showSecretSource(select);
   }
-  for (const select of document.querySelectorAll('.secret-source-select')) wireSecretSource(select);
-  const subCard = $('integration-connect-dialog');
-  // What the user types into the open sub-card's text fields. The scripts that own its forms fill
-  // them when their saved settings load, which can finish after a deep link has opened the
-  // sub-card. A secret input is never read or kept here.
-  subCard.addEventListener('input', event => {
-    const field = event.target;
-    if (
-      current &&
-      field?.localName === 'input' &&
-      !['checkbox', 'radio', 'password'].includes(field.type)
-    )
-      edited.set(field, field.value);
-  });
-  // A submit sends what was typed; the load that follows a successful connect fills the saved state.
-  subCard.addEventListener('submit', () => edited.clear());
-  /** Puts back what the user typed that a status load overwrote while the sub-card was open. */
-  function restoreEdits() {
-    for (const [field, value] of edited) if (field.value !== value) field.value = value;
-  }
-  subCard.addEventListener('close', () => {
-    current = null;
-    edited.clear();
-    // A typed secret never outlives the sub-card.
-    for (const input of $('integration-connect-body').querySelectorAll('input[type="password"]'))
-      input.value = '';
-    resetSecretSources($('integration-connect-body'));
-  });
-  $('management-connection-dialog').addEventListener('close', () =>
-    resetSecretSources($('management-connection-dialog')),
-  );
+  const connectionDialog = $('management-connection-dialog');
+  for (const select of connectionDialog.querySelectorAll('.secret-source-select'))
+    wireSecretSource(select);
+  connectionDialog.addEventListener('close', () => resetSecretSources(connectionDialog));
+  const forms = createForms?.({ $, wireSecretSource, resetSecretSources });
   /**
    * threatlint:integration-status: a single-configuration integration's saved state. Its script
    * announces it after filling its form, so an open sub-card of it gets back what the user typed
@@ -554,12 +529,9 @@
   function integrationStatus(detail) {
     const item = shown().items.get(detail?.integration);
     if (!item || item.providers) return;
-    configured.set(item.id, detail.connected === true);
+    forms.setConnected(item, detail.connected === true);
     renderConnections();
-    if (current === item.id) {
-      restoreEdits();
-      nameSubCard(item);
-    }
+    forms.refresh(item);
   }
   /**
    * threatlint:integration-connected: the server tested and saved an integration. The focus goes
@@ -579,8 +551,8 @@
     if (!item) return;
     if (item.providers) expanded.add(item.id);
     else {
-      configured.set(item.id, true);
-      if (current === item.id) $('integration-connect-dialog').close();
+      forms.setConnected(item, true);
+      forms.close(item);
     }
     renderConnections();
     controlOf(item.id)?.focus();

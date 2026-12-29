@@ -723,7 +723,7 @@ function organizationGithub(project, tools) {
       ...{ login, default_role: role, linked_by: actor, linked_at: now, looked_at: now },
     });
     confirmation.confirmNewLink(context, link, tickets.get(`${actor} connect`));
-    logEvent({ actor, now }, orgId, 'github_linked', { role });
+    logEvent({ ...context, actor }, orgId, 'github_linked', { role });
     return readLink({ actor }, { p_org: orgId });
   }
 
@@ -771,6 +771,7 @@ function organizationGithub(project, tools) {
     rows: { links, checks, scans },
     ...{ linkOf, link, answered, age },
     ...{ isAutomatic, isConfirmed, isOver, isLastingAdministrator },
+    ...{ checkActor, requireLink },
     ...{ requireLastingAdministrator, requireRoleGrant, endMemberships, endOrganizationLink },
     operations: {
       threatlint_github_link: readLink,
@@ -786,6 +787,15 @@ function organizationGithub(project, tools) {
     },
   };
 }
+
+/** A check of a person's own sign-in token that believes its subject. */
+const BELIEVING = Object.freeze({
+  ready: true,
+  async personIn(token) {
+    const claims = JSON.parse(Buffer.from(String(token).split('.')[1] ?? '', 'base64url') || '{}');
+    return Number(/^github\|(\d+)$/.exec(claims.sub)?.[1]) || null;
+  },
+});
 
 /**
  * The real Edge Function in front of any project with 0008 and this secret key, over a GitHub in
@@ -813,11 +823,7 @@ async function githubFunction({ url, key, fetchImpl, now }) {
       },
     );
   const handle = await serve();
-  const personIn = async token => {
-    const claims = JSON.parse(Buffer.from(String(token).split('.')[1] ?? '', 'base64url') || '{}');
-    return Number(/^github\|(\d+)$/.exec(claims.sub)?.[1]) || null;
-  };
-  const handleWeb = await serve({ person: { ready: true, personIn } });
+  const handleWeb = await serve({ person: BELIEVING });
   async function ask(token, body) {
     const answer = await handle(
       new Request(`${url}${FUNCTION_PATH}`, {
@@ -870,6 +876,7 @@ module.exports = {
   organizationGithub,
   githubFunction,
   startGithubAccess,
+  BELIEVING,
   ...{ GITHUB_FUNCTIONS, SERVICE_FUNCTIONS, GITHUB_SETTINGS, GITHUB_EVENTS, AUTOMATIC },
   SECRET_KEY,
 };

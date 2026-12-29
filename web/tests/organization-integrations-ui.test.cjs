@@ -8,6 +8,7 @@
  * organization is as before is held by ui-management-integrations-invariants.test.cjs.
  */
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { describe, it } = require('node:test');
 const { DetailEvent, plain, settle } = require('./helpers/dom.cjs');
 const { connectionsNotUsed } = require('../lib/routes/organization-integrations.cjs');
@@ -367,6 +368,46 @@ describe('Feature: the history of a connection', () => {
     assert.match(list.textContent, /Jira → <img src=x>/);
     assert.equal(list.querySelectorAll('img').length, 0);
     assert.equal(page.$('management-history-title').textContent, 'History of <img src=x>');
+    assert.equal(page.$('organization-removed').hidden, true, 'nothing was removed');
+  });
+
+  it('Scenario: Given connections that were removed in either app, when the page is read, then they are listed below the others with who, when and in which app, and each opens its history', async t => {
+    const here = await inAcme(t, 'viewer');
+    const change = { by: 'alice-acme', at: '2026-12-28T12:00:00Z' };
+    const removed = [
+      { ...{ id: crypto.randomUUID(), name: '<img src=x>' }, ...change, onWeb: true },
+      { ...{ id: crypto.randomUUID(), name: 'Old Jira' }, ...change, onWeb: false },
+    ];
+    const entries = [
+      { ...change, text: 'Removed', changes: [], onWeb: true },
+      { ...change, text: 'Added', changes: [], onWeb: false },
+    ];
+    const api = async (url, body, method) => {
+      if (url.endsWith('/history')) return { status: 200, body: { entries } };
+      const answer = await here.api(url, body, method);
+      if (url.startsWith(`${BASE}`)) answer.body.removed = removed;
+      return answer;
+    };
+    const page = await pageOf({ ...here, api });
+    const list = page.$('organization-removed-list');
+    assert.equal(page.$('organization-removed').hidden, false);
+    const day = new Date(change.at).toLocaleDateString(undefined, {
+      ...{ day: 'numeric', month: 'long', year: 'numeric' },
+    });
+    const by = `by @alice-acme on ${day}`;
+    assert.deepEqual(
+      [...list.querySelectorAll('li')].map(item => item.querySelector('span').textContent),
+      [`<img src=x>, removed ${by} in the web app`, `Old Jira, removed ${by}`],
+    );
+    assert.equal(list.querySelectorAll('img').length, 0);
+    page.press(list, 'History');
+    const history = page.$('management-history-list');
+    await until(() => /Added/.test(history.textContent), 'the history');
+    assert.equal(page.requests.at(-1).url, `${BASE}/${removed[0].id}/history`);
+    assert.deepEqual(
+      [...history.querySelectorAll('p')].map(item => item.textContent),
+      [`Removed ${by} in the web app`, `Added ${by}`],
+    );
   });
 });
 

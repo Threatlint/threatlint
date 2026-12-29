@@ -155,6 +155,7 @@ describe('Feature: scripts and stylesheets load in a fixed order', () => {
         '/desktop-start.js',
         '/launch-secret.js',
         '/auth0-client.js',
+        '/sign-in-again.js',
         '/web-profile.js',
         '/role-controls.js',
         '/vendor/marked.js',
@@ -186,7 +187,10 @@ describe('Feature: scripts and stylesheets load in a fixed order', () => {
         '/management-github-access.js',
         '/management-models.js',
         '/management-connections.js',
+        '/management-integration-forms.js',
         '/management-integrations.js',
+        '/management-view-elements.js',
+        '/management-connection-view.js',
         '/management-tickets.js',
         '/management-pull-requests.js',
         '/management.js',
@@ -432,9 +436,10 @@ describe('Feature: only the default view is visible when the page loads', () => 
 
   it('Scenario: Given every dialog when read then none is open', () => {
     const dialogs = INDEX.elements.filter(element => element.name === 'dialog');
-    // 18 with the desktop's login page, the GitHub sign-in's welcome, waiting and confirmation
-    // dialogs, the one of the organizations and the history of an organization's connection.
-    assert.equal(dialogs.length, 18);
+    // 19 with the desktop's login page, the GitHub sign-in's welcome, waiting and confirmation
+    // dialogs, the one of the organizations, the history of an organization's connection and the sign-in
+    // that a change asks for.
+    assert.equal(dialogs.length, 19);
     for (const dialog of dialogs) assert.equal(has(dialog, 'open'), false, attr(dialog, 'id'));
   });
 

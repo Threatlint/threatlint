@@ -22,7 +22,8 @@
  *       why one refused them ('full', 'limit', 'invited'), whether everything asked was answered,
  *       whether there are more links to look at, and whether it was too early to look at all of them
  *   { action: 'connect', organization, githubOrganization, role }
- *       -> what threatlint_svc_github_connect answers, for an owner of the GitHub organization
+ *       -> what threatlint_svc_github_connect answers, for an owner of the GitHub organization, or with
+ *       person what threatlint_svc_web_github_connect does. A project without that one answers PGRST202
  *
  * With person, a request has no token of the caller but `ticket`, which the database gave the web gateway
  * for that person, that action and, to connect, that organization; to connect also `personToken`, the
@@ -72,6 +73,8 @@ const PEM =
   /^-----BEGIN (RSA )?PRIVATE KEY-----([A-Za-z0-9+/=\s]+)-----END (?:RSA )?PRIVATE KEY-----$/;
 const ROLES = ['administrator', 'analyst', 'viewer'];
 const REFUSED = ['full', 'limit', 'invited'];
+/** Of migration 0013, which a project may not have. */
+const CONNECT_ON_WEB = 'threatlint_svc_web_github_connect';
 /** A refusal of 0008, or a wait that ran out: the person who connects is told it as it is. */
 const isTold = ({ code, message }) =>
   (['P0001', '42501'].includes(code) && /^[a-z_]+: /.test(message)) ||
@@ -355,13 +358,17 @@ export function createGithubService({
     return proven;
   }
 
-  /** Asks as the service. What the database thinks of the service's own key is not the caller's matter. */
+  /**
+   * Asks as the service. What the database thinks of the service's own key is not the caller's matter. That
+   * it has no CONNECT_ON_WEB is: trying again later does not help.
+   */
   async function askAsService(call, name, args) {
     const { service } = await requireSettings();
     try {
       return await ask(call, name, args, service);
     } catch (error) {
-      if (error instanceof Refusal && isTold(error.body)) throw error;
+      const isMissing = name === CONNECT_ON_WEB && error.body?.code === 'PGRST202';
+      if (error instanceof Refusal && (isMissing || isTold(error.body))) throw error;
       throw unavailable('the database');
     }
   }
@@ -830,7 +837,9 @@ export function createGithubService({
     if (!login) throw notAnOwner();
     const told = await readMembership(call, place.id, place, actor, login);
     if (!told.member || told.role !== 'admin') throw notAnOwner();
-    return askAsService(call, 'threatlint_svc_github_connect', {
+    // On the web the person's own sign-in was checked here, so the database may take their word for the role.
+    const name = person ? CONNECT_ON_WEB : 'threatlint_svc_github_connect';
+    return askAsService(call, name, {
       p_actor: actor,
       p_org: organization,
       p_app: ours,

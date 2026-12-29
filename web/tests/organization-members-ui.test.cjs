@@ -15,7 +15,7 @@ const { describe, it } = require('node:test');
 const { parseCss } = require('./helpers/css-reader.cjs');
 const { DetailEvent, plain, publicSource, settle } = require('./helpers/dom.cjs');
 const { organizationPage } = require('./helpers/management.cjs');
-const { inAcme } = require('./helpers/organization-workbench.cjs');
+const { BASE, inAcme } = require('./helpers/organization-workbench.cjs');
 const { OCTOCAT, ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
 const { BOB_GITHUB, CAROL_GITHUB, callName } = require('./helpers/supabase-orgs-fake.cjs');
 
@@ -23,6 +23,7 @@ const STATUS = '/api/shared-library';
 const MEMBERS = `${STATUS}/members`;
 const GITHUB = `${STATUS}/github-access`;
 const ACCESS = '/api/access';
+const WEB_CONNECTIONS = `${STATUS}/connections`;
 const CHANGED = 'threatlint:member-changed';
 const HOSTILE = '<img src=x onerror=alert(1)>';
 const OFFLINE = { status: 503, body: { error: 'Offline.', code: 'x' } };
@@ -81,7 +82,9 @@ async function pageIn(
   };
   const api = (url, body, method) => {
     const other = instead.get(url.split('?')[0]);
-    return answered(other ? other() : here.api(url, body, method));
+    // The Workbench behind this page has the connections of Acme at the desktop app's address.
+    const address = web ? url.replace(WEB_CONNECTIONS, BASE) : url;
+    return answered(other ? other() : here.api(address, body, method));
   };
   // The page's reader of the status, as shared-library.js publishes it.
   const asked = [];
@@ -570,25 +573,54 @@ describe('Feature: an administrator confirms a role before it opens saved connec
   const withBob = (project, acme) => project.member(acme, bob, 'analyst', { confirmed: false });
   const said = row => lines(row).filter(text => /saved connections/.test(text));
 
-  it('Scenario: Given an analyst whom nobody confirmed, when an administrator confirms them in the desktop app, then the question names the account by its number and not by the name, only a yes sends it with the role, and the line and the button go', async t => {
-    const p = await pageIn(t, 'administrator', { people: withBob });
-    assert.deepEqual(said(p.row('Bob')), [account]);
-    assert.deepEqual(p.labels(p.row('Bob')), ['Save role', 'Confirm', 'Remove access']);
-    assert.deepEqual(said(p.row(ALICE_GITHUB.name)), []);
-    p.answers.confirm = false;
-    await p.press(p.row('Bob'), 'Confirm');
-    assert.deepEqual(p.sent(), []);
-    p.answers.confirm = true;
-    await p.press(p.row('Bob'), 'Confirm');
-    assert.equal(p.confirmed.at(-1), question('analyst'));
-    assert.deepEqual(plain(p.sent()), [confirmOf(p, 'analyst')]);
-    assert.deepEqual(said(p.row('Bob')), []);
-    assert.deepEqual(p.labels(p.row('Bob')), ['Save role', 'Remove access']);
-    assert.deepEqual(p.toasts, [`@${bob.login} can use the saved connections now.`]);
-    assert.equal(p.focused(), 'title', 'the button is gone');
+  for (const web of [false, true])
+    it(`Scenario: Given an analyst whom nobody confirmed, when an administrator confirms them in the ${web ? 'web' : 'desktop'} app, then the question names the account by its number and not by the name, only a yes sends it with the role, and the line and the button go`, async t => {
+      const p = await pageIn(t, 'administrator', { web, people: withBob });
+      assert.deepEqual(said(p.row('Bob')), [account]);
+      assert.deepEqual(p.labels(p.row('Bob')), ['Save role', 'Confirm', 'Remove access']);
+      assert.deepEqual(said(p.row(ALICE_GITHUB.name)), []);
+      p.answers.confirm = false;
+      await p.press(p.row('Bob'), 'Confirm');
+      assert.deepEqual(p.sent(), []);
+      p.answers.confirm = true;
+      await p.press(p.row('Bob'), 'Confirm');
+      assert.equal(p.confirmed.at(-1), question('analyst'));
+      assert.deepEqual(plain(p.sent()), [confirmOf(p, 'analyst')]);
+      assert.deepEqual(said(p.row('Bob')), []);
+      assert.deepEqual(p.labels(p.row('Bob')), ['Save role', 'Remove access']);
+      assert.deepEqual(p.toasts, [`@${bob.login} can use the saved connections now.`]);
+      assert.equal(p.focused(), 'title', 'the button is gone');
+    });
+
+  it('Scenario: Given members who were confirmed, when the members show, then each line says who did it, when, and whether that was in the web app; one of whom that is not known has no such line', async t => {
+    const p = await pageIn(t, 'viewer', { people: withBob });
+    const { body } = await p.api(`${MEMBERS}?organization=${p.org}`);
+    const confirmedIn = confirmedOnWeb => ({
+      confirmedBy: { githubId: OCTOCAT.githubId, login: OCTOCAT.login },
+      ...{ confirmedAt: '2026-12-28T12:00:00Z', confirmedOnWeb },
+    });
+    const unknown = { confirmedBy: null, confirmedAt: null, confirmedOnWeb: null };
+    const shows = async about => {
+      const members = body.members.map(member => ({ ...member, ...about }));
+      p.instead.set(MEMBERS, () => ({ status: 200, body: { ...body, members } }));
+      p.section('access');
+      await p.quiet();
+      return p.rows().map(row => lines(row).filter(text => /^Confirmed by/.test(text)));
+    };
+    const all = line => body.members.map(() => [line]);
+    const day = new Date('2026-12-28T12:00:00Z').toLocaleDateString(undefined, {
+      ...{ day: 'numeric', month: 'long', year: 'numeric' },
+    });
+    const line = `Confirmed by @${OCTOCAT.login} on ${day}`;
+    assert.deepEqual(await shows(confirmedIn(true)), all(`${line} in the web app`));
+    assert.deepEqual(await shows(confirmedIn(false)), all(line));
+    assert.deepEqual(
+      await shows(unknown),
+      body.members.map(() => []),
+    );
   });
 
-  it('Scenario: Given a viewer, when an administrator gives them a higher role in the desktop app, then the same question comes first and the role is confirmed with it; a lower role asks nothing', async t => {
+  it('Scenario: Given a viewer, when an administrator gives them a higher role, then the same question comes first and the role is confirmed with it; a lower role asks nothing', async t => {
     const p = await pageIn(t, 'administrator', {
       people: (project, acme) => project.member(acme, bob, 'viewer', { confirmed: false }),
     });
@@ -628,26 +660,19 @@ describe('Feature: an administrator confirms a role before it opens saved connec
 
   /** Nobody in Acme is confirmed, the person of the page neither. */
   const nobody = project => project.confirmedRoles.splice(0);
-  const own =
-    'You cannot use saved connections yet. Another administrator confirms you in the desktop app.';
-  const theirs = `${account} An administrator who is confirmed, and who did not join through GitHub, confirms them in the desktop app.`;
+  const own = `You cannot use saved connections yet. Another administrator confirms you here. Your GitHub account number is ${OCTOCAT.githubId}. Tell it to the administrator.`;
+  const theirs = `${account} An administrator who is confirmed, and who did not join through GitHub, confirms them here.`;
   for (const [what, role, options, name, expected] of [
-    [
-      'an administrator in the web app',
-      ...['administrator', { web: true, people: withBob }, 'Bob', theirs],
-    ],
     [
       'an administrator through GitHub',
       ...['administrator', { automatic: true, people: withBob }, 'Bob', theirs],
     ],
     ...['administrator', 'analyst'].map(each => [
-      ...[`an ${each} who is not confirmed`, each, { people: nobody }, 'you'],
-      `${own} Your GitHub account number is ${OCTOCAT.githubId}. Tell it to the administrator.`,
+      ...[`an ${each} who is not confirmed`, each, { people: nobody }, 'you', own],
     ]),
     [
       'somebody in the web app who is not confirmed',
-      ...['analyst', { web: true, people: nobody }, 'you'],
-      `${own} You find your GitHub account number in the Threatlint desktop app.`,
+      ...['analyst', { web: true, people: nobody }, 'you', own],
     ],
   ])
     it(`Scenario: Given ${what}, when the members show, then the line says who confirms and there is no button for it`, async t => {
@@ -662,7 +687,7 @@ describe('Feature: an administrator confirms a role before it opens saved connec
 });
 
 describe('Feature: the web app that shares its organizations has the same list', () => {
-  it('Scenario: Given the web app, when Access opens, then the list of the shared organization shows, not the gateway’s, and the page says what is separate from the desktop app', async t => {
+  it('Scenario: Given the web app, when Access opens, then the list of the shared organization shows, not the gateway’s, and the page says which connections are the web app’s alone', async t => {
     const p = await pageIn(t, 'administrator', { web: true, linked: true });
     assert.ok(p.row(ALICE_GITHUB.name));
     assert.ok(p.form().querySelector('button').textContent === 'Find', 'by GitHub username');
@@ -672,28 +697,50 @@ describe('Feature: the web app that shares its organizations has the same list',
     );
     assert.match(
       p.$('management-scope').textContent,
-      / Connections and reports on the web are separate from those of the desktop app\. The model of the organization can be used here when an administrator allows it there\.$/,
+      / The connections below and the reports here are for the web app only\. The model services above are the same in every Threatlint app\.$/,
     );
-    const shown = () =>
-      [...p.form().querySelectorAll('p')]
-        .filter(each => !each.hidden)
-        .map(each => each.textContent);
-    const CONFIRMED = /is confirmed in the desktop app before they can use saved/;
-    assert.match(shown().join(' '), CONFIRMED);
-    // A project without migration 0011 confirms nobody.
-    const permissions = p.project.webModelPermissions;
-    p.project.webModelPermissions = null;
-    p.section('access');
-    await until(() => !CONFIRMED.test(shown().join(' ')), 'the sentence goes');
-    p.project.webModelPermissions = permissions;
     await p.press(p.row(ALICE_GITHUB.name), 'Remove access');
     assert.equal(p.row(ALICE_GITHUB.name), undefined);
     assert.equal(p.changed.length, 1);
     assert.equal(p.$('organization-access-received').children.length, 0);
-    // Connections and tokens are not there on the web.
     const paths = p.requests.map(({ url }) => url.split('?')[0]);
-    assert.deepEqual([...new Set(paths)].sort(), [ACCESS, GITHUB, MEMBERS, `${MEMBERS}/remove`]);
+    assert.deepEqual([...new Set(paths)].sort(), [
+      ...[ACCESS, WEB_CONNECTIONS, GITHUB, MEMBERS, `${MEMBERS}/remove`],
+    ]);
   });
+
+  for (const [what, base, said, step] of [
+    [
+      ...['the role of a member', MEMBERS, 'Member role updated.'],
+      p => p.press(p.row(ALICE_GITHUB.name), 'Save role'),
+    ],
+    [
+      ...['the role of the GitHub organization', GITHUB, 'Role for new members saved.'],
+      p => p.press(p.block, 'Save role'),
+    ],
+  ])
+    it(`Scenario: Given a sign-in that is too old, when ${what} is saved, then the page asks for a new one in front of it, and the step ends as any other once the person has signed in`, async t => {
+      const token = crypto.randomBytes(24).toString('hex');
+      const p = await pageIn(t, 'administrator', {
+        ...{ web: true, linked: true, signInAgain: async () => token },
+      });
+      await until(() => !p.block.hidden, 'the block');
+      p.instead.set(`${base}/role`, () => {
+        p.instead.clear();
+        return { status: 403, body: { error: 'Sign in again.', code: 'sign_in_again' } };
+      });
+      const saving = step(p);
+      await until(() => p.$('sign-in-again-dialog').open, 'the question');
+      p.$('sign-in-again-button').click();
+      await saving;
+      const roles = p.requests.filter(({ url }) => url === `${base}/role`);
+      assert.deepEqual(
+        roles.map(({ headers }) => headers.authorization),
+        [undefined, `Bearer ${token}`],
+      );
+      assert.deepEqual(roles[0].body, roles[1].body);
+      assert.deepEqual(p.toasts, [said]);
+    });
 });
 
 describe('Feature: members who came through the GitHub organization are marked', () => {
@@ -1031,7 +1078,7 @@ describe('Feature: the open organization is connected to a GitHub organization',
         ...{ url: `${GITHUB}/connect`, method: 'POST' },
         body: { organization: p.org, githubOrganization: 'acme-corp', role: 'viewer' },
       });
-      assert.equal(headers.Authorization, `Bearer ${token}`);
+      assert.equal(headers.authorization, `Bearer ${token}`);
       assert.equal(room(p), 'This server has room for 1 person at a time.');
       p.block.querySelector('#management-github-role-save').click();
       await until(() => p.requests.at(-1).url.endsWith('/role'), 'another step');
@@ -1060,12 +1107,12 @@ describe('Feature: the open organization is connected to a GitHub organization',
 
     it('Scenario: Given a sign-in that was not finished, when the window closes, then nothing is sent and what was typed stays', async t => {
       const p = await filledIn(t, async () => {
-        throw new Error('You did not finish signing in. Nothing was connected.');
+        throw new Error('You did not finish signing in. Nothing was changed.');
       });
       const before = p.requests.length;
       p.connect().click();
       await until(() => !p.connect().disabled, 'the end of the step');
-      assert.equal(refusalOf(p), 'You did not finish signing in. Nothing was connected.');
+      assert.equal(refusalOf(p), 'You did not finish signing in. Nothing was changed.');
       assert.equal(p.requests.length, before);
       assert.equal(p.block.querySelector('input').value, 'acme-corp');
       assert.equal(p.block.querySelector('select').value, 'viewer');

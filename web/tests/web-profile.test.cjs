@@ -311,6 +311,46 @@ describe('Feature: signing out waits for the identity provider before another pa
   });
 });
 
+describe('Feature: a request or link goes to the route that its address names', () => {
+  for (const [app, desktop] of [
+    ['web app', false],
+    ['desktop app', true],
+  ])
+    it(`Scenario: Given the ${app}, when an ID in an address steps out of its place, then nothing is sent and no link is made, and an address with an encoded ID is used`, async () => {
+      const asked = [];
+      const client = start(
+        async url => {
+          asked.push(url);
+          return url === '/auth/session' ? userResponse('alice') : response(200, {});
+        },
+        { desktop },
+      );
+      await client.profile.ready;
+      asked.length = 0;
+      for (const id of [
+        '..',
+        '.',
+        '%2e%2E',
+        '.%2e/management',
+        '../../management/connections/c1?x=',
+        '..\\..\\management',
+        // The browser takes a tab, a line break and a space at the end out of an address.
+        '.\t./management',
+        '.\n.',
+        '.. ',
+      ]) {
+        const url = `/api/sidekick/runs/${id}`;
+        await assert.rejects(client.profile.fetch(url, { method: 'DELETE' }), /address/, id);
+        assert.throws(() => client.profile.url(url), /address/, id);
+      }
+      assert.deepEqual(asked, []);
+      const plain = `/api/sidekick/runs/${encodeURIComponent('a/../b c')}?path=../x y#..`;
+      await client.profile.fetch(plain);
+      assert.deepEqual(asked, [plain]);
+      assert.ok(client.profile.url(plain).startsWith('/api/sidekick/runs/a%2F..%2Fb%20c?'));
+    });
+});
+
 test('a provider logout failure still leaves the revoked Threatlint session and returns to explicit sign in', async () => {
   const nodes = Object.fromEntries(
     ['web-profile', 'web-profile-name', 'web-signout', 'web-profile-error'].map(id => [

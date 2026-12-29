@@ -340,6 +340,55 @@ it('releases the runtime lease on a private report miss', async t => {
   assert.equal(f.released(), 1);
 });
 
+it('Scenario: Given a worker that answers with an upgrade, when the gateway calls it, then the call fails and the lease is released', async t => {
+  const worker = net.createServer(socket => {
+    socket.on('error', () => {});
+    socket.once('data', () =>
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n'),
+    );
+  });
+  await new Promise(resolve => worker.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => worker.close(resolve)));
+  let released = 0;
+  const lease = {
+    worker: { port: worker.address().port, workerPort: 3000, token: 'private-worker-transport' },
+    release: () => released++,
+  };
+  const call = workerCall({ acquire: async () => lease }, { id: 'one' }, '/internal/management/x');
+  await assert.rejects(call, { status: 502, message: 'Your profile could not be reached' });
+  assert.equal(released, 1);
+});
+
+it('Scenario: Given a worker whose answer comes byte by byte, when 30 s are over, then the call fails and the lease is released', async t => {
+  // A real one, made before the clock is the test's own.
+  const late = new Promise((_resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('The call still waits')), 5000);
+    t.after(() => clearTimeout(timer));
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const worker = net.createServer(socket => {
+    socket.on('error', () => {});
+    socket.once('data', () => {
+      socket.write('HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{');
+      t.mock.timers.tick(20_000);
+      socket.write(' ', () => t.mock.timers.tick(10_000));
+    });
+  });
+  await new Promise(resolve => worker.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => worker.close(resolve)));
+  let released = 0;
+  const lease = {
+    worker: { port: worker.address().port, workerPort: 3000, token: 'private-worker-transport' },
+    release: () => released++,
+  };
+  const call = workerCall({ acquire: async () => lease }, { id: 'one' }, '/internal/management/x');
+  await assert.rejects(Promise.race([call, late]), {
+    status: 504,
+    message: 'Your profile did not respond in time',
+  });
+  assert.equal(released, 1);
+});
+
 it('Scenario: Given an organization tracker connection on the gateway, when a member opens Metrics or triages tickets, then the member worker is handed the chosen tracker row first, other companies get none, and no browser sees the token', async t => {
   const f = await fixture(t);
   const admin = await f.signIn('admin', COMPANY.auth0OrganizationId, 'administrator');

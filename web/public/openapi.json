@@ -1091,11 +1091,11 @@
           "Preferences"
         ],
         "summary": "Reads the model of the open organization and whether it can run.",
-        "description": "Every member can read it. It holds no key.\n\nReviews and conversations use this model when you send `organization` as the `provider`.\n\nOn the hosted web app it can be used only while an administrator allows it, which is done in the desktop app: see `web`.",
+        "description": "Every member can read it. It holds no key.\n\nReviews and conversations use this model when you send `organization` as the `provider`.\n\nOn the hosted web app it can be used only while an administrator allows it: see `web`, which both apps answer.",
         "x-permission": "read",
         "responses": {
           "200": {
-            "description": "`organization` (null while none is open), `model` (null when none is chosen), `problem` (null when there is none) and `supported`. On the hosted web app also `web`, while an organization is open.",
+            "description": "`organization` (null while none is open), `model` (null when none is chosen), `problem` (null when there is none) and `supported`. While an organization is open also `web`, and on the hosted web app `needsPermission`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1188,7 +1188,7 @@
                         "object",
                         "null"
                       ],
-                      "description": "Only on the hosted web app. Null when the team library is too old to allow it.",
+                      "description": "Whether the web app may use this model. Null when the team library is too old to allow it.",
                       "properties": {
                         "allowed": {
                           "type": "boolean",
@@ -1199,6 +1199,10 @@
                           "description": "True for an administrator, who can end it here."
                         }
                       }
+                    },
+                    "needsPermission": {
+                      "type": "boolean",
+                      "description": "Only on the hosted web app, where it is true: the model runs there only while `web.allowed` is true."
                     }
                   }
                 }
@@ -20593,7 +20597,7 @@
         "x-permission": "read",
         "responses": {
           "200": {
-            "description": "`connections` (each with `id`, `name`, `kind`, `provider`, `enabled`, `isDefault`, `hasToken`, `hasPassword`, `hasPrivateKey` and the provider fields) and `providers` (each with `id`, `label`, `kind`, `fields`, `secrets`). With an organization open the connections also have `hasClientSecret` and `hasApiKey`, and the answer has `organization`, `organizationModel` and `webModel`; each connection then has `revision`, `changedBy`, `changedAt` and `secrets`.",
+            "description": "`connections` (each with `id`, `name`, `kind`, `provider`, `enabled`, `isDefault`, `hasToken`, `hasPassword`, `hasPrivateKey` and the provider fields) and `providers` (each with `id`, `label`, `kind`, `fields`, `secrets`). With an organization open the connections also have `hasClientSecret` and `hasApiKey`, and the answer has `organization`, `organizationModel`, `webModel` and `removed`; each connection then has `revision`, `changedBy`, `changedAt` and `secrets`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20675,6 +20679,39 @@
                                 }
                               }
                             }
+                          }
+                        }
+                      }
+                    },
+                    "removed": {
+                      "type": "array",
+                      "description": "Only with an organization open. The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
                           }
                         }
                       }
@@ -21292,6 +21329,39 @@
                         }
                       }
                     },
+                    "removed": {
+                      "type": "array",
+                      "description": "Only with an organization open. The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
                     "providers": {
                       "type": "array",
                       "items": {
@@ -21412,7 +21482,7 @@
             "description": "A field is missing or invalid, or a changed destination or account needs the secret again."
           },
           "403": {
-            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`."
+            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first."
           },
           "404": {
             "description": "The connection to edit does not exist."
@@ -21989,6 +22059,39 @@
                         }
                       }
                     },
+                    "removed": {
+                      "type": "array",
+                      "description": "Only with an organization open. The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
                     "providers": {
                       "type": "array",
                       "items": {
@@ -22109,7 +22212,7 @@
             "description": "A field is missing or invalid, a changed destination or account needs the secret again, both a secret and its Parameter Store reference are sent, Microsoft Entra refuses the sign-in, or the server is on a private network that is not allowed."
           },
           "403": {
-            "description": "The provider refuses the credential. With an organization open, the team library refuses it: `forbidden` or `not_member`."
+            "description": "The provider refuses the credential. With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first."
           },
           "404": {
             "description": "The connection to edit does not exist."
@@ -22536,6 +22639,39 @@
                         }
                       }
                     },
+                    "removed": {
+                      "type": "array",
+                      "description": "Only with an organization open. The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
                     "providers": {
                       "type": "array",
                       "items": {
@@ -22653,7 +22789,7 @@
             }
           },
           "403": {
-            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`."
+            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first."
           },
           "404": {
             "description": "The connection does not exist."
@@ -22788,6 +22924,39 @@
                         }
                       }
                     },
+                    "removed": {
+                      "type": "array",
+                      "description": "Only with an organization open. The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
                     "providers": {
                       "type": "array",
                       "items": {
@@ -22905,7 +23074,7 @@
             }
           },
           "403": {
-            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`."
+            "description": "With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first."
           },
           "404": {
             "description": "The connection does not exist."
@@ -23083,7 +23252,7 @@
         ],
         "responses": {
           "200": {
-            "description": "`id`, `name` and `entries` (each with `at`, `by`, `text` and `changes`, a list of `label`, `from`, `to`).",
+            "description": "`id`, `name` and `entries` (each with `at`, `by`, `text`, `changes`, a list of `label`, `from`, `to`, and `onWeb`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -23128,6 +23297,10 @@
                                 }
                               }
                             }
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was done in the web app. False too when an older team library does not say."
                           }
                         }
                       }
@@ -23295,6 +23468,39 @@
                         }
                       }
                     },
+                    "removed": {
+                      "type": "array",
+                      "description": "Only with an organization open. The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
                     "providers": {
                       "type": "array",
                       "items": {
@@ -23414,7 +23620,7 @@
             "description": "`invalid`: the connection is not a model service, is turned off, or has no model or API key."
           },
           "403": {
-            "description": "`forbidden` or `not_member`: the team library refuses it."
+            "description": "`forbidden` or `not_member`: the team library refuses it. `not_confirmed`: another administrator has to confirm your role first."
           },
           "404": {
             "description": "`not_found`: the connection is no longer there."
@@ -23435,7 +23641,7 @@
           "Integrations"
         ],
         "summary": "Allows the web app to use the model of the open organization, or ends that.",
-        "description": "Applies to every member. The server of the web app then receives the key of this model for each review or conversation. Choosing another model ends it.\n\nOnly a confirmed administrator can allow it, and only here: the web app can end it, never allow it. Exists only on a desktop Workbench with a team library.",
+        "description": "Applies to every member. The server of the web app then receives the key of this model for each review or conversation. Choosing another model ends it.\n\nOnly a confirmed administrator can allow it. Exists only on a desktop Workbench with a team library.",
         "x-permission": "manageSettings",
         "parameters": [
           {
@@ -23563,6 +23769,39 @@
                                 }
                               }
                             }
+                          }
+                        }
+                      }
+                    },
+                    "removed": {
+                      "type": "array",
+                      "description": "Only with an organization open. The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
                           }
                         }
                       }
@@ -33894,7 +34133,7 @@
           "Hosted web app"
         ],
         "summary": "Ends the use of the organization's model on the web, for every member.",
-        "description": "Only an administrator can, also while the organization is suspended. A review that already has the key can finish. An administrator can allow it again in the desktop app only.",
+        "description": "Only an administrator can, also while the organization is suspended. A review that already has the key can finish. An administrator can allow it again.",
         "requestBody": {
           "required": true,
           "content": {
@@ -34013,7 +34252,7 @@
                         "object",
                         "null"
                       ],
-                      "description": "Only on the hosted web app. Null when the team library is too old to allow it.",
+                      "description": "Whether the web app may use this model. Null when the team library is too old to allow it.",
                       "properties": {
                         "allowed": {
                           "type": "boolean",
@@ -34024,6 +34263,10 @@
                           "description": "True for an administrator, who can end it here."
                         }
                       }
+                    },
+                    "needsPermission": {
+                      "type": "boolean",
+                      "description": "Only on the hosted web app, where it is true: the model runs there only while `web.allowed` is true."
                     }
                   }
                 }
@@ -34044,6 +34287,2438 @@
           },
           "503": {
             "description": "`list_not_read`: it was ended and only the state could not be read again. `access_unknown` or `library_unavailable`: the team library could not be reached."
+          }
+        }
+      }
+    },
+    "/api/shared-library/connections": {
+      "get": {
+        "operationId": "getSharedLibraryConnections",
+        "tags": [
+          "Hosted web app"
+        ],
+        "summary": "Lists the model services of the open organization.",
+        "description": "Every member can read it. Saved keys are never returned.\n\nReads from the team library.",
+        "responses": {
+          "200": {
+            "description": "`organization`, `organizationModel`, `webModel`, `connections`, `removed` and `providers`, as GET /api/management/connections answers them on a computer with an organization open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "isDefault": {
+                            "type": "boolean"
+                          },
+                          "hasToken": {
+                            "type": "boolean"
+                          },
+                          "hasPassword": {
+                            "type": "boolean"
+                          },
+                          "hasPrivateKey": {
+                            "type": "boolean"
+                          },
+                          "hasClientSecret": {
+                            "type": "boolean"
+                          },
+                          "hasApiKey": {
+                            "type": "boolean"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          },
+                          "changedBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "changedAt": {
+                            "type": "string"
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "setBy": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "setAt": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "removed": {
+                      "type": "array",
+                      "description": "The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "required": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "format": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "organization": {
+                      "type": "object",
+                      "description": "`can.openSaved` is false, and `kinds` is `[\"model\"]`: this app opens no saved key, and has the model services alone."
+                    },
+                    "organizationModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "description": "Send it as `from` when you change the choice."
+                        },
+                        "integration": {
+                          "type": "string",
+                          "description": "Id of the connection whose model it is."
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "setAt": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The choice of the organization, or null."
+                    },
+                    "webModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Whether the web app may use the organization's model. A new choice of the model ends it. Null with an older team library.",
+                      "properties": {
+                        "allowed": {
+                          "type": "boolean"
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "GitHub username of the administrator who allowed or ended it last."
+                        },
+                        "setAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in."
+          },
+          "409": {
+            "description": "`organization_changed`: no organization is open. `library_outdated`: the team library cannot keep connections yet. `paused`: GitHub does not confirm now that you are a member."
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests. Wait before you try again."
+          },
+          "503": {
+            "description": "`access_unknown` or `library_unavailable`: the team library could not be reached."
+          }
+        }
+      },
+      "post": {
+        "operationId": "postSharedLibraryConnections",
+        "tags": [
+          "Hosted web app"
+        ],
+        "summary": "Adds or changes a model service of the open organization.",
+        "description": "The same as POST /api/shared-library/connections/connect. Only an administrator can.\n\nIt needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "query",
+            "required": true,
+            "description": "Id of the open organization.",
+            "schema": {
+              "type": "string",
+              "pattern": "^org_[A-Za-z0-9]{1,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider",
+                  "kind",
+                  "name"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "claude",
+                      "bedrock",
+                      "foundry",
+                      "openai",
+                      "gemini",
+                      "grok"
+                    ],
+                    "description": "A provider id from `providers` in GET /api/shared-library/connections. It cannot be changed on an existing connection."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "model"
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "description": "1 to 100 characters."
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "Id of the connection to edit. Leave it out to add one."
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Default true; only false turns it off."
+                  },
+                  "isDefault": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Default false. Makes it the default of its provider; ignored when `enabled` is false."
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "The `revision` of the connection being edited. Default 0, for a new one."
+                  },
+                  "baseUrl": {
+                    "type": "string",
+                    "maxLength": 300,
+                    "format": "uri",
+                    "description": "HTTPS address of a gateway in place of the provider. Only for `claude`."
+                  },
+                  "region": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Required for `bedrock`: AWS region."
+                  },
+                  "resource": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Required for `foundry`: resource name."
+                  },
+                  "model": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "For a model service: the ID of the model it runs. For `foundry`, the deployment name."
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "description": "For a model service: the effort level. The levels depend on the model; empty means the default."
+                  },
+                  "useForOrganization": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Also chooses this connection's model for the organization."
+                  },
+                  "organizationModelFrom": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "default": null,
+                    "description": "With `useForOrganization`: the `id` of the `organizationModel` you started from, or null when there was none."
+                  }
+                }
+              },
+              "example": {
+                "provider": "claude",
+                "kind": "model",
+                "name": "Anthropic key",
+                "enabled": true,
+                "model": "claude-opus-5-6"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The same answer as GET /api/shared-library/connections.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "isDefault": {
+                            "type": "boolean"
+                          },
+                          "hasToken": {
+                            "type": "boolean"
+                          },
+                          "hasPassword": {
+                            "type": "boolean"
+                          },
+                          "hasPrivateKey": {
+                            "type": "boolean"
+                          },
+                          "hasClientSecret": {
+                            "type": "boolean"
+                          },
+                          "hasApiKey": {
+                            "type": "boolean"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          },
+                          "changedBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "changedAt": {
+                            "type": "string"
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "setBy": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "setAt": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "removed": {
+                      "type": "array",
+                      "description": "The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "required": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "format": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "organization": {
+                      "type": "object",
+                      "description": "`can.openSaved` is false, and `kinds` is `[\"model\"]`: this app opens no saved key, and has the model services alone."
+                    },
+                    "organizationModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "description": "Send it as `from` when you change the choice."
+                        },
+                        "integration": {
+                          "type": "string",
+                          "description": "Id of the connection whose model it is."
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "setAt": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The choice of the organization, or null."
+                    },
+                    "webModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Whether the web app may use the organization's model. A new choice of the model ends it. Null with an older team library.",
+                      "properties": {
+                        "allowed": {
+                          "type": "boolean"
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "GitHub username of the administrator who allowed or ended it last."
+                        },
+                        "setAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field is missing or not valid."
+          },
+          "401": {
+            "description": "Nobody is signed in."
+          },
+          "403": {
+            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+          },
+          "404": {
+            "description": "`not_found`: the connection is no longer there."
+          },
+          "409": {
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member."
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests. Wait before you try again."
+          },
+          "503": {
+            "description": "`access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web."
+          }
+        }
+      }
+    },
+    "/api/shared-library/connections/connect": {
+      "post": {
+        "operationId": "postSharedLibraryConnectionsConnect",
+        "tags": [
+          "Hosted web app"
+        ],
+        "summary": "Adds or changes a model service of the open organization.",
+        "description": "Only an administrator can.\n\nIt needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "query",
+            "required": true,
+            "description": "Id of the open organization.",
+            "schema": {
+              "type": "string",
+              "pattern": "^org_[A-Za-z0-9]{1,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider",
+                  "kind",
+                  "name"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "claude",
+                      "bedrock",
+                      "foundry",
+                      "openai",
+                      "gemini",
+                      "grok"
+                    ],
+                    "description": "A provider id from `providers` in GET /api/shared-library/connections. It cannot be changed on an existing connection."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "model"
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "description": "1 to 100 characters."
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "Id of the connection to edit. Leave it out to add one."
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Default true; only false turns it off."
+                  },
+                  "isDefault": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Default false. Makes it the default of its provider; ignored when `enabled` is false."
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "The `revision` of the connection being edited. Default 0, for a new one."
+                  },
+                  "baseUrl": {
+                    "type": "string",
+                    "maxLength": 300,
+                    "format": "uri",
+                    "description": "HTTPS address of a gateway in place of the provider. Only for `claude`."
+                  },
+                  "region": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Required for `bedrock`: AWS region."
+                  },
+                  "resource": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Required for `foundry`: resource name."
+                  },
+                  "model": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "For a model service: the ID of the model it runs. For `foundry`, the deployment name."
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "description": "For a model service: the effort level. The levels depend on the model; empty means the default."
+                  },
+                  "useForOrganization": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Also chooses this connection's model for the organization."
+                  },
+                  "organizationModelFrom": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "default": null,
+                    "description": "With `useForOrganization`: the `id` of the `organizationModel` you started from, or null when there was none."
+                  }
+                }
+              },
+              "example": {
+                "provider": "claude",
+                "kind": "model",
+                "name": "Anthropic key",
+                "enabled": true,
+                "model": "claude-opus-5-6"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The same answer as GET /api/shared-library/connections.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "isDefault": {
+                            "type": "boolean"
+                          },
+                          "hasToken": {
+                            "type": "boolean"
+                          },
+                          "hasPassword": {
+                            "type": "boolean"
+                          },
+                          "hasPrivateKey": {
+                            "type": "boolean"
+                          },
+                          "hasClientSecret": {
+                            "type": "boolean"
+                          },
+                          "hasApiKey": {
+                            "type": "boolean"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          },
+                          "changedBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "changedAt": {
+                            "type": "string"
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "setBy": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "setAt": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "removed": {
+                      "type": "array",
+                      "description": "The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "required": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "format": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "organization": {
+                      "type": "object",
+                      "description": "`can.openSaved` is false, and `kinds` is `[\"model\"]`: this app opens no saved key, and has the model services alone."
+                    },
+                    "organizationModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "description": "Send it as `from` when you change the choice."
+                        },
+                        "integration": {
+                          "type": "string",
+                          "description": "Id of the connection whose model it is."
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "setAt": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The choice of the organization, or null."
+                    },
+                    "webModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Whether the web app may use the organization's model. A new choice of the model ends it. Null with an older team library.",
+                      "properties": {
+                        "allowed": {
+                          "type": "boolean"
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "GitHub username of the administrator who allowed or ended it last."
+                        },
+                        "setAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field is missing or not valid."
+          },
+          "401": {
+            "description": "Nobody is signed in."
+          },
+          "403": {
+            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+          },
+          "404": {
+            "description": "`not_found`: the connection is no longer there."
+          },
+          "409": {
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member."
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests. Wait before you try again."
+          },
+          "503": {
+            "description": "`access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web."
+          }
+        }
+      }
+    },
+    "/api/shared-library/connections/models": {
+      "post": {
+        "operationId": "postSharedLibraryConnectionsModels",
+        "tags": [
+          "Hosted web app"
+        ],
+        "summary": "Lists the models that a key of an organization can use.",
+        "description": "Only an administrator can. The library's credential service asks the model service, with the key you send or the saved key of connection `id`; it changes nothing. The address has to be public and start with https://.\n\nIt needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.",
+        "x-permission": "manageSettings",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "query",
+            "required": true,
+            "description": "Id of the open organization.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "claude",
+                      "bedrock",
+                      "foundry",
+                      "openai",
+                      "gemini",
+                      "grok"
+                    ],
+                    "description": "The model service."
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "Id of a saved connection. Its key is used when `apiKey` is empty."
+                  },
+                  "apiKey": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "The API key. It is used for this request only."
+                  },
+                  "baseUrl": {
+                    "type": "string",
+                    "format": "uri",
+                    "maxLength": 300,
+                    "description": "For `claude`: gateway address."
+                  },
+                  "region": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "For `bedrock`: AWS region. Required."
+                  },
+                  "resource": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "For `foundry`: resource name. Required."
+                  },
+                  "family": {
+                    "type": "string",
+                    "enum": [
+                      "",
+                      "claude",
+                      "other"
+                    ],
+                    "description": "For `foundry`: whether the deployment is a Claude model."
+                  }
+                }
+              },
+              "example": {
+                "provider": "claude",
+                "id": "6f1c2a52-6f0e-4b5e-9d0c-0d8f6b1f2a10"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`models` (at most 2000 objects with `id` and `name`) and `manual`. The key is never returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "models": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "maxItems": 2000
+                    },
+                    "manual": {
+                      "type": "boolean",
+                      "description": "True when the service cannot list every model, so you may have to type the model or deployment name."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field is missing or not valid. `not_listed`: the service gave no list for this key and address."
+          },
+          "401": {
+            "description": "Nobody is signed in."
+          },
+          "403": {
+            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+          },
+          "404": {
+            "description": "`not_found`: the connection is no longer there."
+          },
+          "409": {
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member."
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests. Wait before you try again."
+          },
+          "503": {
+            "description": "`access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web."
+          }
+        },
+        "x-uses-credential": true
+      }
+    },
+    "/api/shared-library/connections/organization-model": {
+      "post": {
+        "operationId": "postSharedLibraryConnectionsOrganizationModel",
+        "tags": [
+          "Hosted web app"
+        ],
+        "summary": "Chooses the model that the open organization reviews with, or none.",
+        "description": "Only an administrator can.\n\nIt needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "query",
+            "required": true,
+            "description": "Id of the open organization.",
+            "schema": {
+              "type": "string",
+              "pattern": "^org_[A-Za-z0-9]{1,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "integration"
+                ],
+                "properties": {
+                  "integration": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Id of the connection, or null to choose none."
+                  },
+                  "from": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "default": null,
+                    "description": "The `id` of the `organizationModel` you started from, so that a change by someone else is noticed. Null when there was none."
+                  }
+                }
+              },
+              "example": {
+                "integration": "6f1c2a52-6f0e-4b5e-9d0c-0d8f6b1f2a10",
+                "from": null
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The same answer as GET /api/shared-library/connections.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "isDefault": {
+                            "type": "boolean"
+                          },
+                          "hasToken": {
+                            "type": "boolean"
+                          },
+                          "hasPassword": {
+                            "type": "boolean"
+                          },
+                          "hasPrivateKey": {
+                            "type": "boolean"
+                          },
+                          "hasClientSecret": {
+                            "type": "boolean"
+                          },
+                          "hasApiKey": {
+                            "type": "boolean"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          },
+                          "changedBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "changedAt": {
+                            "type": "string"
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "setBy": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "setAt": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "removed": {
+                      "type": "array",
+                      "description": "The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "required": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "format": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "organization": {
+                      "type": "object",
+                      "description": "`can.openSaved` is false, and `kinds` is `[\"model\"]`: this app opens no saved key, and has the model services alone."
+                    },
+                    "organizationModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "description": "Send it as `from` when you change the choice."
+                        },
+                        "integration": {
+                          "type": "string",
+                          "description": "Id of the connection whose model it is."
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "setAt": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The choice of the organization, or null."
+                    },
+                    "webModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Whether the web app may use the organization's model. A new choice of the model ends it. Null with an older team library.",
+                      "properties": {
+                        "allowed": {
+                          "type": "boolean"
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "GitHub username of the administrator who allowed or ended it last."
+                        },
+                        "setAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in."
+          },
+          "403": {
+            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+          },
+          "404": {
+            "description": "`not_found`: the connection is no longer there."
+          },
+          "409": {
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member."
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests. Wait before you try again."
+          },
+          "503": {
+            "description": "`access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web."
+          }
+        }
+      }
+    },
+    "/api/shared-library/connections/web-model": {
+      "post": {
+        "operationId": "postSharedLibraryConnectionsWebModel",
+        "tags": [
+          "Hosted web app"
+        ],
+        "summary": "Allows the web app to use the model of the open organization, or ends that.",
+        "description": "Only an administrator can.\n\nTo allow it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. Ending it needs no such sign-in.",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "query",
+            "required": true,
+            "description": "Id of the open organization.",
+            "schema": {
+              "type": "string",
+              "pattern": "^org_[A-Za-z0-9]{1,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "allowed"
+                ],
+                "properties": {
+                  "allowed": {
+                    "type": "boolean"
+                  },
+                  "from": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "default": null,
+                    "description": "The `id` of the `organizationModel` that you allow, so that a change by someone else is noticed. Required to allow it."
+                  }
+                }
+              },
+              "example": {
+                "allowed": true,
+                "from": 1
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The same answer as GET /api/shared-library/connections.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "isDefault": {
+                            "type": "boolean"
+                          },
+                          "hasToken": {
+                            "type": "boolean"
+                          },
+                          "hasPassword": {
+                            "type": "boolean"
+                          },
+                          "hasPrivateKey": {
+                            "type": "boolean"
+                          },
+                          "hasClientSecret": {
+                            "type": "boolean"
+                          },
+                          "hasApiKey": {
+                            "type": "boolean"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          },
+                          "changedBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "changedAt": {
+                            "type": "string"
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "setBy": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "setAt": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "removed": {
+                      "type": "array",
+                      "description": "The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "required": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "format": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "organization": {
+                      "type": "object",
+                      "description": "`can.openSaved` is false, and `kinds` is `[\"model\"]`: this app opens no saved key, and has the model services alone."
+                    },
+                    "organizationModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "description": "Send it as `from` when you change the choice."
+                        },
+                        "integration": {
+                          "type": "string",
+                          "description": "Id of the connection whose model it is."
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "setAt": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The choice of the organization, or null."
+                    },
+                    "webModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Whether the web app may use the organization's model. A new choice of the model ends it. Null with an older team library.",
+                      "properties": {
+                        "allowed": {
+                          "type": "boolean"
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "GitHub username of the administrator who allowed or ended it last."
+                        },
+                        "setAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in."
+          },
+          "403": {
+            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+          },
+          "404": {
+            "description": "`not_found`: the connection is no longer there."
+          },
+          "409": {
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member."
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests. Wait before you try again."
+          },
+          "503": {
+            "description": "`access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web."
+          }
+        }
+      }
+    },
+    "/api/shared-library/connections/{id}/history": {
+      "get": {
+        "operationId": "getSharedLibraryConnectionsIdHistory",
+        "tags": [
+          "Hosted web app"
+        ],
+        "summary": "Lists who changed a model service of the open organization, and what they changed, newest first.",
+        "description": "Every member can read it. It reads from the team library.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Id of the connection.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`id`, `name` and `entries` (each with `at`, `by`, `text`, `changes`, a list of `label`, `from`, `to`, and `onWeb`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "changes": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "from": {
+                                  "type": "string"
+                                },
+                                "to": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was done in the web app. False too when an older team library does not say."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in."
+          },
+          "404": {
+            "description": "`not_found`: the connection is no longer there."
+          },
+          "409": {
+            "description": "`organization_changed`: no organization is open. `library_outdated`: the team library cannot keep connections yet. `paused`: GitHub does not confirm now that you are a member."
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests. Wait before you try again."
+          },
+          "503": {
+            "description": "`access_unknown` or `library_unavailable`: the team library could not be reached."
+          }
+        }
+      }
+    },
+    "/api/shared-library/connections/{id}/default": {
+      "post": {
+        "operationId": "postSharedLibraryConnectionsIdDefault",
+        "tags": [
+          "Hosted web app"
+        ],
+        "summary": "Makes a model service the default of its provider.",
+        "description": "Only an administrator can.\n\nIt needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Id of the connection.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "organization",
+            "in": "query",
+            "required": true,
+            "description": "Id of the open organization.",
+            "schema": {
+              "type": "string",
+              "pattern": "^org_[A-Za-z0-9]{1,128}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The same answer as GET /api/shared-library/connections.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "isDefault": {
+                            "type": "boolean"
+                          },
+                          "hasToken": {
+                            "type": "boolean"
+                          },
+                          "hasPassword": {
+                            "type": "boolean"
+                          },
+                          "hasPrivateKey": {
+                            "type": "boolean"
+                          },
+                          "hasClientSecret": {
+                            "type": "boolean"
+                          },
+                          "hasApiKey": {
+                            "type": "boolean"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          },
+                          "changedBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "changedAt": {
+                            "type": "string"
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "setBy": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "setAt": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "removed": {
+                      "type": "array",
+                      "description": "The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "required": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "format": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "organization": {
+                      "type": "object",
+                      "description": "`can.openSaved` is false, and `kinds` is `[\"model\"]`: this app opens no saved key, and has the model services alone."
+                    },
+                    "organizationModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "description": "Send it as `from` when you change the choice."
+                        },
+                        "integration": {
+                          "type": "string",
+                          "description": "Id of the connection whose model it is."
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "setAt": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The choice of the organization, or null."
+                    },
+                    "webModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Whether the web app may use the organization's model. A new choice of the model ends it. Null with an older team library.",
+                      "properties": {
+                        "allowed": {
+                          "type": "boolean"
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "GitHub username of the administrator who allowed or ended it last."
+                        },
+                        "setAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in."
+          },
+          "403": {
+            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+          },
+          "404": {
+            "description": "`not_found`: the connection is no longer there."
+          },
+          "409": {
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member."
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests. Wait before you try again."
+          },
+          "503": {
+            "description": "`access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web."
+          }
+        }
+      }
+    },
+    "/api/shared-library/connections/{id}": {
+      "delete": {
+        "operationId": "deleteSharedLibraryConnectionsId",
+        "tags": [
+          "Hosted web app"
+        ],
+        "summary": "Removes a model service of the open organization.",
+        "description": "Its saved key ends with it. Only an administrator can.\n\nIt needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Id of the connection.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "organization",
+            "in": "query",
+            "required": true,
+            "description": "Id of the open organization.",
+            "schema": {
+              "type": "string",
+              "pattern": "^org_[A-Za-z0-9]{1,128}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The same answer as GET /api/shared-library/connections.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "isDefault": {
+                            "type": "boolean"
+                          },
+                          "hasToken": {
+                            "type": "boolean"
+                          },
+                          "hasPassword": {
+                            "type": "boolean"
+                          },
+                          "hasPrivateKey": {
+                            "type": "boolean"
+                          },
+                          "hasClientSecret": {
+                            "type": "boolean"
+                          },
+                          "hasApiKey": {
+                            "type": "boolean"
+                          },
+                          "revision": {
+                            "type": "integer"
+                          },
+                          "changedBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "changedAt": {
+                            "type": "string"
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "label": {
+                                  "type": "string"
+                                },
+                                "setBy": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "setAt": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "removed": {
+                      "type": "array",
+                      "description": "The connections that were removed lately, newest first; each still has a history. Empty with an older team library.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "by": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "GitHub username of who removed it."
+                          },
+                          "at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "onWeb": {
+                            "type": "boolean",
+                            "description": "It was removed in the web app."
+                          }
+                        }
+                      }
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "required": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          },
+                          "secrets": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "name": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "format": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "organization": {
+                      "type": "object",
+                      "description": "`can.openSaved` is false, and `kinds` is `[\"model\"]`: this app opens no saved key, and has the model services alone."
+                    },
+                    "organizationModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "description": "Send it as `from` when you change the choice."
+                        },
+                        "integration": {
+                          "type": "string",
+                          "description": "Id of the connection whose model it is."
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "setAt": {
+                          "type": "string"
+                        }
+                      },
+                      "description": "The choice of the organization, or null."
+                    },
+                    "webModel": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "Whether the web app may use the organization's model. A new choice of the model ends it. Null with an older team library.",
+                      "properties": {
+                        "allowed": {
+                          "type": "boolean"
+                        },
+                        "setBy": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "GitHub username of the administrator who allowed or ended it last."
+                        },
+                        "setAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "date-time"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in."
+          },
+          "403": {
+            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+          },
+          "404": {
+            "description": "`not_found`: the connection is no longer there."
+          },
+          "409": {
+            "description": "`organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member."
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests. Wait before you try again."
+          },
+          "503": {
+            "description": "`access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web."
           }
         }
       }
@@ -35096,7 +37771,7 @@
         ],
         "responses": {
           "200": {
-            "description": "`organization`, `role` (yours), `canConfirm` and `members` (each with `githubId`, `login`, `name`, `role`, `accepted`, `you`, `addedBy`, `addedAt`, `confirmed`). An administrator also gets `invitations` (each with `id`, `login`, `role`, `expiresAt`).",
+            "description": "`organization`, `role` (yours), `canConfirm` and `members` (each with `githubId`, `login`, `name`, `role`, `accepted`, `you`, `addedBy`, `addedAt`, `confirmed`, `confirmedBy`, `confirmedAt`, `confirmedOnWeb`). An administrator also gets `invitations` (each with `id`, `login`, `role`, `expiresAt`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -35124,7 +37799,7 @@
                     },
                     "canConfirm": {
                       "type": "boolean",
-                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub, in the desktop app."
+                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub."
                     },
                     "members": {
                       "type": "array",
@@ -35214,6 +37889,38 @@
                               "null"
                             ],
                             "description": "False for an administrator or analyst whose role nobody has confirmed: they cannot use the saved keys of the organization. Null when that is not told: for others to anyone but an administrator, for somebody who has not accepted, and with an older team library."
+                          },
+                          "confirmedBy": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Who confirmed the role. Null when that is not told: to anyone but an administrator, when nobody had to confirm it, and with an older team library.",
+                            "properties": {
+                              "githubId": {
+                                "type": "string"
+                              },
+                              "login": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "confirmedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "confirmedOnWeb": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "True when it was confirmed in the web app, false when it was in the desktop app."
                           }
                         }
                       }
@@ -35402,7 +38109,7 @@
           "Organization members"
         ],
         "summary": "Adds the GitHub account that the find step showed to the open organization.",
-        "description": "The person still has to accept.\n\nWrites to the team library.",
+        "description": "The person still has to accept.\n\nWrites to the team library.\n\nOn the hosted web app it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. The desktop app needs none.",
         "x-permission": "manageMembers",
         "requestBody": {
           "required": true,
@@ -35481,7 +38188,7 @@
                     },
                     "canConfirm": {
                       "type": "boolean",
-                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub, in the desktop app."
+                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub."
                     },
                     "members": {
                       "type": "array",
@@ -35571,6 +38278,38 @@
                               "null"
                             ],
                             "description": "False for an administrator or analyst whose role nobody has confirmed: they cannot use the saved keys of the organization. Null when that is not told: for others to anyone but an administrator, for somebody who has not accepted, and with an older team library."
+                          },
+                          "confirmedBy": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Who confirmed the role. Null when that is not told: to anyone but an administrator, when nobody had to confirm it, and with an older team library.",
+                            "properties": {
+                              "githubId": {
+                                "type": "string"
+                              },
+                              "login": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "confirmedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "confirmedOnWeb": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "True when it was confirmed in the web app, false when it was in the desktop app."
                           }
                         }
                       }
@@ -35640,7 +38379,7 @@
             "description": "`invalid_login`, `invalid_role` or `invalid_organization`."
           },
           "403": {
-            "description": "`forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator. `sign_in_again`: hosted web app only: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "409": {
             "description": "`find_first`: find has not shown this account in the last 10 minutes; `already_member`; `limit`: a limit of the library is reached; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none."
@@ -35649,7 +38388,7 @@
             "description": "`rate_limited`: too many requests. Wait before you try again."
           },
           "503": {
-            "description": "`list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached."
+            "description": "`list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: hosted web app only: the library is not set up for these changes on the web."
           }
         }
       }
@@ -35661,7 +38400,7 @@
           "Organization members"
         ],
         "summary": "Invites whoever signs in with a GitHub username in the next 7 days.",
-        "description": "Writes to the team library.",
+        "description": "Writes to the team library.\n\nOn the hosted web app it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. The desktop app needs none.",
         "x-permission": "manageMembers",
         "requestBody": {
           "required": true,
@@ -35734,7 +38473,7 @@
                     },
                     "canConfirm": {
                       "type": "boolean",
-                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub, in the desktop app."
+                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub."
                     },
                     "members": {
                       "type": "array",
@@ -35824,6 +38563,38 @@
                               "null"
                             ],
                             "description": "False for an administrator or analyst whose role nobody has confirmed: they cannot use the saved keys of the organization. Null when that is not told: for others to anyone but an administrator, for somebody who has not accepted, and with an older team library."
+                          },
+                          "confirmedBy": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Who confirmed the role. Null when that is not told: to anyone but an administrator, when nobody had to confirm it, and with an older team library.",
+                            "properties": {
+                              "githubId": {
+                                "type": "string"
+                              },
+                              "login": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "confirmedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "confirmedOnWeb": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "True when it was confirmed in the web app, false when it was in the desktop app."
                           }
                         }
                       }
@@ -35893,7 +38664,7 @@
             "description": "`invalid_login`, `invalid_role` or `invalid_organization`."
           },
           "403": {
-            "description": "`forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator. `sign_in_again`: hosted web app only: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "409": {
             "description": "`limit`: a limit of the library is reached; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none."
@@ -35902,7 +38673,7 @@
             "description": "`rate_limited`: too many requests. Wait before you try again."
           },
           "503": {
-            "description": "`list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached."
+            "description": "`list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: hosted web app only: the library is not set up for these changes on the web."
           }
         }
       }
@@ -35976,7 +38747,7 @@
                     },
                     "canConfirm": {
                       "type": "boolean",
-                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub, in the desktop app."
+                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub."
                     },
                     "members": {
                       "type": "array",
@@ -36066,6 +38837,38 @@
                               "null"
                             ],
                             "description": "False for an administrator or analyst whose role nobody has confirmed: they cannot use the saved keys of the organization. Null when that is not told: for others to anyone but an administrator, for somebody who has not accepted, and with an older team library."
+                          },
+                          "confirmedBy": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Who confirmed the role. Null when that is not told: to anyone but an administrator, when nobody had to confirm it, and with an older team library.",
+                            "properties": {
+                              "githubId": {
+                                "type": "string"
+                              },
+                              "login": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "confirmedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "confirmedOnWeb": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "True when it was confirmed in the web app, false when it was in the desktop app."
                           }
                         }
                       }
@@ -36159,7 +38962,7 @@
           "Organization members"
         ],
         "summary": "Changes the role of a member.",
-        "description": "Writes to the team library. Open invitations and additions of an administrator who loses that role can end with it; `notice` says so. For a member named by `login` GitHub may be asked for the account.",
+        "description": "Writes to the team library. Open invitations and additions of an administrator who loses that role can end with it; `notice` says so. For a member named by `login` GitHub may be asked for the account.\n\nOn the hosted web app it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. The desktop app needs none.",
         "x-permission": "manageMembers",
         "requestBody": {
           "required": true,
@@ -36257,7 +39060,7 @@
                     },
                     "canConfirm": {
                       "type": "boolean",
-                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub, in the desktop app."
+                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub."
                     },
                     "members": {
                       "type": "array",
@@ -36347,6 +39150,38 @@
                               "null"
                             ],
                             "description": "False for an administrator or analyst whose role nobody has confirmed: they cannot use the saved keys of the organization. Null when that is not told: for others to anyone but an administrator, for somebody who has not accepted, and with an older team library."
+                          },
+                          "confirmedBy": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Who confirmed the role. Null when that is not told: to anyone but an administrator, when nobody had to confirm it, and with an older team library.",
+                            "properties": {
+                              "githubId": {
+                                "type": "string"
+                              },
+                              "login": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "confirmedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "confirmedOnWeb": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "True when it was confirmed in the web app, false when it was in the desktop app."
                           }
                         }
                       }
@@ -36416,7 +39251,7 @@
             "description": "`invalid_member`, `invalid_role` or `invalid_organization`."
           },
           "403": {
-            "description": "`forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator. `sign_in_again`: hosted web app only: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "404": {
             "description": "`not_found`: the member is no longer there."
@@ -36428,7 +39263,7 @@
             "description": "`rate_limited`: too many requests. Wait before you try again."
           },
           "503": {
-            "description": "`list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached."
+            "description": "`list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: hosted web app only: the library is not set up for these changes on the web."
           }
         }
       }
@@ -36440,7 +39275,7 @@
           "Organization members"
         ],
         "summary": "Confirms the role of a member of the open organization.",
-        "description": "A role that was given in the web app, or made higher, opens no saved key of the organization until an administrator confirms it. Ask the person first for the number of their GitHub account, and compare it. Only a confirmed administrator who was not added by GitHub can confirm somebody. Not available on the hosted web app.",
+        "description": "A role that no confirmed administrator gave opens no saved key of the organization until an administrator confirms it. Ask the person first for the number of their GitHub account, and compare it. Only a confirmed administrator who was not added by GitHub can confirm somebody.\n\nOn the hosted web app it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. The desktop app needs none.",
         "x-permission": "manageMembers",
         "requestBody": {
           "required": true,
@@ -36524,7 +39359,7 @@
                     },
                     "canConfirm": {
                       "type": "boolean",
-                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub, in the desktop app."
+                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub."
                     },
                     "members": {
                       "type": "array",
@@ -36614,6 +39449,38 @@
                               "null"
                             ],
                             "description": "False for an administrator or analyst whose role nobody has confirmed: they cannot use the saved keys of the organization. Null when that is not told: for others to anyone but an administrator, for somebody who has not accepted, and with an older team library."
+                          },
+                          "confirmedBy": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Who confirmed the role. Null when that is not told: to anyone but an administrator, when nobody had to confirm it, and with an older team library.",
+                            "properties": {
+                              "githubId": {
+                                "type": "string"
+                              },
+                              "login": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "confirmedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "confirmedOnWeb": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "True when it was confirmed in the web app, false when it was in the desktop app."
                           }
                         }
                       }
@@ -36683,7 +39550,7 @@
             "description": "`invalid_member`, `invalid_role` or `invalid_organization`."
           },
           "403": {
-            "description": "`forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your own role first. `not_lasting`: you are an administrator only through GitHub. `not_member`: you have no access to this organization."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your own role first. `not_lasting`: you are an administrator only through GitHub. `not_member`: you have no access to this organization. `sign_in_again`: hosted web app only: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "404": {
             "description": "`not_found`: the member is no longer there."
@@ -36695,7 +39562,7 @@
             "description": "`rate_limited`: too many requests. Wait before you try again."
           },
           "503": {
-            "description": "`list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached."
+            "description": "`list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: hosted web app only: the library is not set up for these changes on the web."
           }
         }
       }
@@ -36794,7 +39661,7 @@
                     },
                     "canConfirm": {
                       "type": "boolean",
-                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub, in the desktop app."
+                      "description": "True when you can confirm the role of a member: for a confirmed administrator who was not added by GitHub."
                     },
                     "members": {
                       "type": "array",
@@ -36884,6 +39751,38 @@
                               "null"
                             ],
                             "description": "False for an administrator or analyst whose role nobody has confirmed: they cannot use the saved keys of the organization. Null when that is not told: for others to anyone but an administrator, for somebody who has not accepted, and with an older team library."
+                          },
+                          "confirmedBy": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Who confirmed the role. Null when that is not told: to anyone but an administrator, when nobody had to confirm it, and with an older team library.",
+                            "properties": {
+                              "githubId": {
+                                "type": "string"
+                              },
+                              "login": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          },
+                          "confirmedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "confirmedOnWeb": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "True when it was confirmed in the web app, false when it was in the desktop app."
                           }
                         }
                       }
@@ -37307,7 +40206,7 @@
           "Organization members"
         ],
         "summary": "Changes the role of those who join through GitHub from now on.",
-        "description": "Members who are in already keep their role.\n\nWrites to the team library.",
+        "description": "Members who are in already keep their role.\n\nWrites to the team library.\n\nOn the hosted web app it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. The desktop app needs none.",
         "x-permission": "manageMembers",
         "requestBody": {
           "required": true,
@@ -37458,7 +40357,7 @@
             "description": "`invalid_role` or `invalid_organization`."
           },
           "403": {
-            "description": "`forbidden`: the team library says that you are not an administrator. `not_lasting`: you are an administrator only through GitHub and cannot change this. `not_member`: you have no access to this organization."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_lasting`: you are an administrator only through GitHub and cannot change this. `not_member`: you have no access to this organization. `sign_in_again`: hosted web app only: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "404": {
             "description": "`not_found`: nothing is connected any more."
@@ -37470,7 +40369,7 @@
             "description": "`rate_limited`: too many requests. Wait before you try again."
           },
           "503": {
-            "description": "`list_not_read`: the change was made and only the answer could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached."
+            "description": "`list_not_read`: the change was made and only the answer could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: hosted web app only: the library is not set up for these changes on the web."
           }
         }
       }

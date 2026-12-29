@@ -7,13 +7,13 @@
  * it, no answer, log line or request to the project holds a typed secret, and no connection of this
  * computer or its environment stands in for the organization's.
  *
- * The project is the one in memory of helpers/supabase-orgs-fake.cjs (0004 to 0009); no scenario
+ * The project is the one in memory of helpers/supabase-orgs-fake.cjs (0004 to 0013); no scenario
  * reaches the network. What the project itself refuses is in organizations-conformance.cjs.
  */
 const assert = require('node:assert/strict');
 const { describe, it } = require('node:test');
 const { sealBinding } = require('../lib/organization-data/integration-providers.cjs');
-const { OCTOCAT } = require('./helpers/supabase-auth-stub.cjs');
+const { ALICE_GITHUB, OCTOCAT } = require('./helpers/supabase-auth-stub.cjs');
 const { callName } = require('./helpers/supabase-orgs-fake.cjs');
 const { codec, credentialService, noService } = require('./helpers/credential-service.cjs');
 const { BASE, MARKER, JIRA, ROW, CLAUDE, inAcme } = require('./helpers/organization-workbench.cjs');
@@ -164,6 +164,26 @@ describe('Feature: the organization’s connections, as an administrator', () =>
       delete stub.failures[called];
       assert.equal(answer.status, 503, `${name}: ${JSON.stringify(answer.body)}`);
       assert.deepEqual((await api(BASE)).body, before, name);
+    }
+  });
+
+  it('Scenario: Given an administrator whom nobody confirmed, when a connection or the choice of model is changed, then the answer says who confirms them, and nothing is changed', async t => {
+    const { save, api, setDefault, remove, saveModel, choose, project } = await inAcme(t);
+    const { id } = (await save({ isDefault: false })).body.connections[0];
+    const { organizationModel } = (await saveModel({ useForOrganization: true })).body;
+    const before = (await api(BASE)).body;
+    project.confirmedRoles.splice(0);
+    for (const change of [
+      () => save({ name: 'Another' }),
+      () => save({ id, revision: 1, name: 'Changed', isDefault: false }),
+      () => setDefault(id),
+      () => choose(null, organizationModel.id),
+      () => remove(id),
+    ]) {
+      const { status, body } = await change();
+      assert.deepEqual([status, body.code], [403, 'not_confirmed'], `${change}: ${body.error}`);
+      assert.match(body.error, /has to be confirmed first\. Another administrator of Acme/);
+      assert.deepEqual((await api(BASE)).body, before, String(change));
     }
   });
 
@@ -334,6 +354,51 @@ describe('Feature: an administrator allows the web app to use the organization m
   const allow = ({ api, acme }, body) => api(`${BASE}/web-model?organization=${acme.id}`, body);
   const chosen = async here => (await here.saveModel({ useForOrganization: true })).body;
 
+  for (const isTold of [true, false])
+    it(`Scenario: Given a model service that was the organization’s in ${isTold ? 'both apps' : 'a library without migration 0013'}, when it is removed in the web app, then ${isTold ? 'it is in the list of the removed, and its history says what each app did' : 'nothing is said of removed ones, and its history is as before'}`, async t => {
+      const here = await inAcme(t);
+      const { project, acme, api } = here;
+      const { organizationModel } = await chosen(here);
+      const { id: choice, integration: id } = organizationModel;
+      assert.equal((await allow(here, { allowed: true, from: choice })).status, 200);
+      const web = (name, args) => {
+        const sent = {
+          p_actor: ALICE_GITHUB.githubId,
+          p_org: acme.id,
+          p_integration: null,
+          ...args,
+        };
+        const { status, body } = project.callAsService(`threatlint_svc_${name}`, sent);
+        assert.equal(status, 200, JSON.stringify(body));
+      };
+      await allow(here, { allowed: false });
+      web('set_organization_model', { p_from: choice });
+      web('remove_integration', { p_integration: id });
+      project.webChanges = isTold;
+      const { removed } = (await api(BASE)).body;
+      assert.deepEqual(
+        removed.map(({ at, ...row }) => [Boolean(Date.parse(at)), row]),
+        isTold ? [[true, { id, name: CLAUDE.name, by: ALICE_GITHUB.login, onWeb: true }]] : [],
+      );
+      const { entries } = (await api(`${BASE}/${id}/history`)).body;
+      const told = [
+        ['Removed', true],
+        ['API key removed with the connection', true],
+        ['Its model is no longer the organization model', true],
+        ['Its model is no longer allowed in the web app', false],
+        ['Its model was allowed in the web app', false],
+        ['Its model became the organization model', false],
+        ['API key saved', false],
+        ['Added', false],
+      ];
+      assert.deepEqual(
+        entries.map(({ text, onWeb }) => [text, onWeb]),
+        isTold
+          ? told
+          : told.filter(([text]) => !text.startsWith('Its')).map(([text]) => [text, false]),
+      );
+    });
+
   it('Scenario: Given a chosen model, when it is allowed, ended, and allowed before another one is chosen, then every answer says whether it is and who said so, and the new choice ends it', async t => {
     const here = await inAcme(t);
     const { organizationModel, webModel } = await chosen(here);
@@ -378,7 +443,7 @@ describe('Feature: an administrator allows the web app to use the organization m
     [
       'an administrator whom nobody confirmed',
       here => here.project.confirmedRoles.splice(0),
-      ...[403, 'not_confirmed', /has to be confirmed first.*desktop app, in Settings → Access/],
+      ...[403, 'not_confirmed', /has to be confirmed first\. Another administrator of Acme/],
     ],
     [
       'a suspended organization',

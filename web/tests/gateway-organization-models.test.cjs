@@ -11,6 +11,10 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const { once } = require('node:events');
+const express = require('express');
+const { createOrganizationModels } = require('../lib/gateway/organization-models.cjs');
+const { createOrganizationPlaces } = require('../lib/gateway/organization-place.cjs');
 const { credentialService } = require('./helpers/credential-service.cjs');
 const { ALICE_GITHUB, OCTOCAT, PROJECT_URL } = require('./helpers/supabase-auth-stub.cjs');
 const { callName, BOB_GITHUB, CAROL_GITHUB } = require('./helpers/supabase-orgs-fake.cjs');
@@ -163,7 +167,7 @@ describe('Feature: a worker asks for the organization model', () => {
       ...[
         412,
         'no_organization_model',
-        /Acme has no model yet.*Threatlint desktop app, in Settings/,
+        /^Acme has no model yet\. An administrator of Acme can choose one in Settings → Integrations/,
       ],
     ],
     [
@@ -174,7 +178,7 @@ describe('Feature: a worker asks for the organization model', () => {
     [
       'nobody has confirmed the person',
       ({ project }) => project.confirmedRoles.splice(0),
-      ...[403, 'not_confirmed', /has to be confirmed first.*Threatlint desktop app/],
+      ...[403, 'not_confirmed', /has to be confirmed first\. Another administrator of Acme/],
     ],
     [
       'the organization is suspended',
@@ -245,6 +249,43 @@ describe('Feature: a worker asks for the organization model', () => {
     assert.equal(settings.key, keyOf('Acme'));
   });
 
+  it('Scenario: Given questions that nothing can be made of, when the gateway fetches them, then it goes on and answers the next one', async t => {
+    // JSON that cannot be compared with a pattern: it says itself how it becomes a text, and cannot.
+    const noText = { toString: 1, valueOf: 1 };
+    const id = crypto.randomUUID();
+    const questions = [
+      ...[null, 5, { question: noText }, { question: { id: noText, kind: 'chosen' } }],
+      { question: { id, kind: noText, purpose: noText } },
+      { question: { id, kind: 'chosen', purpose: 'review' } },
+    ];
+    const [answers, app] = [[], express()];
+    app.use(express.json());
+    app.get('/internal/organization-model/question', (_req, res) =>
+      res.json(questions.shift() ?? { question: null }),
+    );
+    const places = createOrganizationPlaces({ link: {}, membership: {} });
+    const models = createOrganizationModels({ link: {}, places, timings: { restMs: 1 } });
+    app.post('/internal/organization-model/answer', (req, res) => {
+      answers.push(req.body);
+      res.json({});
+      models.close();
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => {
+      models.close();
+      server.closeAllConnections();
+      return new Promise(resolve => server.close(resolve));
+    });
+    const { port } = server.address();
+    const worker = { port, workerPort: port, token: 'worker', alive: () => true };
+    await models.serve({ id: 'one' }, worker);
+    assert.deepEqual(
+      answers.map(answer => [answer.id, answer.refusal.code]),
+      [[id, 'no_organization']],
+    );
+  });
+
   it('Scenario: Given a ticket under way, when the worker is stopped, then the key is not sent any more', async t => {
     const here = await allowedModels(t);
     const { id, model } = await here.in(BOB_GITHUB, here.acme);
@@ -283,6 +324,7 @@ describe('Feature: a page reads and ends the organization model on the web', () 
         },
         problem: null,
         web: { allowed: true, canStop },
+        needsPermission: true,
       });
       assert.equal(JSON.stringify(body).includes('marker-key'), false);
     }
@@ -331,27 +373,16 @@ describe('Feature: a page reads and ends the organization model on the web', () 
     assert.equal((await alice.browser.get(MODEL)).body.web.allowed, true);
   });
 
-  it('Scenario: Given an administrator in the web app, when they try to allow the model or to confirm somebody, then no route does it, and nothing at the project changes', async t => {
+  it('Scenario: Given an administrator in the web app, when they allow the model, then their worker gets it', async t => {
     const here = await allowedModels(t, { allowed: false });
-    const { project, acme } = here;
-    project.member(acme, CAROL_GITHUB, 'analyst', { confirmed: false });
+    const { acme } = here;
     const { browser, id } = await here.in(ALICE_GITHUB, acme);
-    const member = { githubId: CAROL_GITHUB.githubId };
-    for (const [route, body] of [
-      ['/api/shared-library/members/confirm', { organization: acme.id, member, role: 'analyst' }],
-      [`${STEP}/web-model`, { organization: acme.id, allowed: true, from: acme.choice }],
-      [`${STEP}/web-model/allow`, { organization: acme.id, from: acme.choice }],
-    ])
-      assert.equal((await browser.post(route, body)).status, 404, route);
-    const { members, canConfirm } = (
-      await browser.get(`/api/shared-library/members?organization=${acme.id}`)
-    ).body;
-    const carol = members.find(({ githubId }) => githubId === CAROL_GITHUB.githubId);
-    assert.deepEqual([canConfirm, carol.confirmed], [false, false]);
-    assert.equal(
-      project.events.some(({ kind }) => /web_model|confirmed/.test(kind)),
-      false,
-    );
-    assert.equal((await refused(here.workers.modelOf(id).settings()))[1], 'web_model_not_allowed');
+    const model = here.workers.modelOf(id);
+    assert.equal((await refused(model.settings()))[1], 'web_model_not_allowed');
+    const route = `/api/shared-library/connections/web-model?organization=${acme.id}`;
+    const { status, body } = await browser.post(route, { allowed: true, from: acme.choice });
+    assert.equal(status, 200, JSON.stringify(body));
+    here.advance(10_000);
+    assert.ok(await model.settings());
   });
 });

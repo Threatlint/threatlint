@@ -379,7 +379,8 @@ describe('Feature: desktop preload bridge', () => {
 
 describe('Feature: launch updater network and swap semantics', () => {
   it(
-    'Scenario: Given a release check when it fetches' + ' then it uses the updater partition only',
+    'Scenario: Given a release check when it fetches' +
+      ' then it uses the updater partition only, and its notice reaches the start',
     async t => {
       const fixture = loadUpdater(t, {
         release: async ({ input }) => {
@@ -388,6 +389,10 @@ describe('Feature: launch updater network and swap semantics', () => {
         },
       });
       assert.equal(await fixture.update(), true);
+      const waiting = loadUpdater(t, {
+        release: async () => ({ action: 'none', notice: 'It follows.' }),
+      });
+      assert.deepEqual(plain(await waiting.update()), { notice: 'It follows.' });
       const fetches = fixture.calls.filter(call => call[0] === 'partition-fetch');
       assert.deepEqual(fetches, [
         [

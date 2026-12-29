@@ -137,7 +137,7 @@ The endpoints below name other errors only where they help you act. Most errors 
 | [Organization members](#organization-members) | 12 |
 | [Organization decisions](#organization-decisions) | 3 |
 | [Access](#access) | 1 |
-| [Hosted web app](#hosted-web-app) | 16 |
+| [Hosted web app](#hosted-web-app) | 25 |
 
 ## Configuration
 
@@ -361,11 +361,11 @@ Every member can read it. It holds no key.
 
 Reviews and conversations use this model when you send `organization` as the `provider`.
 
-On the hosted web app it can be used only while an administrator allows it, which is done in the desktop app: see `web`.
+On the hosted web app it can be used only while an administrator allows it: see `web`, which both apps answer.
 
 | Status | Answer |
 | --- | --- |
-| 200 | `organization` (null while none is open), `model` (null when none is chosen), `problem` (null when there is none) and `supported`. On the hosted web app also `web`, while an organization is open. |
+| 200 | `organization` (null while none is open), `model` (null when none is chosen), `problem` (null when there is none) and `supported`. While an organization is open also `web`, and on the hosted web app `needsPermission`. |
 | 409 | `paused`: GitHub does not confirm now that you are a member. |
 | 503 | `library_unavailable`: the team library could not be reached. |
 
@@ -4166,7 +4166,7 @@ Saved secrets are never returned. While an organization is open on the desktop, 
 
 | Status | Answer |
 | --- | --- |
-| 200 | `connections` (each with `id`, `name`, `kind`, `provider`, `enabled`, `isDefault`, `hasToken`, `hasPassword`, `hasPrivateKey` and the provider fields) and `providers` (each with `id`, `label`, `kind`, `fields`, `secrets`). With an organization open the connections also have `hasClientSecret` and `hasApiKey`, and the answer has `organization`, `organizationModel` and `webModel`; each connection then has `revision`, `changedBy`, `changedAt` and `secrets`. |
+| 200 | `connections` (each with `id`, `name`, `kind`, `provider`, `enabled`, `isDefault`, `hasToken`, `hasPassword`, `hasPrivateKey` and the provider fields) and `providers` (each with `id`, `label`, `kind`, `fields`, `secrets`). With an organization open the connections also have `hasClientSecret` and `hasApiKey`, and the answer has `organization`, `organizationModel`, `webModel` and `removed`; each connection then has `revision`, `changedBy`, `changedAt` and `secrets`. |
 | 403 | `not_member`: you have no access to the open organization any more. |
 | 409 | `library_outdated`: the project of the open organization cannot keep connections yet. `organization_changed`: another organization was opened meanwhile. |
 | 503 | `library_unavailable`: the team library cannot be reached. |
@@ -4242,7 +4242,7 @@ Changes settings and needs the administrator role. While an organization is open
 | --- | --- |
 | 200 | `connection` (the saved one) and `connections` (all). While an organization is open, the same answer as GET /api/management/connections. |
 | 400 | A field is missing or invalid, or a changed destination or account needs the secret again. |
-| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`. |
+| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection to edit does not exist. |
 | 409 | There are 100 connections already, the Azure DevOps organization is already connected, or a connection with ticket history would get another destination. With an organization open: `organization_changed`: `organization` does not name the open one. `secrets_unavailable`: the team library cannot store secrets. `changed_meanwhile`: someone else changed the connection first. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. `library_outdated`: the team library cannot keep connections yet. |
 | 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library cannot be reached. `not_sealed`: the secret could not be encrypted, and nothing was saved. |
@@ -4330,7 +4330,7 @@ Contacts the provider, and AWS when a Parameter Store reference is used. A faile
 | --- | --- |
 | 200 | `connection` (the saved one) and `connections` (all). While an organization is open, the same answer as GET /api/management/connections. |
 | 400 | A field is missing or invalid, a changed destination or account needs the secret again, both a secret and its Parameter Store reference are sent, Microsoft Entra refuses the sign-in, or the server is on a private network that is not allowed. |
-| 403 | The provider refuses the credential. With an organization open, the team library refuses it: `forbidden` or `not_member`. |
+| 403 | The provider refuses the credential. With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection to edit does not exist. |
 | 409 | There are 100 connections already, the Azure DevOps organization is already connected, or a connection with ticket history would get another destination. With an organization open: `organization_changed`: `organization` does not name the open one. `secrets_unavailable`: the team library cannot store secrets. `changed_meanwhile`: someone else changed the connection first. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. `library_outdated`: the team library cannot keep connections yet. |
 | 500 | GitHub refuses the App, or cannot be reached for it. |
@@ -4396,7 +4396,7 @@ The earlier default of that provider is cleared.
 | Status | Answer |
 | --- | --- |
 | 200 | `connection` and `connections`. While an organization is open, the same answer as GET /api/management/connections. |
-| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`. |
+| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection does not exist. |
 | 409 | The connection is turned off or is the ServiceNow source. With an organization open: `organization_changed`: `organization` does not name the open one. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. |
 | 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library cannot be reached. |
@@ -4419,7 +4419,7 @@ Erases the saved secrets of the connection at once; there is no confirm field an
 | Status | Answer |
 | --- | --- |
 | 200 | `ok` and `connections`. While an organization is open, the same answer as GET /api/management/connections. |
-| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`. |
+| 403 | With an organization open, the team library refuses it: `forbidden` or `not_member`, or `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | The connection does not exist. |
 | 409 | The connection has tracked findings or ticket operations: turn it off instead. `organization_changed`: `organization` does not name the open one. |
 | 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library cannot be reached. |
@@ -4485,7 +4485,7 @@ Exists only on a desktop Workbench with a team library, while an organization is
 
 | Status | Answer |
 | --- | --- |
-| 200 | `id`, `name` and `entries` (each with `at`, `by`, `text` and `changes`, a list of `label`, `from`, `to`). |
+| 200 | `id`, `name` and `entries` (each with `at`, `by`, `text`, `changes`, a list of `label`, `from`, `to`, and `onWeb`). |
 | 403 | `not_member`: you have no access to the open organization any more. |
 | 404 | No organization is open, or the connection is not there. |
 | 409 | `library_outdated`: the project of the open organization cannot keep connections yet. `organization_changed`: another organization was opened meanwhile. |
@@ -4516,7 +4516,7 @@ Changes the model for every member who did not choose their own. The connection 
 | --- | --- |
 | 200 | The same answer as GET /api/management/connections: `organization`, `organizationModel`, `webModel`, `connections` and `providers`. |
 | 400 | `invalid`: the connection is not a model service, is turned off, or has no model or API key. |
-| 403 | `forbidden` or `not_member`: the team library refuses it. |
+| 403 | `forbidden` or `not_member`: the team library refuses it. `not_confirmed`: another administrator has to confirm your role first. |
 | 404 | `not_found`: the connection is no longer there. |
 | 409 | `organization_changed`: `organization` does not name the open one. `changed_meanwhile`: someone else changed the choice first. `paused`: GitHub does not confirm now that you are a member. `suspended`: the organization is suspended. `library_outdated`: the team library cannot choose a model yet. |
 | 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library cannot be reached. |
@@ -4529,7 +4529,7 @@ Allows the web app to use the model of the open organization, or ends that.
 
 Applies to every member. The server of the web app then receives the key of this model for each review or conversation. Choosing another model ends it.
 
-Only a confirmed administrator can allow it, and only here: the web app can end it, never allow it. Exists only on a desktop Workbench with a team library.
+Only a confirmed administrator can allow it. Exists only on a desktop Workbench with a team library.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -5259,7 +5259,7 @@ Reads from the team library.
 
 | Status | Answer |
 | --- | --- |
-| 200 | `organization`, `role` (yours), `canConfirm` and `members` (each with `githubId`, `login`, `name`, `role`, `accepted`, `you`, `addedBy`, `addedAt`, `confirmed`). An administrator also gets `invitations` (each with `id`, `login`, `role`, `expiresAt`). |
+| 200 | `organization`, `role` (yours), `canConfirm` and `members` (each with `githubId`, `login`, `name`, `role`, `accepted`, `you`, `addedBy`, `addedAt`, `confirmed`, `confirmedBy`, `confirmedAt`, `confirmedOnWeb`). An administrator also gets `invitations` (each with `id`, `login`, `role`, `expiresAt`). |
 | 400 | `invalid_organization`: this is not the id of an organization. |
 | 403 | `not_member`: you have no access to this organization. |
 | 409 | `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
@@ -5307,6 +5307,8 @@ The person still has to accept.
 
 Writes to the team library.
 
+On the hosted web app it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. The desktop app needs none.
+
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
 | `organization` | body | string | **Yes** | Id of the open organization. |
@@ -5327,10 +5329,10 @@ Writes to the team library.
 | --- | --- |
 | 200 | The members as GET /api/shared-library/members answers them after the change, and `notice` when there is something to check. |
 | 400 | `invalid_login`, `invalid_role` or `invalid_organization`. |
-| 403 | `forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator. `sign_in_again`: hosted web app only: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 409 | `find_first`: find has not shown this account in the last 10 minutes; `already_member`; `limit`: a limit of the library is reached; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
-| 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. |
+| 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: hosted web app only: the library is not set up for these changes on the web. |
 
 ### `POST /api/shared-library/members/invite`
 
@@ -5339,6 +5341,8 @@ Invites whoever signs in with a GitHub username in the next 7 days.
 **Permission:** `manageMembers`.
 
 Writes to the team library.
+
+On the hosted web app it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. The desktop app needs none.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -5358,10 +5362,10 @@ Writes to the team library.
 | --- | --- |
 | 200 | The members as GET /api/shared-library/members answers them after the change, and `notice` when there is something to check. |
 | 400 | `invalid_login`, `invalid_role` or `invalid_organization`. |
-| 403 | `forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator. `sign_in_again`: hosted web app only: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 409 | `limit`: a limit of the library is reached; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
-| 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. |
+| 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: hosted web app only: the library is not set up for these changes on the web. |
 
 ### `POST /api/shared-library/members/revoke`
 
@@ -5401,6 +5405,8 @@ Changes the role of a member.
 
 Writes to the team library. Open invitations and additions of an administrator who loses that role can end with it; `notice` says so. For a member named by `login` GitHub may be asked for the account.
 
+On the hosted web app it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. The desktop app needs none.
+
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
 | `organization` | body | string | **Yes** | Id of the open organization. |
@@ -5423,11 +5429,11 @@ Writes to the team library. Open invitations and additions of an administrator w
 | --- | --- |
 | 200 | The members as GET /api/shared-library/members answers them after the change, and `notice` when there is something to check. |
 | 400 | `invalid_member`, `invalid_role` or `invalid_organization`. |
-| 403 | `forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_member`: you have no access to this organization. `not_lasting`: you are an administrator only through GitHub and cannot make someone an administrator. `sign_in_again`: hosted web app only: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the member is no longer there. |
 | 409 | `last_admin`: the organization would have no administrator; `account_not_confirmed`: it is not certain whose account the username is; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
-| 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. |
+| 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: hosted web app only: the library is not set up for these changes on the web. |
 
 ### `POST /api/shared-library/members/confirm`
 
@@ -5435,7 +5441,9 @@ Confirms the role of a member of the open organization.
 
 **Permission:** `manageMembers`.
 
-A role that was given in the web app, or made higher, opens no saved key of the organization until an administrator confirms it. Ask the person first for the number of their GitHub account, and compare it. Only a confirmed administrator who was not added by GitHub can confirm somebody. Not available on the hosted web app.
+A role that no confirmed administrator gave opens no saved key of the organization until an administrator confirms it. Ask the person first for the number of their GitHub account, and compare it. Only a confirmed administrator who was not added by GitHub can confirm somebody.
+
+On the hosted web app it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. The desktop app needs none.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -5458,11 +5466,11 @@ A role that was given in the web app, or made higher, opens no saved key of the 
 | --- | --- |
 | 200 | The members as GET /api/shared-library/members answers them after the change. |
 | 400 | `invalid_member`, `invalid_role` or `invalid_organization`. |
-| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your own role first. `not_lasting`: you are an administrator only through GitHub. `not_member`: you have no access to this organization. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your own role first. `not_lasting`: you are an administrator only through GitHub. `not_member`: you have no access to this organization. `sign_in_again`: hosted web app only: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: the member is no longer there. |
 | 409 | `changed_meanwhile`: the member has another role by now; `library_outdated`: the team library cannot confirm people yet; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
-| 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. |
+| 503 | `list_not_read`: the change was made and only the list could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: hosted web app only: the library is not set up for these changes on the web. |
 
 ### `POST /api/shared-library/members/remove`
 
@@ -5566,6 +5574,8 @@ Members who are in already keep their role.
 
 Writes to the team library.
 
+On the hosted web app it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. The desktop app needs none.
+
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
 | `organization` | body | string | **Yes** | Id of the open organization. |
@@ -5582,11 +5592,11 @@ Writes to the team library.
 | --- | --- |
 | 200 | The connection as GET /api/shared-library/github-access answers it after the change. |
 | 400 | `invalid_role` or `invalid_organization`. |
-| 403 | `forbidden`: the team library says that you are not an administrator. `not_lasting`: you are an administrator only through GitHub and cannot change this. `not_member`: you have no access to this organization. |
+| 403 | `forbidden`: the team library says that you are not an administrator. `not_lasting`: you are an administrator only through GitHub and cannot change this. `not_member`: you have no access to this organization. `sign_in_again`: hosted web app only: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
 | 404 | `not_found`: nothing is connected any more. |
 | 409 | `github_access_off`: the library has no access through GitHub; `paused`: GitHub does not confirm now that you are a member; `organization_changed`: another organization is open, or none; `shared_library_off`: no team library is configured; `wrong_method`: the library signs in with an email code; `not_signed_in`; `no_organizations`: the library has none. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
-| 503 | `list_not_read`: the change was made and only the answer could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. |
+| 503 | `list_not_read`: the change was made and only the answer could not be read again, so do not repeat it. `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: hosted web app only: the library is not set up for these changes on the web. |
 
 ### `POST /api/shared-library/github-access/disconnect`
 
@@ -5709,7 +5719,7 @@ These endpoints exist only in the web app.
 
 Ends the use of the organization's model on the web, for every member.
 
-Only an administrator can, also while the organization is suspended. A review that already has the key can finish. An administrator can allow it again in the desktop app only.
+Only an administrator can, also while the organization is suspended. A review that already has the key can finish. An administrator can allow it again.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -5729,6 +5739,282 @@ Only an administrator can, also while the organization is suspended. A review th
 | 409 | `organization_changed`: another organization is open in this session, or none. `paused`: GitHub does not confirm now that you are a member. `library_outdated`: the team library is too old for this. |
 | 429 | `rate_limited`: too many requests. Wait before you try again. |
 | 503 | `list_not_read`: it was ended and only the state could not be read again. `access_unknown` or `library_unavailable`: the team library could not be reached. |
+
+### `GET /api/shared-library/connections`
+
+Lists the model services of the open organization.
+
+Every member can read it. Saved keys are never returned.
+
+Reads from the team library.
+
+| Status | Answer |
+| --- | --- |
+| 200 | `organization`, `organizationModel`, `webModel`, `connections`, `removed` and `providers`, as GET /api/management/connections answers them on a computer with an organization open. |
+| 401 | Nobody is signed in. |
+| 409 | `organization_changed`: no organization is open. `library_outdated`: the team library cannot keep connections yet. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. |
+
+### `POST /api/shared-library/connections`
+
+Adds or changes a model service of the open organization.
+
+The same as POST /api/shared-library/connections/connect. Only an administrator can.
+
+It needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+| `provider` | body | string | **Yes** | A provider id from `providers` in GET /api/shared-library/connections. It cannot be changed on an existing connection. Values: `claude`, `bedrock`, `foundry`, `openai`, `gemini`, `grok`. |
+| `kind` | body | string | **Yes** | Values: `model`. |
+| `name` | body | string | **Yes** | 1 to 100 characters. Limits: at most 100 characters. |
+| `id` | body | string | No | Id of the connection to edit. Leave it out to add one. |
+| `enabled` | body | boolean | No | Default true; only false turns it off. Default: `true`. |
+| `isDefault` | body | boolean | No | Default false. Makes it the default of its provider; ignored when `enabled` is false. Default: `false`. |
+| `revision` | body | integer | No | The `revision` of the connection being edited. Default 0, for a new one. Default: `0`. |
+| `baseUrl` | body | string | No | HTTPS address of a gateway in place of the provider. Only for `claude`. Limits: at most 300 characters. |
+| `region` | body | string | No | Required for `bedrock`: AWS region. Limits: at most 200 characters. |
+| `resource` | body | string | No | Required for `foundry`: resource name. Limits: at most 200 characters. |
+| `model` | body | string | No | For a model service: the ID of the model it runs. For `foundry`, the deployment name. Limits: at most 200 characters. |
+| `effort` | body | string | No | For a model service: the effort level. The levels depend on the model; empty means the default. Values: ``, `low`, `medium`, `high`, `xhigh`, `max`. |
+| `useForOrganization` | body | boolean | No | Also chooses this connection's model for the organization. Default: `false`. |
+| `organizationModelFrom` | body | integer or null | No | With `useForOrganization`: the `id` of the `organizationModel` you started from, or null when there was none. Default: `null`. |
+
+```json
+{
+  "provider": "claude",
+  "kind": "model",
+  "name": "Anthropic key",
+  "enabled": true,
+  "model": "claude-opus-5-6"
+}
+```
+
+| Status | Answer |
+| --- | --- |
+| 200 | The same answer as GET /api/shared-library/connections. |
+| 400 | A field is missing or not valid. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web. |
+
+### `POST /api/shared-library/connections/connect`
+
+Adds or changes a model service of the open organization.
+
+Only an administrator can.
+
+It needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+| `provider` | body | string | **Yes** | A provider id from `providers` in GET /api/shared-library/connections. It cannot be changed on an existing connection. Values: `claude`, `bedrock`, `foundry`, `openai`, `gemini`, `grok`. |
+| `kind` | body | string | **Yes** | Values: `model`. |
+| `name` | body | string | **Yes** | 1 to 100 characters. Limits: at most 100 characters. |
+| `id` | body | string | No | Id of the connection to edit. Leave it out to add one. |
+| `enabled` | body | boolean | No | Default true; only false turns it off. Default: `true`. |
+| `isDefault` | body | boolean | No | Default false. Makes it the default of its provider; ignored when `enabled` is false. Default: `false`. |
+| `revision` | body | integer | No | The `revision` of the connection being edited. Default 0, for a new one. Default: `0`. |
+| `baseUrl` | body | string | No | HTTPS address of a gateway in place of the provider. Only for `claude`. Limits: at most 300 characters. |
+| `region` | body | string | No | Required for `bedrock`: AWS region. Limits: at most 200 characters. |
+| `resource` | body | string | No | Required for `foundry`: resource name. Limits: at most 200 characters. |
+| `model` | body | string | No | For a model service: the ID of the model it runs. For `foundry`, the deployment name. Limits: at most 200 characters. |
+| `effort` | body | string | No | For a model service: the effort level. The levels depend on the model; empty means the default. Values: ``, `low`, `medium`, `high`, `xhigh`, `max`. |
+| `useForOrganization` | body | boolean | No | Also chooses this connection's model for the organization. Default: `false`. |
+| `organizationModelFrom` | body | integer or null | No | With `useForOrganization`: the `id` of the `organizationModel` you started from, or null when there was none. Default: `null`. |
+
+```json
+{
+  "provider": "claude",
+  "kind": "model",
+  "name": "Anthropic key",
+  "enabled": true,
+  "model": "claude-opus-5-6"
+}
+```
+
+| Status | Answer |
+| --- | --- |
+| 200 | The same answer as GET /api/shared-library/connections. |
+| 400 | A field is missing or not valid. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web. |
+
+### `POST /api/shared-library/connections/models`
+
+Lists the models that a key of an organization can use.
+
+**Permission:** `manageSettings`. Uses a saved connection, a sign-in or a key you send.
+
+Only an administrator can. The library's credential service asks the model service, with the key you send or the saved key of connection `id`; it changes nothing. The address has to be public and start with https://.
+
+It needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+| `provider` | body | string | **Yes** | The model service. Values: `claude`, `bedrock`, `foundry`, `openai`, `gemini`, `grok`. |
+| `id` | body | string | No | Id of a saved connection. Its key is used when `apiKey` is empty. |
+| `apiKey` | body | string | No | The API key. It is used for this request only. |
+| `baseUrl` | body | string | No | For `claude`: gateway address. Limits: at most 300 characters. |
+| `region` | body | string | No | For `bedrock`: AWS region. Required. Limits: at most 200 characters. |
+| `resource` | body | string | No | For `foundry`: resource name. Required. Limits: at most 200 characters. |
+| `family` | body | string | No | For `foundry`: whether the deployment is a Claude model. Values: ``, `claude`, `other`. |
+
+```json
+{
+  "provider": "claude",
+  "id": "6f1c2a52-6f0e-4b5e-9d0c-0d8f6b1f2a10"
+}
+```
+
+| Status | Answer |
+| --- | --- |
+| 200 | `models` (at most 2000 objects with `id` and `name`) and `manual`. The key is never returned. |
+| 400 | A field is missing or not valid. `not_listed`: the service gave no list for this key and address. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web. |
+
+### `POST /api/shared-library/connections/organization-model`
+
+Chooses the model that the open organization reviews with, or none.
+
+Only an administrator can.
+
+It needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+| `integration` | body | string or null | **Yes** | Id of the connection, or null to choose none. |
+| `from` | body | integer or null | No | The `id` of the `organizationModel` you started from, so that a change by someone else is noticed. Null when there was none. Default: `null`. |
+
+```json
+{
+  "integration": "6f1c2a52-6f0e-4b5e-9d0c-0d8f6b1f2a10",
+  "from": null
+}
+```
+
+| Status | Answer |
+| --- | --- |
+| 200 | The same answer as GET /api/shared-library/connections. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web. |
+
+### `POST /api/shared-library/connections/web-model`
+
+Allows the web app to use the model of the open organization, or ends that.
+
+Only an administrator can.
+
+To allow it needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account. Ending it needs no such sign-in.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+| `allowed` | body | boolean | **Yes** | — |
+| `from` | body | integer or null | No | The `id` of the `organizationModel` that you allow, so that a change by someone else is noticed. Required to allow it. Default: `null`. |
+
+```json
+{
+  "allowed": true,
+  "from": 1
+}
+```
+
+| Status | Answer |
+| --- | --- |
+| 200 | The same answer as GET /api/shared-library/connections. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web. |
+
+### `GET /api/shared-library/connections/{id}/history`
+
+Lists who changed a model service of the open organization, and what they changed, newest first.
+
+Every member can read it. It reads from the team library.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Id of the connection. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | `id`, `name` and `entries` (each with `at`, `by`, `text`, `changes`, a list of `label`, `from`, `to`, and `onWeb`). |
+| 401 | Nobody is signed in. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: no organization is open. `library_outdated`: the team library cannot keep connections yet. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. |
+
+### `POST /api/shared-library/connections/{id}/default`
+
+Makes a model service the default of its provider.
+
+Only an administrator can.
+
+It needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Id of the connection. |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | The same answer as GET /api/shared-library/connections. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web. |
+
+### `DELETE /api/shared-library/connections/{id}`
+
+Removes a model service of the open organization.
+
+Its saved key ends with it. Only an administrator can.
+
+It needs a sign-in with GitHub of the last 8 hours that the server still has. Otherwise it answers `sign_in_again`: send it once more with the header `Authorization`: `Bearer` and the access token of a new sign-in with the same GitHub account.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Id of the connection. |
+| `organization` | query | string | **Yes** | Id of the open organization. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | The same answer as GET /api/shared-library/connections. |
+| 401 | Nobody is signed in. |
+| 403 | `forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says. |
+| 404 | `not_found`: the connection is no longer there. |
+| 409 | `organization_changed`: `organization` does not name the open one, or none is open. `changed_meanwhile`: someone else changed it first. `limit`: too many changes or connections. `paused`: GitHub does not confirm now that you are a member. |
+| 429 | `rate_limited`: too many requests. Wait before you try again. |
+| 503 | `access_unknown` or `library_unavailable`: the team library could not be reached. `sign_in_not_configured`: the library is not set up for these changes on the web. |
 
 ### `GET /auth/config`
 

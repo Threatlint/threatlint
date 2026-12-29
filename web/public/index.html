@@ -21,6 +21,7 @@
     <!-- 1. Identity: the launch secret of npm start first, so its one-time token leaves the address bar before anything else runs, then the sign-in helper and the profile, before anything that calls the server. -->
     <script src="/launch-secret.js" defer></script>
     <script src="/auth0-client.js" defer></script>
+    <script src="/sign-in-again.js" defer></script>
     <script src="/web-profile.js" defer></script>
     <script src="/role-controls.js" defer></script>
     <!-- 2. Vendor: Markdown and the sanitizer every Markdown view goes through. -->
@@ -56,7 +57,10 @@
     <script src="/management-github-access.js" defer></script>
     <script src="/management-models.js" defer></script>
     <script src="/management-connections.js" defer></script>
+    <script src="/management-integration-forms.js" defer></script>
     <script src="/management-integrations.js" defer></script>
+    <script src="/management-view-elements.js" defer></script>
+    <script src="/management-connection-view.js" defer></script>
     <script src="/management-tickets.js" defer></script>
     <script src="/management-pull-requests.js" defer></script>
     <script src="/management.js" defer></script>
@@ -3905,12 +3909,15 @@
                 <div class="management-card-heading">
                   <div>
                     <h2 id="integration-settings-title">Integrations</h2>
-                    <p class="subtle" id="integration-settings-about">
-                      Connect the tools your organization uses. Threatlint checks each connection
-                      before it is saved, and a saved secret is never shown again.
-                    </p>
                   </div>
                 </div>
+                <!-- The connections of the open organization where this page has others of its own:
+                     a second view of the parts below (management.js, management-view-elements.js). -->
+                <section id="shared-connections" class="shared-connections" hidden></section>
+                <p class="subtle" id="integration-settings-about">
+                  Connect the tools your organization uses. Threatlint checks each connection before
+                  it is saved, and a saved secret is never shown again.
+                </p>
                 <div class="management-scope" id="management-scope">
                   Connections are saved to this workspace. Secrets are never displayed.
                 </div>
@@ -3933,6 +3940,14 @@
                 <div id="management-connections" class="integration-groups" aria-live="polite">
                   <p class="subtle">Loading integrations…</p>
                 </div>
+                <section
+                  id="organization-removed"
+                  aria-labelledby="organization-removed-title"
+                  hidden
+                >
+                  <h3 id="organization-removed-title">Removed in the last 90 days</h3>
+                  <ul id="organization-removed-list" class="organization-removed"></ul>
+                </section>
                 <p class="form-error" id="management-connections-error" role="alert"></p>
                 <h3 id="aws-company-title" hidden>On this computer</h3>
                 <details class="aws-company" id="aws-company" hidden>
@@ -4048,10 +4063,7 @@
                   <p class="model-name" id="organization-model-name"></p>
                   <p class="model-line" id="organization-model-runs"></p>
                   <p class="model-line" id="organization-model-sent"></p>
-                  <p class="model-line" id="organization-model-elsewhere" hidden>
-                    Administrators change it in the Threatlint desktop app, in Settings →
-                    Integrations.
-                  </p>
+                  <p class="model-line" id="organization-model-web-use" hidden></p>
                   <div class="model-actions">
                     <button
                       class="button secondary"
@@ -4081,6 +4093,13 @@
                       hidden
                     >
                       Try again</button
+                    ><button
+                      class="button secondary"
+                      id="organization-model-allow"
+                      type="button"
+                      hidden
+                    >
+                      Allow it on the web</button
                     ><button class="text-button" id="organization-model-stop" type="button" hidden>
                       Stop using it on the web
                     </button>
@@ -4328,7 +4347,7 @@
                           ><small class="model-selected" aria-hidden="true">Selected</small></label
                         >
                       </fieldset>
-                      <details id="model-more">
+                      <details id="model-more" class="model-more">
                         <summary>More options</summary>
                         <div id="model-more-fields">
                           <div id="model-manual">
@@ -4718,7 +4737,7 @@
           </div>
         </div>
         <div id="management-connection-secrets"></div>
-        <div id="management-connection-model" hidden>
+        <div id="management-connection-model" class="management-connection-model" hidden>
           <div id="management-model-picker">
             <label for="management-model">Model</label>
             <div class="input-row">
@@ -4741,7 +4760,7 @@
               ><small class="model-selected" aria-hidden="true">Selected</small></label
             >
           </fieldset>
-          <details id="management-model-more">
+          <details id="management-model-more" class="model-more">
             <summary>More options</summary>
             <div id="management-model-more-fields">
               <div id="management-model-manual">
@@ -4808,6 +4827,29 @@
         <button class="icon-button close-dialog" type="button" aria-label="Close history">×</button>
       </div>
       <ol id="management-history-list" class="organization-history"></ol>
+    </dialog>
+    <dialog
+      id="sign-in-again-dialog"
+      class="dialog management-dialog"
+      aria-labelledby="sign-in-again-title"
+      aria-describedby="sign-in-again-about"
+    >
+      <div class="dialog-heading">
+        <h2 id="sign-in-again-title">Sign in again to continue.</h2>
+        <button class="icon-button close-dialog" type="button" aria-label="Close without a change">
+          ×
+        </button>
+      </div>
+      <p class="subtle" id="sign-in-again-about">
+        Nothing was changed yet. The sign-in opens in a small window. After it, only what you just
+        asked for is done.
+      </p>
+      <p class="form-error" id="sign-in-again-error" role="alert"></p>
+      <div class="dialog-footer">
+        <button class="button primary" id="sign-in-again-button" type="button" autofocus>
+          Sign in with GitHub
+        </button>
+      </div>
     </dialog>
     <dialog
       id="integration-connect-dialog"

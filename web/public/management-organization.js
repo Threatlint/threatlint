@@ -1,18 +1,26 @@
 'use strict';
 
-// The Integrations page while an organization is open: whose connections these are and who may
-// change them, the history of a connection, and the notice about a connection that goes to a new
-// place. Its model is management-models.js. The server answers all of it with the connections
-// (web/lib/routes/organization-integrations.cjs); management-connections.js hands every answer to
-// take(). While an organization is open but not read, or cannot be read, the page shows nothing of this
-// computer in its place. Without an organization the page is the person's own, as before.
-// management.js calls createOrganizationPanel once and passes, by name, every page global and
-// helper these functions use; no browser global but window is defined here (see
-// eslint.config.cjs). No answer holds a secret, so none is shown.
+// The Integrations page while an organization is open: whose connections these are and who may change
+// them, the history of a connection, also of one that was removed, and the notice about a connection that
+// goes to a new place. Its model is management-models.js. The server answers all of it with the
+// connections (web/lib/routes/organization-integrations.cjs); management-connections.js hands every
+// answer to take(). While an organization is open but not read, or cannot be read, the page shows nothing
+// of this computer in its place. Without an organization the page is the person's own, as before.
+// management-connection-view.js calls createOrganizationPanel once for each view and passes, by name,
+// every page global and helper these functions use. opened is the organization the view starts with, or
+// null; replacedByNote names what its note stands in place of, and receivedPlace is where Roles & access
+// says what a computer received, or null for a view that says nothing there. An answer with kinds is
+// about those kinds of connections only: the page offers what the answer says, and never asks which app
+// it is in. No browser global but window is defined here (see eslint.config.cjs). No answer holds a
+// secret, so none is shown.
 (window.ThreatlintManagement ||= {}).createOrganizationPanel = function createOrganizationPanel({
   $,
   document,
   profile,
+  path,
+  opened,
+  replacedByNote,
+  receivedPlace,
   state,
   api,
   node,
@@ -22,16 +30,15 @@
   providerFor,
   renderConnections,
 }) {
-  const CONNECTIONS = '/api/management/connections';
-  // Until the first answer the page knows the open organization from the profile, and may change nothing.
-  if (profile?.organization)
-    state.organization = { ...profile.organization, canChange: false, unread: true };
+  const CONNECTIONS = `${path}/connections`;
+  // Until the first answer the page knows only which organization is open, and may change nothing.
+  if (opened) state.organization = { ...opened, canChange: false, unread: true };
   const current = () => state.organization;
   /** Whether the person may change connections here: their own, or the organization's. */
   const mayChange = () => can('manageSettings') && current()?.canChange !== false;
-  /** path for a change; it names the organization this page shows, so it never lands in another. */
-  const placed = path =>
-    current() ? `${path}?organization=${encodeURIComponent(current().id)}` : path;
+  /** url for a change; it names the organization this page shows, so it never lands in another. */
+  const placed = url =>
+    current() ? `${url}?organization=${encodeURIComponent(current().id)}` : url;
 
   // ── Who and when ─────────────────────────────────────────────────────────────────────────────
 
@@ -42,7 +49,9 @@
       ? ''
       : ` on ${date.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`;
   }
-  const signed = (login, at) => `by ${personOf(login)}${dayOf(at)}`;
+  /** isFromWeb: the person made the change in the web app. */
+  const signed = (login, at, isFromWeb = false) =>
+    `by ${personOf(login)}${dayOf(at)}${isFromWeb ? ' in the web app' : ''}`;
 
   /** What a member sees of a connection besides its name: its fields, its secrets, who and when. */
   function factsOf(connection) {
@@ -61,9 +70,9 @@
 
   // ── The history of a connection ──────────────────────────────────────────────────────────────
 
-  function historyEntry({ at, by, text, changes = [] }) {
+  function historyEntry({ at, by, onWeb: isFromWeb, text, changes = [] }) {
     const entry = node('li');
-    entry.append(node('p', '', `${text} ${signed(by, at)}`));
+    entry.append(node('p', '', `${text} ${signed(by, at, isFromWeb)}`));
     const list = node('ul', 'small subtle');
     for (const { label, from, to } of changes)
       list.append(node('li', '', `${label}: ${from ? `${from} → ` : ''}${to || 'empty'}`));
@@ -82,16 +91,33 @@
       list.replaceChildren(node('li', 'form-error', error.message));
     }
   }
+  const historyButton = connection => button('History', () => openHistory(connection));
+  /** The connections that were removed lately, each with its history, as the answer lists them. */
+  function renderRemoved(removed) {
+    $('organization-removed').hidden = !removed.length;
+    $('organization-removed-list').replaceChildren(
+      ...removed.map(connection => {
+        const entry = node('li');
+        const { name, by, at, onWeb: isFromWeb } = connection;
+        const about = node('span');
+        about.append(node('strong', '', name), `, removed ${signed(by, at, isFromWeb)}`);
+        entry.append(about, historyButton(connection));
+        return entry;
+      }),
+    );
+  }
 
   // ── Whose connections these are ──────────────────────────────────────────────────────────────
 
-  function noteText({ name, canChange, localConnections: count }) {
+  function noteText({ name, canChange, kinds, localConnections: count }) {
     const own =
       count === 1
         ? '1 connection saved on this computer is your own: it is not listed here.'
         : `${count} connections saved on this computer are your own: they are not listed here.`;
     return [
-      `These are the connections of ${name}. Every member sees the same. Threatlint uses the ones for source control, Jira, Azure Boards and GitHub Issues, and the organization model, for everyone who can start work here. It does not use the others yet.`,
+      kinds
+        ? `These are the model services of ${name}. Every member sees the same. One of them can be the organization model.`
+        : `These are the connections of ${name}. Every member sees the same. Threatlint uses the ones for source control, Jira, Azure Boards and GitHub Issues, and the organization model, for everyone who can start work here. It does not use the others yet.`,
       canChange
         ? 'Administrators change them. A connection is not tested when it is saved.'
         : `Only an administrator of ${name} can change them.`,
@@ -164,8 +190,8 @@
   let changes = 0;
   let toldOf = '';
   async function showReceivedBy({ detail }) {
+    if (!receivedPlace) return;
     const { organization, member } = detail;
-    const place = $('organization-access-received');
     const usesConnections = member.role !== null && member.role !== 'viewer';
     const person = `${organization} ${member.githubId || member.login}`;
     if (usesConnections && person !== toldOf) return;
@@ -173,8 +199,8 @@
     const change = ++changes;
     const show = (...parts) => {
       if (change !== changes) return;
-      place.hidden = !parts.length;
-      place.replaceChildren(...parts);
+      receivedPlace.hidden = !parts.length;
+      receivedPlace.replaceChildren(...parts);
     };
     show();
     if (organization !== current()?.id || !member.login || usesConnections) return;
@@ -213,18 +239,19 @@
 
   /** Shows text about the open organization in place of what is said of this computer's connections. */
   function renderNote(text) {
-    for (const own of ['integration-settings-about', 'management-scope'])
-      $(own).hidden = Boolean(current());
+    for (const own of replacedByNote) $(own).hidden = Boolean(current());
     $('organization-note').hidden = !text;
     $('organization-note').textContent = text;
   }
   renderNote('');
-  // The organization's model as the last answer had it, so that General hears of a change only.
+  // The organization's model and its use on the web as the last answer had them, so that General hears
+  // of a change only.
   let modelTaken;
   function announceModel() {
     const { integration } = state.organizationModel || {};
     const { enabled, revision } = state.connections.find(({ id }) => id === integration) || {};
-    const taken = JSON.stringify([current()?.id, integration, enabled, revision]);
+    const allowed = state.webModel?.allowed;
+    const taken = JSON.stringify([current()?.id, integration, enabled, revision, allowed]);
     if (modelTaken !== undefined && modelTaken !== taken)
       document.dispatchEvent(new CustomEvent('threatlint:organization-model'));
     modelTaken = taken;
@@ -238,6 +265,7 @@
     renderNote(current() ? noteText(current()) : '');
     renderMoved();
     renderReceived();
+    renderRemoved((current() && answer.removed) || []);
     announceModel();
   }
 
@@ -246,11 +274,9 @@
     if (!current()?.unread) return;
     $('management-connections').replaceChildren();
     renderNote(
-      `${current().name} is open, but its connections could not be read. Your own are not shown or used meanwhile.`,
+      `${current().name} is open, but its connections could not be read.${replacedByNote.length ? ' Your own are not shown or used meanwhile.' : ''}`,
     );
   }
-
-  const historyButton = connection => button('History', () => openHistory(connection));
 
   return {
     ...{ take, readFailed, mayChange, placed, factsOf, historyButton, showReceivedBy },

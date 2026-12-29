@@ -66,6 +66,7 @@ GITHUB_SCRIPT_COPIES = {
 GITHUB_OWN_SCRIPTS = {
     "appsec_configuration.py",
     "create_issues.py",
+    "desktop-release.cjs",
     "main-release-notes.cjs",
     "post_pr_comment.py",
     "security_gate.py",

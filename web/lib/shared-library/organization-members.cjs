@@ -20,7 +20,7 @@
  *   { organization: { id, name }, role, canConfirm, members: [member], invitations?: [invitation],
  *     notice? }
  *   member      { githubId, login, name, role, via, invitation, addedBy, addedAt, accepted, paused, you,
- *                 confirmed }
+ *                 confirmed, confirmedBy, confirmedAt, confirmedOnWeb }
  *   invitation  { id, login, role, invitedBy, createdAt, expiresAt }
  *
  * role is the caller's own as the project has it now, which may be newer than the status's.
@@ -31,13 +31,15 @@
  * the linked GitHub organization, github-access.cjs) or null. Adding such a member makes the membership
  * a lasting one with the chosen role, accepted already. paused is true for one whom GitHub does not
  * confirm now, so that they have no access; null when that is not told: to anyone but an administrator.
- * confirmed is false for an accepted administrator or analyst whose role was given in the web app or made
- * higher, and that no administrator has confirmed: they cannot use the saved keys until one does
+ * confirmed is false for an accepted administrator or analyst whose role was made higher, or given without
+ * a confirmed administrator's own sign-in, and that no administrator has confirmed since: they cannot use the
+ * saved keys until one does
  * (deploy/supabase/organizations-contract.md §17). It is null where that is not told: for others to anyone
  * but an administrator, for somebody who has not accepted, and in a project without migration 0011.
- * canConfirm says whether the caller can: a confirmed administrator who was not added by GitHub, in the
- * desktop app. The web app confirms nobody, as its server could then give itself every key: confirms is
- * false there.
+ * confirmedBy, confirmedAt and confirmedOnWeb say who confirmed the role they have, when, and whether in the
+ * web app. They are null where that is not told: to anyone but an administrator, when nobody had to say it or
+ * the project's owner did, and in a project without migration 0013.
+ * canConfirm says whether the caller can: a confirmed administrator who was not added by GitHub.
  *
  * Every call names its organization and is refused 409 organization_changed unless that one is open
  * here. It runs in the session's queue, so nothing is switched under it. Refusals are HttpErrors by
@@ -78,15 +80,11 @@
  * this module from inside session.exclusive(): each waits for that queue.
  */
 const { line } = require('../data/library-model.cjs');
+const { raisedCode } = require('./change-and-read.cjs');
 const { SupabaseError } = require('./client.cjs');
 const { LOGIN, GITHUB_ID } = require('./github-sign-in.cjs');
 const { ORG_ID, ROLES } = require('./organization-state.cjs');
-const {
-  createOrganizationTurns,
-  raisedCode,
-  refusal,
-  signedOut,
-} = require('./organization-turns.cjs');
+const { createOrganizationTurns, refusal, signedOut } = require('./organization-turns.cjs');
 
 const FOUND_MS = 10 * 60_000;
 const MAX_FOUND = 20;
@@ -288,15 +286,14 @@ function endedNotice(row, before, after) {
 
 /**
  * session is createSharedSession's, client its Supabase client, organizations createOrganizations'
- * (active(), lostAccess() and pausedRefusal()), and lookup createGitHubLookup's. confirms is false in the
- * web app. onAccessChanged is told of every change (access-changes.cjs).
+ * (active(), lostAccess() and pausedRefusal()), and lookup createGitHubLookup's. onAccessChanged is told of
+ * every change (access-changes.cjs).
  */
 function createOrganizationMembers({
   session,
   client,
   organizations,
   lookup,
-  confirms = true,
   onAccessChanged = null,
   now = Date.now,
   log = message => console.error(message),
@@ -394,11 +391,17 @@ function createOrganizationMembers({
 
   const change = (turn, { send, shown, own }) => turn.change({ send, read: turn.list, shown, own });
 
-  /** The numbers of the members whose role waits to be confirmed, or null when that is not told. */
-  async function unconfirmed({ call }) {
+  /**
+   * { waiting: the numbers of the members whose role waits to be confirmed, confirmations: by number, who
+   * confirmed the others }, or null when that is not told.
+   */
+  async function readConfirmations({ call }) {
     try {
-      const { people } = await call('threatlint_unconfirmed_members');
-      return new Set(people.map(({ person }) => numberOf(person?.githubId)));
+      const { people, confirmed = [] } = await call('threatlint_unconfirmed_members');
+      return {
+        waiting: new Set(people.map(({ person }) => numberOf(person?.githubId))),
+        confirmations: new Map(confirmed.map(row => [numberOf(row.person?.githubId), row])),
+      };
     } catch (error) {
       // The list itself is there. A project without 0011 confirms nobody, and needs nobody confirmed.
       if (error?.code !== 'PGRST202') turns.sayFailed('reading whose role is not confirmed', error);
@@ -408,22 +411,26 @@ function createOrganizationMembers({
 
   async function answerOf(turn, { role, members, invitations }, notice = null) {
     const { open } = turn;
-    const waiting = await unconfirmed(turn);
+    const told = await readConfirmations(turn);
     const isTold = ({ accepted, githubId, you }) =>
-      waiting && accepted && githubId && (you || role === 'administrator');
-    const shown = members.map(row => ({
-      ...row,
-      confirmed: isTold(row) ? !waiting.has(row.githubId) : null,
-    }));
+      told && accepted && githubId && (you || role === 'administrator');
+    const confirmationOf = row => {
+      const isConfirmed = isTold(row) ? !told.waiting.has(row.githubId) : null;
+      const said = isConfirmed ? told.confirmations.get(row.githubId) : null;
+      return {
+        confirmed: isConfirmed,
+        confirmedBy: personOf(said?.by),
+        confirmedAt: timeOf(said?.at),
+        confirmedOnWeb: said ? said.app === 'web' : null,
+      };
+    };
+    const shown = members.map(row => ({ ...row, ...confirmationOf(row) }));
     const own = shown.find(({ you }) => you);
     return {
       organization: { id: open.id, name: open.name },
       role,
       canConfirm:
-        confirms &&
-        role === 'administrator' &&
-        own?.confirmed === true &&
-        own.via !== 'github_organization',
+        role === 'administrator' && own?.confirmed === true && own.via !== 'github_organization',
       members: shown,
       ...(invitations ? { invitations } : {}),
       ...(notice ? { notice } : {}),

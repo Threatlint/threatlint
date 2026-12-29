@@ -316,6 +316,7 @@ const PRODUCT_FILES = [
   'web/server.js',
   'web/web-server.cjs',
   'web/profile-worker.cjs',
+  '.github/scripts/desktop-release.cjs',
   '.github/scripts/main-release-notes.cjs',
 ];
 

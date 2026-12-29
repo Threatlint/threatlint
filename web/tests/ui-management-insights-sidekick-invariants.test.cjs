@@ -269,6 +269,67 @@ describe('Feature: Sidekick requests and downloads use the signed-in profile', (
   });
 });
 
+describe('Feature: an ID that a server answered names one run or job and no other address', () => {
+  const FOREIGN = '../../management/connections/c1/default?x=';
+  const ENCODED = '..%2F..%2Fmanagement%2Fconnections%2Fc1%2Fdefault%3Fx%3D';
+
+  it('Scenario: Given a run whose ID is a path to another route when its workbook is opened, its rows are read and it is deleted then each address stays below the runs', async () => {
+    const run = { id: FOREIGN, created_at: '2026-01-02T03:04:05Z', rows: 1 };
+    const page = sidekick({
+      routes: {
+        'GET /api/sidekick/runs?*': () => ({ runs: [run] }),
+        'GET /api/sidekick/runs/*': () => ({ rows: [] }),
+      },
+    });
+    await page.show('sk-reports', hasButton('Delete'));
+    page.buttonIn('sk-reports', 'Workbook').click();
+    assert.equal(
+      page.window.location.href,
+      `/api/sidekick/runs/${ENCODED}/workbook?_profile=user-1`,
+    );
+    page.requests.length = 0;
+    page.buttonIn('sk-reports', 'Rows').click();
+    await settle(3);
+    page.buttonIn('sk-reports', 'Delete').click();
+    await settle(3);
+    assert.deepEqual(
+      page.requests.slice(0, 2).map(({ method, url }) => `${method} ${url}`),
+      [
+        `GET /api/sidekick/runs/${ENCODED}/rows?repository=&limit=200`,
+        `DELETE /api/sidekick/runs/${ENCODED}`,
+      ],
+    );
+  });
+
+  it('Scenario: Given a job and its run whose IDs are paths to another route when the job is stopped, polled and its workbook is opened then each address stays below the jobs and the runs', async () => {
+    const page = sidekick({
+      routes: {
+        'POST /api/sidekick/jobs': () => ({ jobId: FOREIGN }),
+        'GET /api/sidekick/jobs/*': () => ({
+          state: 'done',
+          result: { rows: 1, failed: 0, runId: FOREIGN },
+        }),
+      },
+    });
+    await page.show('sk-vreports', hasButton('Generate vReport'));
+    page.buttonIn('sk-vreports', 'Generate vReport').click();
+    await settle(3);
+    page.requests.length = 0;
+    page.buttonIn('sk-vreports', 'Stop').click();
+    await settle(3);
+    await page.tick();
+    assert.deepEqual(
+      page.requests.map(({ method, url }) => `${method} ${url}`),
+      [`POST /api/sidekick/jobs/${ENCODED}/cancel`, `GET /api/sidekick/jobs/${ENCODED}`],
+    );
+    page.buttonIn('sk-vreports', 'Download workbook').click();
+    assert.equal(
+      page.window.location.href,
+      `/api/sidekick/runs/${ENCODED}/workbook?_profile=user-1`,
+    );
+  });
+});
+
 describe('Feature: destructive Sidekick actions ask first', () => {
   it(
     'Scenario: Given the confirmation is declined when a loadout is deleted then nothing is ' +

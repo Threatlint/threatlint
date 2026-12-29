@@ -175,9 +175,7 @@ describe('Feature: the owner keeps Supabase sign-ins away from the web app’s s
   for (const [file, promise] of [
     ['deploy/supabase/organizations-contract.md', /they open no key that is not allowed/],
     ['docs/web-app.md', /no other saved key/],
-    ['docs/web-app.md', /Nothing in the web app can allow it/],
-    ['docs/shared-library.md', /and no other of the organization/],
-    ['docs/shared-library.md', /nobody who breaks into its server can open your keys/],
+    ['docs/web-app.md', /cannot allow it by itself/],
   ])
     it(`Scenario: Given ${file}, when it promises ${promise}, then it names the condition there`, () => {
       const lines = read(file).split('\n');

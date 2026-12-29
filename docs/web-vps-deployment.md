@@ -105,7 +105,7 @@ sudo systemctl status threatlint-web --no-pager
 curl --fail --header 'Host: app.threatlint.dev' http://127.0.0.1:3000/healthz
 ```
 
-With a database configured, `/healthz` answers `{"status":"ok","database":"ok","documents":"ok"}`; a 503 with `"database":"unavailable"` means the gateway cannot reach PostgreSQL. The unit runs the gateway on the host with Docker CLI access. The application runs each user's Workbench in its own restricted container. Gateway state is stored in `/var/lib/threatlint-web`; profile data remains in named Docker volumes. Logs are available through `journalctl -u threatlint-web`.
+With a database configured, `/healthz` answers `{"status":"ok","database":"ok","documents":"ok"}`; a 503 with `"database":"unavailable"` means the gateway cannot reach PostgreSQL. The unit runs the gateway on the host with Docker CLI access, and with `LimitCORE=0`: a crash writes no memory, which can hold keys, to the disk. The application runs each user's Workbench in its own restricted container. Gateway state is stored in `/var/lib/threatlint-web`; profile data remains in named Docker volumes. Logs are available through `journalctl -u threatlint-web`.
 
 ## Configure DNS and HTTPS
 
@@ -204,7 +204,7 @@ Verify the deployed release through the public hostname:
 2. Complete a real permitted-provider sign-in. Confirm the root callback returns to the Workbench, the authenticated session is established and a profile container starts.
 3. Save a model preference. Sign out, confirm the session endpoint returns 401, then sign back in and confirm the same profile restores it. Repeat in another browser to verify server persistence.
 4. For a configured company, use `/c/<slug>/login` with a real member. Confirm its profile settings are separate from personal sign-in and from another organization. Confirm a nonmember cannot enter that company profile.
-5. Confirm a second user does not inherit the first user's settings, reports or running jobs, and that WebSocket activities function through HTTPS.
+5. Confirm a second user does not inherit the first user's settings, reports or running jobs, and that WebSocket activities function through HTTPS: the status at the top reads **Connected**. Download a report of your own as a PDF.
 6. With two members of the same company, finish a review as each. Within a minute, confirm each sees both reports and their findings on the **Findings** page, with the owner shown and their own marked **Yours**, and that each can download the other's PDF. Confirm a member of another company, and a personal sign-in, see neither.
 7. Restart the gateway and repeat the settings and report library checks to verify state, database and volume persistence.
 
@@ -287,6 +287,17 @@ sudo git -C /opt/threatlint/current fetch origin main
 sudo bash -c 'bash <(git -C /opt/threatlint/current show <commit>:scripts/update-app-server.sh) <commit>'
 ```
 
+The script does not install the systemd unit. When a release changes `deploy/threatlint-web.service`, copy it after the update:
+
+```sh
+sudo install -o root -g root -m 0644 /opt/threatlint/current/deploy/threatlint-web.service /etc/systemd/system/threatlint-web.service
+sudo systemctl daemon-reload
+sudo systemctl restart threatlint-web
+systemctl show threatlint-web -p LimitCORE   # LimitCORE=0
+```
+
+Without the script, the steps by hand are:
+
 ```sh
 sudo systemctl stop threatlint-web
 sudo git -C /opt/threatlint/current status --short   # must print nothing
@@ -297,6 +308,8 @@ sudo docker build -f /opt/threatlint/current/Dockerfile.web -t threatlint-profil
 sudo systemctl start threatlint-web
 curl --fail --header 'Host: app.threatlint.dev' http://127.0.0.1:3000/healthz
 ```
+
+A restart drops the sign-ins that [changes by an administrator](web-app.md#changes-by-an-administrator) need: each administrator is asked once to sign in again. The project gets [migration 0013 and its functions](../deploy/supabase/README.md#an-administrators-changes-in-the-web-app-migration-0013) only after the server runs a release that has them. To go back to a release from before 0013, first apply migration 0012 again as that section says, then update the server.
 
 Back up `/var/lib/threatlint-web`, `/etc/threatlint-web`, the PostgreSQL database (`pg_dump`, see [`deploy/postgres/README.md`](../deploy/postgres/README.md#back-up-and-restore)) and all profile volumes together while the service is stopped. The database's integration settings need the key files in `/var/lib/threatlint-web`: restore both from the same backup. A state directory restored alone from an older backup is refused at the next start for every record file that differs from the imported one, whether or not the copy kept its file times. Schema migrations run when the new release starts and only add tables, columns and indexes, so the update script's rollback to a previous release with PostgreSQL support needs no database change. A rollback to a release without PostgreSQL support (the first update that adds `THREATLINT_DATABASE_URL`) runs from the files in `/var/lib/threatlint-web` as they were at the import and keeps its changes there; when the database release is deployed again, it refuses to start and names the records whose files changed. If their database copies did not change, its message gives a code: write it into `/var/lib/threatlint-web/documents-reimport` to confirm that the gateway ran from those files, and the next start imports them again. Otherwise choose a copy of each record ([files changed after the import](../deploy/postgres/README.md#files-changed-after-the-import)). Preserve `THREATLINT_PROFILE_NAMESPACE`, identity-to-profile mappings and organization IDs when restoring. Do not prune profile volumes as deployment cleanup. Restore to the same public origin and repeat the live sign-in and persistence checks before reopening access.
 

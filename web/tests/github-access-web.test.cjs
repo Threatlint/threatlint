@@ -145,7 +145,7 @@ describe('Feature: the web app’s entrance of the GitHub access service', () =>
     ])
       assert.deepEqual(said(await connect(change)), NOT_A_TICKET);
     assert.equal(github.calls.length, calls);
-    assert.deepEqual(database.argsOf('svc_github_connect'), []);
+    assert.deepEqual(database.argsOf('svc_web_github_connect'), []);
     // Only the three default tickets that a change replaced are left.
     assert.equal(database.tickets.size, 3);
   });
@@ -170,8 +170,18 @@ describe('Feature: the web app’s entrance of the GitHub access service', () =>
       SIGN_IN_AGAIN,
     );
     assert.equal(github.calls.length, 0);
-    assert.deepEqual(database.argsOf('svc_github_connect'), []);
+    assert.deepEqual(database.argsOf('svc_web_github_connect'), []);
     assert.equal((await connect()).status, 200);
+  });
+
+  it('Scenario: Given a project without migration 0013, when an owner connects, then the missing function is told as it is, and one that every request needs is still an outage', async () => {
+    const { connect, database } = await webProject();
+    const message = 'Could not find the function';
+    const missing = () => refusal(404, 'PGRST202', message);
+    database.rpc.threatlint_svc_web_github_connect = missing;
+    assert.deepEqual(await connect(), { status: 404, body: { code: 'PGRST202', message } });
+    database.rpc.threatlint_svc_github_ticket = missing;
+    assert.equal((await connect()).status, 503);
   });
 
   it('Scenario: Given a gateway without the settings of its sign-in, or a tenant that does not answer, when someone connects, then it says so, and checks go on', async () => {

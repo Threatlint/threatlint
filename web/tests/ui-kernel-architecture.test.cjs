@@ -13,7 +13,10 @@
 // every place a script sets href, src, poster, srcset, formAction or ping, sets one with
 // setAttribute or Object.assign, opens a window or moves location is listed in URL_SINKS for its
 // file with why its URL is safe, so a problem names the file and line of a new sink. A step that
-// moves a sink or a request edits the table in the same commit.
+// moves a sink or a request edits the table in the same commit. Which app: only web-profile.js asks
+// whether this is the web app or the desktop app, in whatever way (webQuestions()); every other script
+// takes what the page can do from the server's answers, but for the lines WEB_QUESTIONS counts (rule
+// R5; R1 to R4, the same for the server, are in architecture.test.cjs).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -912,6 +915,144 @@ describe('Feature: every URL a script sets is listed with why it is safe', () =>
     assert.deepEqual(urlSinkProblems({ 'a.js': '' }, inventory), [
       'URL_SINKS lists a.js: link.href = checkedHttpsUrl(value) once more than a.js holds it: ' +
         'remove it',
+    ]);
+  });
+});
+
+/** The script that knows which app it is in. */
+const PROFILE = 'web-profile.js';
+const TRANSPORT = 'how to reach this app, or its sign-in';
+const OFFER = 'what this app offers or says, which the server is to answer';
+/** Lines outside PROFILE that ask which app this is, by file, and why. A number may only get smaller. */
+const WEB_QUESTIONS = {
+  'app.js': { count: 7, why: `${TRANSPORT}, and ${OFFER}` },
+  'auth0-client.js': { count: 1, why: TRANSPORT },
+  'aws-sign-in.js': { count: 2, why: OFFER },
+  'desktop-start.js': { count: 1, why: TRANSPORT },
+  'insights.js': { count: 2, why: OFFER },
+  'launch-secret.js': { count: 1, why: TRANSPORT },
+  'management-github-access.js': { count: 1, why: TRANSPORT },
+  'management-integrations.js': { count: 2, why: OFFER },
+  'management.js': { count: 2, why: `${TRANSPORT}, and whose connections the page has` },
+  'model-settings.js': { count: 5, why: OFFER },
+  'organization-decisions.js': { count: 1, why: OFFER },
+  'platform-controls.js': { count: 2, why: TRANSPORT },
+  'review-source.js': { count: 1, why: TRANSPORT },
+  'runtime-request.js': { count: 1, why: OFFER },
+  'scan-import.js': { count: 1, why: OFFER },
+  'shared-library.js': { count: 9, why: `${TRANSPORT}, and ${OFFER}` },
+  'shared-organizations.js': { count: 16, why: `${TRANSPORT}, and ${OFFER}` },
+  'sources-page.js': { count: 1, why: OFFER },
+  'workbench-reports.js': { count: 11, why: OFFER },
+};
+
+const PROFILES = new Set(['profile', 'ThreatlintProfile']);
+
+/** Whether an expression is the profile, by its name; one with a fallback (profile || {}) too. */
+function isProfile(node) {
+  if (node?.type === 'ChainExpression') return isProfile(node.expression);
+  if (node?.type === 'LogicalExpression') return isProfile(node.left);
+  return PROFILES.has(node?.type === 'Identifier' ? node.name : staticName(node));
+}
+
+/** What a pattern takes apart, as [pattern, whether that is the profile], or null. */
+function takenApart(node) {
+  if (node.type === 'VariableDeclarator') return [node.id, isProfile(node.init)];
+  if (node.type === 'AssignmentExpression' || node.type === 'AssignmentPattern')
+    return [node.left, isProfile(node.right)];
+  if (node.type !== 'Property') return null;
+  const pattern = node.value.type === 'AssignmentPattern' ? node.value.left : node.value;
+  return [pattern, !node.computed && PROFILES.has(node.key.name ?? node.key.value)];
+}
+
+/** Whether a node uses one of the names that scripts give to profile.web: web() and onWeb. */
+function isOtherName(node, parent) {
+  if (node.type === 'CallExpression')
+    return node.callee.type === 'Identifier' && node.callee.name === 'web';
+  const isDeclared = parent?.type === 'VariableDeclarator' && parent.id === node;
+  return node.name === 'onWeb' && !isDeclared && isReference(node, parent);
+}
+
+/**
+ * The lines on which a script asks which app it is in, in one of these ways:
+ * - web of a profile: profile.web, ThreatlintProfile?.web, or web taken out of either by a pattern, as
+ *   in const { web } = profile; and the other names of it (isOtherName())
+ * - profile.organization, which only the desktop app has, on a line without webOrganization
+ * - threatlintDesktop, which only the window of the desktop app has
+ */
+function webQuestions(source) {
+  const lines = new Set();
+  const organizations = new Set();
+  const inBoth = new Set();
+  walk(parse(source), (node, ancestors) => {
+    const name = staticName(node);
+    const line = node.property?.loc.start.line;
+    if (name === 'threatlintDesktop' || (name === 'web' && isProfile(node.object))) lines.add(line);
+    if (name === 'organization' && isProfile(node.object)) organizations.add(line);
+    if (name === 'webOrganization') inBoth.add(line);
+    if (isOtherName(node, ancestors.at(-1))) lines.add(node.loc.start.line);
+    const [pattern, ofProfile] = takenApart(node) ?? [];
+    if (!ofProfile || pattern.type !== 'ObjectPattern') return;
+    for (const { type, computed, key } of pattern.properties)
+      if (type === 'Property' && !computed && (key.name ?? key.value) === 'web')
+        lines.add(key.loc.start.line);
+  });
+  for (const line of organizations) if (!inBoth.has(line)) lines.add(line);
+  return [...lines].sort((a, b) => a - b);
+}
+
+/** The files of { file: source } that ask more or less often than the table says. */
+function webQuestionProblems(sources, table = WEB_QUESTIONS) {
+  const files = new Set([...Object.keys(sources), ...Object.keys(table)]);
+  return [...files]
+    .filter(file => file !== PROFILE)
+    .map(file => ({ file, lines: webQuestions(sources[file] ?? ''), entry: table[file] }))
+    .filter(({ lines, entry }) => lines.length !== (entry?.count ?? 0))
+    .map(
+      ({ file, lines, entry }) =>
+        `${file} asks for the app on ${lines.length} line(s) (${lines.join(', ')}), ` +
+        `WEB_QUESTIONS says ${entry?.count ?? 0}`,
+    );
+}
+
+describe('Feature: a page asks what it can do, not which app it is in', () => {
+  it('Scenario: Given every script in web/public, when parsed, then only web-profile.js and the counted lines of WEB_QUESTIONS ask which app this is, each with a reason', () => {
+    const sources = Object.fromEntries(scripts().map(file => [file, read(file)]));
+    assert.deepEqual(webQuestionProblems(sources), []);
+    assert.ok(webQuestions(read(PROFILE)).length, `${PROFILE} still says which app it is`);
+    for (const [file, { why }] of Object.entries(WEB_QUESTIONS)) assert.ok(why, `${file} says why`);
+  });
+
+  it('Scenario: Given a new question, one that is gone, and web of something else, when compared with a table, then the first two are reported', () => {
+    const table = { 'b.js': { count: 1, why: 'x' }, 'c.js': { count: 1, why: 'x' } };
+    const taken = [
+      'const { web } = profile;',
+      'const { storage, web: isWeb = false } = window.ThreatlintProfile || {};',
+      '({ web } = window?.ThreatlintProfile);',
+      'const show = ({ profile: { web } }) => web;',
+      'const { web: other } = status, { webOrganization } = profile, { [web]: x } = profile;',
+    ];
+    const others = [
+      'const open = () => profile?.organization ?? profile?.webOrganization; // profile.organization',
+      'if (web()) x();',
+      'const text = onWeb ? a : b;',
+      'const desktops = window.ThreatlintProfile?.organization;',
+      'if (window.threatlintDesktop) x();',
+      'status.organization.name; page.web(); ({ onWeb: 1 });',
+    ];
+    const sources = {
+      'a.js': 'if (profile?.web) x();\nconst web = () => window.ThreatlintProfile?.web === true;',
+      'b.js': 'if (!profile.web) x();',
+      'c.js': 'status.web.allowed; profile.webOrganization; // profile.web',
+      'd.js': taken.join('\n'),
+      'e.js': others.join('\n'),
+      [PROFILE]: 'profile.web = true;',
+    };
+    assert.deepEqual(webQuestionProblems(sources, table), [
+      'a.js asks for the app on 2 line(s) (1, 2), WEB_QUESTIONS says 0',
+      'c.js asks for the app on 0 line(s) (), WEB_QUESTIONS says 1',
+      'd.js asks for the app on 4 line(s) (1, 2, 3, 4), WEB_QUESTIONS says 0',
+      'e.js asks for the app on 4 line(s) (2, 3, 4, 5), WEB_QUESTIONS says 0',
     ]);
   });
 });

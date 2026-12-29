@@ -415,14 +415,16 @@ function workbenchCsp() {
 }
 
 /**
- * The gateway CSP, read from web-server.cjs's source with the stand-in tenant: createWebApp builds
+ * The gateway CSP, read from web-server.cjs's source with the stand-in tenant and host: createWebApp builds
  * it inside the function, and starting the gateway is out of bounds for this proof. Fails loudly
  * when the template moves.
  */
 function gatewayCsp(source = fs.readFileSync(path.join(WEB, 'web-server.cjs'), 'utf8')) {
   const match = /const csp = `(default-src [^`]*)`;/.exec(source);
   if (!match) throw new Error('web-server.cjs no longer builds its CSP as `const csp = `...``');
-  const csp = match[1].replaceAll('${tenantOrigin}', `https://${TENANT}`);
+  const csp = match[1]
+    .replaceAll('${tenantOrigin}', `https://${TENANT}`)
+    .replaceAll('${socketOrigin}', ORIGIN.replace('http', 'ws'));
   if (csp.includes('${')) throw new Error(`the gateway CSP names another value: ${csp}`);
   return csp;
 }

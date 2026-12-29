@@ -131,6 +131,13 @@ function refusal(message, status, code) {
   return Object.assign(new HttpError(message, status), { code });
 }
 
+/**
+ * On the web a change needs the person's own sign-in of the last hours: 403 and not 401, as the session goes
+ * on and the page must not leave for the sign-in page.
+ */
+const signInToChange = (message = 'Sign in again to continue.') =>
+  refusal(message, 403, 'sign_in_again');
+
 /** The refusal of a call that the project refused as a stranger's, once lostAccess() answered 'kept'. */
 const confirmedAgain = () =>
   refusal('Your access was confirmed again just now. Try again.', 503, 'library_unavailable');
@@ -216,7 +223,7 @@ function organizationFailure(error, { step = '', name = null, login = null } = {
         );
       if (isNotConfirmed(error))
         return refusal(
-          `Your access to ${org} has to be confirmed first. An administrator of ${org} does that in the Threatlint desktop app, in Settings → Access.`,
+          `Your access to ${org} has to be confirmed first. Another administrator of ${org} does that in Settings → Access.`,
           403,
           'not_confirmed',
         );
@@ -268,6 +275,14 @@ function organizationFailure(error, { step = '', name = null, login = null } = {
       );
     case 'suspended':
       return refusal(suspendedText(Org), 409, 'suspended');
+    case 'sign_in_again':
+      return signInToChange();
+    case 'sign_in_not_configured':
+      return refusal(
+        'This project is not set up to change organizations on the web. Ask the library owner.',
+        503,
+        'sign_in_not_configured',
+      );
   }
   return refusal(UNAVAILABLE, 503, 'library_unavailable');
 }
@@ -700,7 +715,10 @@ function createOrganizations({
     return entry;
   }
 
-  /** Opens org at the project; the entry it answers. The project's lastOrgId says that it is open. */
+  /**
+   * Opens org at the project; the entry it answers. When the answer is lost, the project's lastOrgId says
+   * whether it is open. The web app never sets that (0012), so there the step fails and can be repeated.
+   */
   async function openAtProject(turn, org) {
     const row = await answered(
       turn,
@@ -1083,6 +1101,7 @@ module.exports = {
   createOrganizations,
   organizationFailure,
   confirmedAgain,
+  signInToChange,
   suspendedText,
   isNamed,
   ORGANIZATION_TIMINGS: TIMINGS,

@@ -148,11 +148,11 @@ describe('Feature: the static Content-Types that nginx compresses are pinned', (
  */
 const RESPONSE_CALLS = {
   'web-server.cjs': {
-    'return res.redirect(SIGN_IN_PAGES.get(error.code));':
-      'redirect: one of the fixed locations in SIGN_IN_PAGES, Express escapes it into a fixed body',
     "Boolean(headers.accept?.includes('text/html'));":
       'not a response: reads the Accept header, to tell a page load from a request of a page',
     "return res.redirect('/login');":
+      'redirect: a fixed location, Express escapes it into a fixed body',
+    "if (shared && SIGN_IN_CODES.has(error.code) && isPageLoad(req)) return res.redirect('/login');":
       'redirect: a fixed location, Express escapes it into a fixed body',
     'if (tokenHash) void sets?.end(tokenHash);':
       'not a response: closes the organization modules of a browser session that ended',
@@ -175,17 +175,12 @@ const RESPONSE_CALLS = {
       'profile-worker.cjs running server.js, so its HTML answers are the ones listed here; the ' +
       'gateway adds only its fixed security headers',
   },
-  'server.js': {
-    "res.sendFile(path.join(__dirname, 'node_modules/marked/lib/marked.umd.js'), SEND_FILE),":
-      'static file (script)',
-    "res.sendFile(path.join(__dirname, 'node_modules/dompurify/dist/purify.min.js'), SEND_FILE),":
-      'static file (script)',
-    "app.use(route, express.static(path.join(__dirname, 'node_modules/swagger-ui-dist', file)));":
-      'static files (script and stylesheet)',
-    "app.use(express.static(path.join(__dirname, 'public')));":
+  'lib/routes/page-files.cjs': {
+    "app.use(route, express.static(path.join(webRoot, 'node_modules', file)));":
+      'static files (scripts and a stylesheet)',
+    "app.use(express.static(path.join(webRoot, 'public')));":
       'static files: index.html, login.html and their assets',
-    "res.sendFile(path.join(__dirname, 'public/index.html'), SEND_FILE),":
-      'static file: index.html',
+    "return res.type('html').send(page);": 'static file: index.html',
   },
   'lib/gateway/account-routes.cjs': {
     'res.sendFile(': 'static file: the Auth0 SPA SDK',

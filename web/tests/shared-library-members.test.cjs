@@ -280,6 +280,9 @@ const gone = code => ({ status: 403, body: { code: '42501', message: `${code}: y
 const BUSY = Object.freeze({ status: 500, body: { code: '55P03', message: 'lock timeout' } });
 
 describe('Feature: who is in the organization', () => {
+  /** Of a member whom nobody had to confirm. */
+  const NOBODY = { confirmedBy: null, confirmedAt: null, confirmedOnWeb: null };
+
   it('Scenario: Given an administrator, when the list is read, then it holds everyone, the open invitations, numbers as text, and nothing of whose account a waiting person is', async t => {
     const context = await inAcme(t);
     const { project, acme, org } = context;
@@ -309,6 +312,7 @@ describe('Feature: who is in the organization', () => {
           paused: false,
           you: false,
           confirmed: true,
+          ...NOBODY,
         },
         {
           githubId: OCTOCAT.githubId,
@@ -322,6 +326,7 @@ describe('Feature: who is in the organization', () => {
           paused: false,
           you: true,
           confirmed: true,
+          ...NOBODY,
         },
         {
           githubId: null,
@@ -335,6 +340,7 @@ describe('Feature: who is in the organization', () => {
           paused: false,
           you: false,
           confirmed: null,
+          ...NOBODY,
         },
       ],
     );
@@ -410,6 +416,7 @@ describe('Feature: who is in the organization', () => {
       paused: null,
       you: true,
       confirmed: true,
+      ...NOBODY,
     });
     assert.deepEqual([members[1].githubId, members[1].login, members[1].via], [null, null, null]);
     failNext(context, MEMBERS, { status: 200, body: { members: 'none' } });
@@ -438,10 +445,15 @@ describe('Feature: an administrator confirms a role that was given in the web ap
     const context = await withBob(t);
     const before = done(await context.get(context.org));
     assert.deepEqual(confirmedIn(before), [true, [alice, true], [octocat, true], [bob, false]]);
-    for (let again = 0; again < 2; again++)
-      assert.deepEqual(confirmedIn(done(await context.confirm())), [
+    for (let again = 0; again < 2; again++) {
+      const after = done(await context.confirm());
+      assert.deepEqual(confirmedIn(after), [
         ...[true, [alice, true], [octocat, true], [bob, true]],
       ]);
+      const { confirmedBy, confirmedAt, confirmedOnWeb } = after.members.at(-1);
+      assert.deepEqual([confirmedBy.login, confirmedOnWeb], [octocat, false]);
+      assert.ok(Date.parse(confirmedAt));
+    }
     assert.deepEqual(
       callsOf(context, CONFIRM).map(({ body }) => body),
       Array(2).fill({

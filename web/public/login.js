@@ -17,7 +17,6 @@
     'organization-denied': invited
       ? 'That account isn’t a member of this organization.'
       : 'That account isn’t a member of this organization. Use your own workspace, or ask an administrator to invite you.',
-    full: 'All places on this server are in use. Try again shortly.',
   };
   const CREATION_DRAFT = 'threatlint.organization-create.v1';
   const EMAIL_INVITATIONS =

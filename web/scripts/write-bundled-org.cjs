@@ -15,7 +15,7 @@
  * The desktop app requires a sign-in, and every self-updating install takes the next release at its
  * next launch, so a release without a project would leave everybody at a login page they cannot get
  * past. So:
- * - SIGN_IN empty: with --require, as desktop-release.yml runs it, exit 1. Without it
+ * - SIGN_IN empty: with --require, as desktop-installers.yml runs it, exit 1. Without it
  *   (desktop-build.yml, whose builds are never published) a notice, exit 0, no file. The URL and key
  *   are not read.
  * - SIGN_IN anything but github: exit 1. email is the default and needs no file.

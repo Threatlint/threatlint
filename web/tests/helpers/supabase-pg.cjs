@@ -84,7 +84,7 @@
  *
  * Organizations (migration 0004, deploy/supabase/organizations-contract.md): supabaseDatabase(t,
  * { migrations: ['0001', '0002', '0003', '0004'] }) applies the listed migrations in order, then those
- * that came later (0005 to 0011), as a project of today has them, and the last one again. With
+ * that came later (0005 to 0013), as a project of today has them, and the last one again. With
  * later: false it stops at the list: for what a migration does by itself, or to a project that has
  * not got the next one yet, such as applying 0005 again, which 0009 refuses. Naming the migrations also stubs what 0004 relies on, as a project has it:
  * auth.identities (one row per sign-in provider of a user), auth.users' last_sign_in_at and metadata
@@ -320,7 +320,9 @@ after(async () => {
 });
 
 /** The migrations of organizations that came after 0004. */
-const LATER_MIGRATIONS = Object.freeze(['0005', '0006', '0007', '0008', '0009', '0010', '0011']);
+const LATER_MIGRATIONS = Object.freeze([
+  ...['0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013'],
+]);
 
 /** The listed migrations, and after 0004 also the later ones, unless later is false. */
 function withLater(migrations, later) {
@@ -429,6 +431,11 @@ function personRole(person, { anonymous = false, claims = {} } = {}) {
 
 /** The web gateway: SET LOCAL ROLE threatlint_gateway, with no JWT claims. */
 const GATEWAY_ROLE = Object.freeze({ role: 'threatlint_gateway', claims: null });
+/** An Edge Function of the project, with the project's secret key. */
+const SERVICE_ROLE = Object.freeze({
+  role: 'service_role',
+  claims: Object.freeze({ role: 'service_role' }),
+});
 /** A request without a token: PostgREST's anon role. */
 const ANON_ROLE = Object.freeze({ role: 'anon', claims: Object.freeze({ role: 'anon' }) });
 
@@ -1614,7 +1621,23 @@ async function supabaseProject(
   return project;
 }
 
+/** The createPool() of project-link.cjs on this database: its connections act as the web gateway. */
+const gatewayPools =
+  db =>
+  ({ onConnect, max }) => {
+    const { Pool } = require('pg');
+    return new Pool({
+      ...{ ...db.pool.options, max },
+      async onConnect(client) {
+        await onConnect(client);
+        // The test's login is the server's administrator.
+        await client.query('SET ROLE threatlint_gateway');
+      },
+    });
+  };
+
 module.exports = {
+  gatewayPools,
   supabaseDatabase,
   supabaseProject,
   loopbackUrl,
@@ -1638,6 +1661,7 @@ module.exports = {
   ORGANIZATION_ROLES,
   ORGANIZATIONS_STUB,
   GATEWAY_ROLE,
+  SERVICE_ROLE,
   ANON_ROLE,
   PROJECT_URL,
   PUBLISHABLE_KEY,

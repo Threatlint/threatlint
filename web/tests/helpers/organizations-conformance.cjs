@@ -1,13 +1,13 @@
 'use strict';
 
 /**
- * The contract of 0004 to 0011 as the desktop's clients meet it over HTTP, as one list of cases that
+ * The contract of 0004 to 0013 as the desktop's clients meet it over HTTP, as one list of cases that
  * runs against two projects: the one in memory (helpers/supabase-orgs-fake.cjs with
  * helpers/supabase-orgs-data-fake.cjs, helpers/supabase-orgs-decisions-fake.cjs,
- * helpers/supabase-orgs-github-fake.cjs, helpers/supabase-orgs-web-model-fake.cjs and
- * helpers/supabase-orgs-library-fake.cjs), always, and PostgreSQL with the real migrations behind
- * helpers/supabase-pg.cjs, when there is a database. The fakes are what the other organization tests
- * trust; this list keeps them honest.
+ * helpers/supabase-orgs-github-fake.cjs, helpers/supabase-orgs-web-model-fake.cjs,
+ * helpers/supabase-orgs-web-changes-fake.cjs and helpers/supabase-orgs-library-fake.cjs), always, and
+ * PostgreSQL with the real migrations behind helpers/supabase-pg.cjs, when there is a database. The
+ * fakes are what the other organization tests trust; this list keeps them honest.
  *
  *   runOrganizationsConformance({ describe, it, sides })   sides: { name, skip, start }, two of them
  *
@@ -37,14 +37,17 @@
  *                             what the project owner, or time, does
  *   stored(person, names)     the files are in Storage, one byte each, as person's uploads
  *   quietly(org, person, role)   sets a role without the rules of set_role
+ *   ownerConfirms(org, person, role)   the project owner confirms the role that a member has
  *   publishing(person, { outlasts }), busy(org)   another transaction holds the person's publish
  *                             lock, or the organization's row, until end() is called. outlasts tells
  *                             the project in memory to refuse at once what PostgreSQL refuses after 3 s
  *   counts()                  { <table>: rows } of the organizations' tables, for the transcript
  *   gatewayQuery(statement)   a statement of the web gateway's login: its rows, or it throws as pg does
+ *   web                       true when the web gateway is in the middle (below)
  *
  * Cases that say { web: true } run a second time with the web gateway in the middle: what an actor asks
- * is sent as project-link.cjs writes it, wherever the gateway has a function for it.
+ * is sent as project-link.cjs writes it, wherever the gateway has a function for it, and what needs the
+ * person's own sign-in as the credential service's entrance for the web asks once it has checked that.
  */
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -72,7 +75,11 @@ const {
   SKIP,
   BUCKET,
 } = require('./supabase-pg.cjs');
-const { statementOf, WEB_FUNCTIONS } = require('../../lib/web-organizations/project-link.cjs');
+const {
+  statementOf,
+  WEB_CHANGES,
+  WEB_FUNCTIONS,
+} = require('../../lib/web-organizations/project-link.cjs');
 const { publishedReport, finding } = require('./library-conformance.cjs');
 
 /** In nobody's organization, unless a case says so. */
@@ -308,6 +315,7 @@ async function memorySide(t) {
         });
     },
     quietly: async (org, person, role) => project.quietly(org, person, role),
+    ownerConfirms: async (org, person, role) => void project.member(org, person, role),
     publishing: async (person, options) => {
       const held = project.publishing(person, options);
       return { end: async () => held.end() };
@@ -467,6 +475,13 @@ async function postgresSide(t) {
          WHERE org_id = $1 AND github_id = $2 AND ended_at IS NULL`,
         [org.id, person.githubId, role],
       ),
+    ownerConfirms: (org, person, role) =>
+      db.query(
+        `INSERT INTO threatlint_private.confirmed_roles (membership_id, role)
+         SELECT id, role FROM threatlint_private.memberships
+         WHERE org_id = $1 AND github_id = $2 AND role = $3 AND ended_at IS NULL`,
+        [org.id, person.githubId, role],
+      ),
     publishing: person =>
       held("SELECT pg_advisory_xact_lock(hashtext('threatlint_publish'), hashtext($1))", [
         person.githubId,
@@ -544,11 +559,19 @@ async function postgresSide(t) {
 const MEMORY = Object.freeze({ name: 'in memory', skip: false, start: memorySide });
 const POSTGRES = Object.freeze({ name: 'on PostgreSQL', skip: SKIP, start: postgresSide });
 
+/** threatlint_svc_<name> for the person, whose sign-in an Edge Function has checked. */
+const asPerson = (side, { githubId }, name, args) =>
+  side.service(`svc_${name}`, {
+    ...{ p_actor: Number(githubId), p_org: args.p_org },
+    ...Object.fromEntries(WEB_CHANGES[name].map(key => [key, args[key] ?? null])),
+  });
+
 /** The side, with people who come through the web app: GitHub is asked for their name as they sign in. */
 const throughWeb = ({ name: where, skip, start }) => ({
   ...{ name: `${where}, through the web gateway`, skip },
   async start(t) {
     const side = await start(t);
+    side.web = true;
     const { as } = side;
     side.as = async person => {
       const actor = await as(person);
@@ -556,6 +579,10 @@ const throughWeb = ({ name: where, skip, start }) => ({
       const known = { p_login: person.login, p_name: person.name, p_fresh_at: await side.time() };
       actor.rpc = async (name, args = {}, options = {}) => {
         const [twin, given] = name === 'sync_me' ? ['sync_person', known] : [name, args];
+        if (Object.hasOwn(WEB_CHANGES, name)) {
+          const answer = await asPerson(side, person, name, args);
+          return answer.body === null ? { status: 204, body: undefined } : answer;
+        }
         if (!Object.hasOwn(WEB_FUNCTIONS, twin)) return rpc(name, args, options);
         let answer;
         try {
@@ -737,6 +764,9 @@ const ADMINISTRATORS_ONLY = [
   ...['set_organization_model', 'set_web_model', 'confirm_member'],
 ];
 // ── The cases: people, organizations, members and invitations ────────────────
+
+/** The lastOrgId of who opened org: none on the web, where the gateway only says who did (0012). */
+const openedLast = (side, org) => (side.web ? null : org.id);
 
 const CASES = [];
 /** One case: Given/when/then, and what it does on a side; web: also through the web gateway. */
@@ -975,7 +1005,7 @@ given(
     refused(await alice.rpc('leave_organization', place), 'last_admin');
     await octocat.ask('open_organization', place);
     await octocat.ask('open_organization', place);
-    assert.equal((await octocat.ask('sync_me')).lastOrgId, acme.id);
+    assert.equal((await octocat.ask('sync_me')).lastOrgId, openedLast(side, acme));
     assert.equal((await octocat.rpc('leave_organization', place)).status, 204);
     const after = await octocat.ask('sync_me');
     assert.deepEqual([after.organizations, after.lastOrgId], [[], null]);
@@ -2738,12 +2768,32 @@ given(
     assert.equal(await uses(dave), false);
     for (const person of [BOB_GITHUB, DAVE]) refused(await confirm(bob, person), 'forbidden');
     refused(await bob.rpc('set_web_model', { ...place, p_choice: 1 }), 'forbidden');
+    // Nor does she change where anything is sent; what changes nothing is answered.
+    const row = { ...place, p_integration: CONNECTION };
+    const connection = { p_connection: ANTHROPIC, p_secrets: { apiKey: SEALED } };
+    const configuring = [
+      ['save_integration', { ...row, ...connection, p_revision: 1 }],
+      ['save_integration', { ...row, ...connection, p_revision: 0, p_integration: OTHER }],
+      ['set_default_integration', row],
+      ['set_setting', { ...place, ...DATA_CALLS.set_setting }],
+      ['remove_integration', row],
+      ['set_organization_model', row],
+    ];
+    const kept = await side.snapshot();
+    for (const [name, args] of configuring) refused(await bob.rpc(name, args), 'forbidden');
+    assert.equal(
+      (await bob.ask('set_organization_model', { ...row, p_integration: null })).model,
+      null,
+    );
+    assert.deepEqual(await side.snapshot(), kept);
 
     refused(await confirm(alice, BOB_GITHUB, { p_role: 'analyst' }), 'conflict');
     refused(await confirm(alice, { githubId: '999' }), 'not_found');
     await confirm(alice, BOB_GITHUB, { p_role: 'administrator' });
     await confirm(alice, BOB_GITHUB);
     assert.equal(await uses(bob), true);
+    // Only the connections: PostgreSQL does not give the number of a refused setting or choice again.
+    for (const [name, args] of configuring.slice(0, 3)) await bob.ask(name, args);
     await confirm(bob, CAROL_GITHUB);
     assert.equal(await uses(carol), true);
     // Back to what he was confirmed for. Raised by Alice herself, he is confirmed after that.
@@ -2791,6 +2841,182 @@ given(
     await answered(BOB_GITHUB, false);
     await answered(BOB_GITHUB, true);
     assert.deepEqual(await waiting(), [octocat]);
+  },
+);
+
+given(
+  'an administrator who is signed in to the web app, when they change the connections and the model there, then it is as on the desktop, everybody reads which app it was, and nobody else can',
+  async side => {
+    const { alice, acme, octocat } = await acmeWith(side);
+    const bob = await join(side, alice, acme, BOB_GITHUB);
+    // Raised by the project's owner, whose word confirms nobody.
+    await side.quietly(acme, BOB_GITHUB, 'administrator');
+    const place = { p_org: acme.id };
+    const row = { ...place, p_integration: CONNECTION };
+    const web = async (name, args, person = ALICE_GITHUB) => {
+      const answer = await asPerson(side, person, name, { ...place, ...args });
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      return answer.body;
+    };
+    const saving = {
+      ...{ ...row, p_revision: 0, p_connection: ANTHROPIC, p_secrets: { apiKey: SEALED } },
+    };
+    await web('save_integration', saving);
+    await web('set_default_integration', row);
+    const { model } = await web('set_organization_model', row);
+    assert.equal((await web('allow_web_model', { p_choice: model.id })).allowed, true);
+    refused(await asPerson(side, ALICE_GITHUB, 'save_integration', saving), 'conflict');
+
+    const kept = await side.snapshot();
+    const calls = [
+      ['save_integration', { ...saving, p_revision: 1 }],
+      ['remove_integration', row],
+      ['set_default_integration', row],
+      ['set_organization_model', { ...row, p_integration: null }],
+      ['allow_web_model', { ...place, p_choice: model.id }],
+      ['confirm_member', { ...place, p_github_id: numberOf(BOB_GITHUB), p_role: 'administrator' }],
+    ];
+    for (const [name, args] of calls) {
+      for (const person of [BOB_GITHUB, OCTOCAT])
+        refused(await asPerson(side, person, name, args), 'forbidden');
+      refused(await asPerson(side, CAROL_GITHUB, name, args), 'not_member');
+      refused(await asPerson(side, { githubId: 0 }, name, args), 'not_signed_in');
+    }
+    const asked = { p_actor: numberOf(BOB_GITHUB), ...place };
+    refused(await side.service('svc_organization_state', asked), 'forbidden');
+    const using = { p_integration: CONNECTION, p_purpose: 'test' };
+    refused(await side.service('svc_use_integration', { ...asked, ...using }), 'forbidden');
+    assert.deepEqual(await side.snapshot(), kept);
+
+    const own = { ...asked, p_actor: numberOf(ALICE_GITHUB) };
+    assert.equal((await side.service('svc_organization_state', own)).body.role, 'administrator');
+    const { body: used } = await side.service('svc_use_integration', { ...own, ...using });
+    assert.deepEqual(used.secrets, { apiKey: SEALED });
+    assert.deepEqual((await alice.ask('received_secrets', place)).people, []);
+
+    await alice.ask('save_integration', { ...saving, p_revision: 1, p_secrets: {} });
+    await web('set_organization_model', { p_integration: null, p_from: model.id });
+    await web('remove_integration', row);
+    const { entries } = await octocat.ask('integration_history', row);
+    assert.deepEqual(
+      entries.map(({ kind, app }) => [kind, app]),
+      [
+        ['removed', 'web'],
+        ['secret_ended', 'web'],
+        ['organization_model_cleared', 'web'],
+        ['default_cleared', null],
+        ['saved', null],
+        ['web_model_allowed', 'web'],
+        ['organization_model_set', 'web'],
+        ['default_set', 'web'],
+        ['secret_set', 'web'],
+        ['saved', 'web'],
+      ],
+    );
+    const { removed } = await bob.ask('integrations', place);
+    assert.deepEqual(removed, [
+      {
+        ...{ id: CONNECTION, provider: ANTHROPIC.provider, name: ANTHROPIC.name },
+        ...{ by: { githubId: 1000001, login: 'alice-acme' }, at: entries[0].at, app: 'web' },
+      },
+    ]);
+  },
+);
+
+given(
+  'an administrator who is signed in to the web app, when they add, invite, raise and confirm people and connect a GitHub organization there, then whom the desktop would confirm is confirmed, by whom and where is told to administrators, and an unconfirmed one confirms nobody',
+  async side => {
+    const { alice, acme, octocat } = await acmeWith(side);
+    const place = { p_org: acme.id };
+    const web = async (name, args, person = ALICE_GITHUB) => {
+      const { status, body } = await asPerson(side, person, name, { ...place, ...args });
+      assert.equal(status, 200, JSON.stringify(body));
+      return body;
+    };
+    const adding = (person, p_role) => ({
+      ...{ p_github_id: numberOf(person), p_role, p_login: person.login, p_name: person.name },
+    });
+    const accept = async person => {
+      const actor = await side.as(person);
+      await actor.ask('sync_me');
+      await actor.ask('accept_organization', place);
+      return actor;
+    };
+    const told = async (actor = alice) => {
+      const { people, confirmed } = await actor.ask('unconfirmed_members', place);
+      const loginsOf = rows => rows?.map(({ person, app }) => [person.login, app ?? null]).sort();
+      return { waiting: loginsOf(people), confirmed: loginsOf(confirmed) };
+    };
+    await web('add_member', adding(BOB_GITHUB, 'analyst'));
+    await web('invite', { p_login: CAROL_GITHUB.login, p_role: 'analyst' });
+    await accept(BOB_GITHUB);
+    await accept(CAROL_GITHUB);
+    const before = {
+      waiting: [],
+      confirmed: [
+        ['bob-acme', 'web'],
+        ['carol-beta', 'web'],
+        ['octocat', null],
+      ],
+    };
+    assert.deepEqual(await told(), before);
+    assert.deepEqual(await told(octocat), { waiting: [], confirmed: undefined });
+
+    // A higher role is confirmed by a step of its own, as on the desktop.
+    const raised = { p_github_id: numberOf(OCTOCAT), p_role: 'administrator' };
+    assert.equal(await web('set_role', raised), null);
+    assert.deepEqual((await told()).waiting, [['octocat', null]]);
+    await web('add_member', adding(DAVE, 'analyst'), OCTOCAT);
+    await accept(DAVE);
+    assert.deepEqual((await told()).waiting, [
+      ['dave-acme', null],
+      ['octocat', null],
+    ]);
+    const confirming = p_role =>
+      asPerson(side, ALICE_GITHUB, 'confirm_member', { ...raised, ...place, p_role });
+    refused(await confirming(null), 'invalid');
+    refused(await confirming('analyst'), 'conflict');
+    assert.equal((await confirming('administrator')).status, 200);
+    assert.deepEqual(await told(), {
+      waiting: [['dave-acme', null]],
+      confirmed: [
+        ['bob-acme', 'web'],
+        ['carol-beta', 'web'],
+        ['octocat', 'web'],
+      ],
+    });
+
+    // The same is said of who joins through a GitHub organization that they connect with a ticket.
+    await removeMember(alice, acme, DAVE);
+    await side.gatewayQuery(
+      statementOf('github_ticket', ALICE_GITHUB.githubId, { p_action: 'connect', p_org: acme.id }),
+    );
+    const corp = connecting(ALICE_GITHUB, acme, { p_role: 'viewer' });
+    const connected = await side.service('svc_web_github_connect', corp);
+    assert.equal(connected.status, 200, JSON.stringify(connected.body));
+    await web('set_github_role', { p_role: 'analyst' });
+    // Somebody new, whose username is not known before they sign in: whoever was removed does not come
+    // back this way.
+    const joining = { githubId: '1000009', login: 'erin-acme' };
+    await record(side, await side.linkOf(acme), [[joining, true]]);
+    assert.deepEqual(await told(), {
+      waiting: [],
+      confirmed: [
+        [null, 'web'],
+        ['bob-acme', 'web'],
+        ['carol-beta', 'web'],
+        ['octocat', 'web'],
+      ],
+    });
+
+    // A lower role keeps the name. Whom the project's owner confirms after a change of the gateway's has none.
+    await web('set_role', { ...raised, p_role: 'analyst' });
+    for (const person of [BOB_GITHUB, CAROL_GITHUB, joining]) {
+      const raising = { ...place, p_github_id: numberOf(person), p_role: 'administrator' };
+      assert.equal((await throughGateway(side, ALICE_GITHUB, 'set_role', raising)).status, 200);
+      await side.ownerConfirms(acme, person, 'administrator');
+    }
+    assert.deepEqual(await told(), { waiting: [], confirmed: [['octocat', 'web']] });
   },
 );
 
@@ -3041,12 +3267,13 @@ const LABS = Object.freeze({ id: 9002, login: 'beta-labs', installation: 7002 })
 const numberOf = person => Number(person.githubId);
 
 /** GitHub proved to the Edge Function that person owns the GitHub organization; change edits the call. */
+const connecting = (person, org, change = {}, github = CORP) => ({
+  ...{ p_actor: numberOf(person), p_org: org.id, p_app: APP, p_role: 'administrator' },
+  ...{ p_installation: github.installation, p_github_org: github.id, p_login: github.login },
+  ...change,
+});
 const connect = (side, person, org, github = CORP, change = {}) =>
-  side.service('svc_github_connect', {
-    ...{ p_actor: numberOf(person), p_org: org.id, p_app: APP, p_role: 'administrator' },
-    ...{ p_installation: github.installation, p_github_org: github.id, p_login: github.login },
-    ...change,
-  });
+  side.service('svc_github_connect', connecting(person, org, change, github));
 /**
  * GitHub's answers about people, [person, member] each, as the Edge Function records them: read `ago`
  * ms before now; installation is more of what GitHub said of the App there, or null when it is unknown.
@@ -3501,7 +3728,7 @@ given(
     assert.equal((await alice.publish(acme, published)).status, 200);
     const file = fileName(acme, published);
     assert.equal((await octocat.download(file)).status, 200);
-    const active = [[acme.id], [], acme.id];
+    const active = [[acme.id], [], openedLast(side, acme)];
     const paused = [[], [acme.id], null];
     const over = [[], [], null];
     await side.later(59 * MINUTE);

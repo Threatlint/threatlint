@@ -190,12 +190,15 @@ function validateState(value) {
  *   accessEnded(req)                  that organization's name, for the request's own session once it has
  *                                     ended, or null. replace() forgets it: the person left by themselves
  *   forgetLoss(tokenHash)             the same for a browser that signs out: the next person there reads nothing
+ *   onSessionEnded(tokenHash, next)   is told of each session that ended before its time, once that is saved,
+ *                                     and of the one that replace() put in its place, or null
  */
 function createAuth({
   directory,
   sessionTtlMs = SESSION_TTL_MS,
   now = Date.now,
   documents: documentsAdapter,
+  onSessionEnded = () => {},
 } = {}) {
   if (typeof directory !== 'string' || !directory)
     throw new TypeError('An identity storage directory is required');
@@ -216,9 +219,14 @@ function createAuth({
     throw new Error('The identity store could not be read; original data was preserved');
   }
 
-  function persist(next) {
+  /** Saves next. In it the session `by`, if any, has the place of `replaced`. */
+  function persist(next, { replaced = null, by = null } = {}) {
     documents.write(file, `${JSON.stringify(next, null, 2)}\n`);
+    const before = state.sessions;
     state = next;
+    const left = new Set(next.sessions.map(session => session.tokenHash));
+    for (const { tokenHash: hash } of before)
+      if (!left.has(hash)) onSessionEnded(hash, hash === replaced ? by : null);
   }
   /** By token hash, the sessions replaced in the last minute: { next, userId, until }. */
   const successors = new Map();
@@ -229,6 +237,7 @@ function createAuth({
   function issue(user, identityExpiry, nextUsers, replacedHash = null) {
     const current = now();
     const token = crypto.randomBytes(32).toString('base64url');
+    const hash = tokenHash(token);
     const expiresAt = Math.min(identityExpiry, current + sessionTtlMs);
     const sessions = state.sessions.filter(
       item => item.expiresAt > current && item.tokenHash !== replacedHash,
@@ -236,15 +245,18 @@ function createAuth({
     // Bound active sessions per profile. Establishing a session retires the oldest excess sessions.
     const own = sessions.filter(item => item.userId === user.id);
     const retired = new Set(own.slice(0, Math.max(0, own.length - 19)).map(item => item.tokenHash));
-    persist({
-      version: 3,
-      users: nextUsers,
-      sessions: [
-        ...sessions.filter(item => !retired.has(item.tokenHash)),
-        { tokenHash: tokenHash(token), userId: user.id, expiresAt },
-      ],
-    });
-    return { user: publicUser(user), token, expiresAt };
+    persist(
+      {
+        version: 3,
+        users: nextUsers,
+        sessions: [
+          ...sessions.filter(item => !retired.has(item.tokenHash)),
+          { tokenHash: hash, userId: user.id, expiresAt },
+        ],
+      },
+      { replaced: replacedHash, by: hash },
+    );
+    return { user: publicUser(user), token, tokenHash: hash, expiresAt };
   }
   const userOf = ({ issuer, subject }, organizationId) =>
     state.users.find(
@@ -320,11 +332,11 @@ function createAuth({
       ...(metadata ? { company: metadata } : {}),
     };
     const issued = issue(user, live.session.expiresAt, usersWith(user), hash);
-    const next = tokenHash(issued.token);
+    const next = issued.tokenHash;
     for (const [old, { until }] of successors) if (until <= now()) successors.delete(old);
     successors.set(hash, { next, userId: live.user.id, until: now() + SUCCESSOR_MS });
     forgetLoss(hash);
-    return { ...issued, tokenHash: next };
+    return issued;
   }
   function successorOf(hash) {
     const successor = successors.get(hash);

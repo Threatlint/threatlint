@@ -111,6 +111,28 @@ describe('Feature: queries and transactions', () => {
     );
     assert.match(broken.state.released[0].message, /connection reset/);
   });
+
+  // pg-pool listens to a connection only while it is idle, and Node exits on an 'error' nobody hears.
+  for (const [what, run] of [
+    ['a transaction', db => db.transaction(client => client.query('SELECT 1'))],
+    ['the migrations', db => db.migrate()],
+  ])
+    it(`Scenario: Given ${what}, when the connection breaks in it, then the work fails, the error is heard, and the connection goes back without a listener left`, async () => {
+      const client = Object.assign(new EventEmitter(), {
+        async query(text) {
+          if (text === 'BEGIN') return { rows: [] };
+          const error = new Error('Connection terminated unexpectedly');
+          client.emit('error', error);
+          throw Object.assign(new Error('not queryable'), { cause: error });
+        },
+        release: error => client.released.push([error?.message, client.listenerCount('error')]),
+        released: [],
+      });
+      const db = createDatabase({ pool: { ...fakePool(), connect: async () => client } });
+      await assert.rejects(run(db), /not queryable/);
+      assert.equal(client.released.length, 1);
+      assert.equal(client.released[0][1], 0);
+    });
 });
 
 describe('Feature: migrations', () => {

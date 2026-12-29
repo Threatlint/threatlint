@@ -5,14 +5,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { METHODS, PAGE, SPEC, expected } = require('../scripts/http-api-reference.cjs');
+const { organizationRoutes, registered, webOrganizationRoutes } = require('./helpers/routes.cjs');
 const { startWorkbench } = require('./helpers/workbench.cjs');
 const { createDesktopAccess } = require('../lib/desktop-access.cjs');
 const { createMcpServer } = require('../lib/mcp.cjs');
 const permissions = require('../lib/permissions.cjs');
 const rbac = require('../lib/rbac.cjs');
-const {
-  registerOrganizationIntegrationRoutes,
-} = require('../lib/routes/organization-integrations.cjs');
 
 /**
  * Every /api route of the Workbench by the permission it needs. A * marks a route that uses a
@@ -340,26 +338,6 @@ const listed = routes =>
 const LISTED = listed(ROUTES);
 const key = ({ method, route }) => `${method} ${route}`;
 
-/** A route registered for every method answers all the rest with 405. */
-const EVERY_METHOD = 20;
-
-function registered(stack, mount = '') {
-  const found = new Set();
-  const walk = stack => {
-    for (const layer of stack) {
-      if (layer.route) {
-        const methods = Object.keys(layer.route.methods).map(name => name.toUpperCase());
-        const named = methods.length > EVERY_METHOD ? ['GET', 'POST', 'DELETE'] : methods;
-        for (const route of [layer.route.path].flat())
-          if (`${mount}${route}`.startsWith('/api'))
-            for (const method of named) found.add(`${method} ${mount}${route}`);
-      } else if (layer.handle?.stack) walk(layer.handle.stack);
-    }
-  };
-  walk(stack);
-  return found;
-}
-
 describe('Feature: one permission table for the desktop and the web', () => {
   it('Scenario: Given every /api route the Workbench registers, when compared with the list, then each is listed once with the permission the table answers', async t => {
     const { workbench } = await startWorkbench(t);
@@ -378,11 +356,7 @@ describe('Feature: one permission table for the desktop and the web', () => {
   });
 
   it('Scenario: Given the routes for the connections of the open organization, when compared with the lists, then each is there with the permission the table answers', () => {
-    const mounted = [];
-    registerOrganizationIntegrationRoutes(
-      { use: (mount, router) => mounted.push(...registered(router.stack, mount)) },
-      { configuration: {}, localConnections: async () => 0 },
-    );
+    const mounted = organizationRoutes();
     const every = [...LISTED, ...listed(ORGANIZATION_ROUTES)];
     assert.notEqual(mounted.length, 0);
     assert.deepEqual(
@@ -393,6 +367,26 @@ describe('Feature: one permission table for the desktop and the web', () => {
       assert.ok(mounted.includes(key(entry)), key(entry));
       assert.equal(permissions.requiredPermission(entry.method, entry.route), entry.permission);
     }
+  });
+
+  it('Scenario: Given the routes for the connections of an organization in the web app, when compared with the OpenAPI document, then each is described, a member may read and only an administrator may change', () => {
+    const { paths } = JSON.parse(fs.readFileSync(SPEC, 'utf8'));
+    const mounted = webOrganizationRoutes();
+    assert.notEqual(mounted.length, 0);
+    const described = Object.entries(paths)
+      .filter(([address]) => address.startsWith('/api/shared-library/connections'))
+      .flatMap(([address, item]) =>
+        METHODS.filter(method => item[method]).map(
+          method => `${method.toUpperCase()} ${address.replace(/\{(\w+)\}/g, ':$1')}`,
+        ),
+      );
+    assert.deepEqual(described.toSorted(), mounted.toSorted());
+    for (const [method, route] of mounted.map(each => each.split(' ')))
+      assert.equal(
+        permissions.requiredPermission(method, route),
+        method === 'GET' ? 'read' : 'manageSettings',
+        `${method} ${route}`,
+      );
   });
 
   it('Scenario: Given the OpenAPI document, when compared with the lists, then it describes each route once, with its permission and whether it uses a credential, and docs/http-api.md is made from it', () => {

@@ -76,8 +76,12 @@ function requiredPermission(method, pathname) {
     pathname === '/api/shared-library/organizations/delete'
   )
     return 'manageMembers';
-  // The web app's end of the organization's model there. Only the desktop app allows it.
-  if (pathname === '/api/shared-library/organizations/web-model/stop') return 'manageSettings';
+  // The web app's end of the organization's model there, and its changes of the organization's connections.
+  if (
+    pathname === '/api/shared-library/organizations/web-model/stop' ||
+    /^\/api\/shared-library\/connections(?:\/|$)/.test(pathname)
+  )
+    return 'manageSettings';
   if (PERSONAL_WRITES.some(route => route.test(pathname))) return 'read';
   if (verb === 'DELETE' && /^\/api\/conversations\/[^/]+$/.test(pathname)) return 'read';
   // Saving, testing, deleting and importing connections, and choosing a provider's default, change the

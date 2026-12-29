@@ -71,7 +71,7 @@
     // On the web the organization of the shared list is the company too.
     const organization = profile?.organization ?? profile?.webOrganization;
     $('management-scope').textContent = company
-      ? `Shared with ${company.name}. Administrators manage connections; analysts can work with findings.${profile.webOrganization ? ' Connections and reports on the web are separate from those of the desktop app. The model of the organization can be used here when an administrator allows it there.' : ''}`
+      ? `Shared with ${company.name}. Administrators manage connections; analysts can work with findings.${profile.webOrganization ? ' The connections below and the reports here are for the web app only. The model services above are the same in every Threatlint app.' : ''}`
       : 'Connections are saved in your workspace. Add separate named connections for each team or account.';
     $('management-access-scope').textContent = organization
       ? `You are ${ROLE_NAMES[state.access?.role] || 'a member'} in ${organization.name}. Your role is the same in the app and on the web.`

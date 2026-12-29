@@ -26,8 +26,11 @@
  *   POST /api/shared-library/members/confirm { organization, member, role }: an administrator says that
  *                                       this member, named by { githubId }, has the role the page shows.
  *                                       Only then can they use the organization's saved keys. 409
- *                                       changed_meanwhile (another role by now), 409 library_outdated. The
- *                                       web app does not have this route
+ *                                       changed_meanwhile (another role by now), 409 library_outdated
+ *
+ * On the web add, invite, role and confirm go with the person's own sign-in
+ * (../gateway/organization-routes.cjs): 403 sign_in_again without one of the last hours, and 503
+ * sign_in_not_configured when the project does not take it.
  *
  * member is { githubId } for someone whose number the list shows, or { login } for someone added by
  * number who has not accepted. Role and remove refuse 400 invalid_member, 404 not_found, 409
@@ -53,16 +56,11 @@ const MEMBERS = '/api/shared-library/members';
 
 /**
  * shared: the shared library (createSharedLibrary), or null when none is configured. sharedFor(req)
- * answers it instead where each request has a person of its own. confirms is false in the web app.
+ * answers it instead where each request has a person of its own.
  */
 function registerSharedMemberRoutes(
   app,
-  {
-    shared = null,
-    sharedFor = () => shared,
-    confirms = true,
-    log = message => console.error(message),
-  } = {},
+  { shared = null, sharedFor = () => shared, log = message => console.error(message) } = {},
 ) {
   const step = routeSteps(sharedFor, log);
   const route = (name, work) => app.post(`${MEMBERS}/${name}`, step(work));
@@ -88,10 +86,9 @@ function registerSharedMemberRoutes(
   route('remove', ({ organization, member }, req, shared) =>
     shared.members.remove({ organization, member }),
   );
-  if (confirms)
-    route('confirm', ({ organization, member, role }, req, shared) =>
-      shared.members.confirm({ organization, member, role }),
-    );
+  route('confirm', ({ organization, member, role }, req, shared) =>
+    shared.members.confirm({ organization, member, role }),
+  );
 }
 
 module.exports = { registerSharedMemberRoutes };

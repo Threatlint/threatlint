@@ -33,6 +33,9 @@
  * avit_writeback_discarded. A retry or discard refused before it starts answers only the asking page, with
  * avit_writeback_error naming the review.
  *
+ * A page that vanished without closing, for example when its computer lost the network, does not answer pings
+ * (a browser does by itself): its connection ends after two unanswered ones, like that of a closed page.
+ *
  * On the desktop a role that may only view can follow, list and stop its own page's work (ANY_ROLE) but not start or
  * steer anything: desktop-access.cjs decides. In a worker of the web gateway the gateway decided before the
  * connection was made.
@@ -44,6 +47,8 @@ const { scannerTool } = require('./scanner-runs.cjs');
 
 const MAX_PAYLOAD = 7 * 1024 * 1024;
 const MAX_TARGETS = 10;
+/** Two, as an answer may still wait to be read when the Workbench itself was busy for a while. */
+const MAX_UNANSWERED_PINGS = 2;
 
 /** The workspaces one run_pipeline reviews: sessionIds (2-10 distinct ids) or the single sessionId. */
 function pipelineTargets(message) {
@@ -205,7 +210,10 @@ function reviewSetActions(
  * needs it, as the cookie (desktop) or the launch query parameter (`npm start`). `access` (desktop-access.cjs)
  * refuses what the person's role may not do; it refuses nothing in a worker of the web gateway.
  */
-function attachSocket(server, { pipeline, conversations, avitRuns, scannerRuns, launch, access }) {
+function attachSocket(
+  server,
+  { pipeline, conversations, avitRuns, scannerRuns, launch, access, pingMs = 30_000 },
+) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   server.on('upgrade', (req, socket, head) => {
     if (!localRequest(req, server, { launch, upgrade: true })) {
@@ -417,6 +425,18 @@ function attachSocket(server, { pipeline, conversations, avitRuns, scannerRuns, 
     };
     ws.on('error', disconnect);
     ws.on('close', disconnect);
+
+    let unanswered = 0;
+    ws.on('pong', () => {
+      unanswered = 0;
+    });
+    const pings = setInterval(() => {
+      if (unanswered >= MAX_UNANSWERED_PINGS) return ws.terminate();
+      unanswered++;
+      ws.ping();
+    }, pingMs);
+    pings.unref();
+    ws.on('close', () => clearInterval(pings));
   });
   return wss;
 }

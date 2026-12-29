@@ -900,9 +900,7 @@
             : 'Pull finished. Issues are saved in the inbox.';
     }
   }
-  function providerFor(id) {
-    return state.providers.find(p => p.id === id) || fallbackProviders.find(p => p.id === id);
-  }
+  const providerFor = id => pageView.providerFor(id);
   const { trackerConnections, openTicket } = parts.createTicketDialogs({
     $,
     state,
@@ -963,8 +961,6 @@
     if (SECTION_CATEGORIES.has(section)) return SECTION_CATEGORIES.get(section);
     return section?.startsWith('tracker-') ? 'integrations' : 'general';
   }
-  // The latest load of the saved connections, which a section that names a provider waits for.
-  let connectionsLoading = Promise.resolve();
   function chooseCategory(category) {
     if (!SETTINGS_CATEGORIES.includes(category)) category = 'general';
     state.category = category;
@@ -974,42 +970,74 @@
       item.classList.toggle('active', item.dataset.settingsCategory === category);
       item.setAttribute('aria-pressed', String(item.dataset.settingsCategory === category));
     }
-    if (category === 'integrations') {
-      connectionsLoading = loadConnections();
-      void connectionsLoading.then(loadImports);
-    }
+    if (category === 'integrations') for (const view of views) view.show();
     if (category === 'access') void loadAccess();
   }
-  const organization = parts.createOrganizationPanel({
-    $,
+  // The organization whose connections are beside this page's own ones, or null: in the web app, which
+  // has other connections for its tickets and sources. In the desktop app they are the page's own.
+  const beside = profile?.webOrganization ?? null;
+  const receivedPlace = $('organization-access-received');
+  // What every view of connections is given. Each has its own state, elements and address.
+  const viewParts = {
+    parts,
     document,
     profile,
-    state,
-    api,
-    node,
-    button,
-    CustomEvent,
-    can,
-    providerFor,
-    renderConnections: () => renderConnections(),
-  });
-  const models = parts.createModelPanel({
-    $,
-    document,
     confirm,
-    state,
+    CustomEvent,
     api,
     node,
     button,
     option,
     toast,
+    navigate,
     modelName,
     focusLost,
-    providerFor,
-    renderConnections: () => renderConnections(),
-    providerControl: provider => providerControl(provider),
-    organization,
+    automaticServiceNow,
+  };
+  // The connections of the Integrations page, with the page's own elements.
+  const pageView = parts.createConnectionView({
+    ...viewParts,
+    elements: parts.createViewElements({ document }),
+    path: '/api/management',
+    organization: profile?.organization,
+    createForms: parts.createIntegrationForms,
+    state,
+    fallbackProviders,
+    replacedByNote: ['integration-settings-about', 'management-scope'],
+    receivedPlace: beside ? null : receivedPlace,
+    fillTrackerFilters,
+    can,
+    // applyAccess() switches these with the role.
+    gate: control => {
+      control.dataset.managementAdmin = '';
+    },
   });
+  const views = [pageView];
+  if (beside) {
+    // In a section of its own above them. The role alone says here who may change something: while the
+    // organization is suspended, an administrator can still remove a connection.
+    const place = $('shared-connections');
+    place.hidden = false;
+    const shared = { connections: [], providers: [], organization: null };
+    views.push(
+      parts.createConnectionView({
+        ...viewParts,
+        elements: parts.createViewElements({ document, prefix: 'shared-', place }),
+        path: '/api/shared-library',
+        organization: beside,
+        createForms: null,
+        state: shared,
+        fallbackProviders: [],
+        replacedByNote: [],
+        receivedPlace,
+        fillTrackerFilters: () => {},
+        can: permission =>
+          permission === 'manageSettings' && shared.organization?.canChange === true,
+        gate: () => {},
+      }),
+    );
+  }
+  const { organization, loadConnections, renderConnections, openConnection } = pageView;
   const githubAccess = parts.createGithubAccessPanel({
     $,
     window,
@@ -1026,55 +1054,6 @@
     roleSelect: members.roleSelect,
     throughGithub: members.throughGithub,
     showMembers: () => members.show(),
-  });
-  const {
-    renderConnections,
-    providerControl,
-    openSection,
-    integrationStatus,
-    integrationConnected,
-    wireSecretSource,
-    loadImports,
-  } = parts.createIntegrations({
-    $,
-    document,
-    profile,
-    state,
-    api,
-    node,
-    toast,
-    can,
-    mayChange: organization.mayChange,
-    automaticServiceNow,
-    openConnection: (...args) => openConnection(...args),
-    connectionCard: connection => connectionCard(connection),
-    connectionsLoaded: () => connectionsLoading,
-    reloadConnections: () => loadConnections(),
-    models,
-  });
-  const { loadConnections, connectionCard, openConnection } = parts.createConnections({
-    $,
-    document,
-    confirm,
-    CustomEvent,
-    state,
-    api,
-    node,
-    button,
-    option,
-    toast,
-    navigate,
-    can,
-    focusLost,
-    providerFor,
-    automaticServiceNow,
-    fallbackProviders,
-    fillTrackerFilters,
-    renderConnections,
-    providerControl,
-    wireSecretSource,
-    organization,
-    models,
   });
   function fillTrackerFilters() {
     const select = $('management-tracker-filter');
@@ -1329,7 +1308,9 @@
   $('management-pull-snow-filters').addEventListener('click', () =>
     $('management-avits-title').scrollIntoView({ behavior: 'smooth', block: 'start' }),
   );
-  document.addEventListener('threatlint:member-changed', organization.showReceivedBy);
+  document.addEventListener('threatlint:member-changed', event => {
+    for (const view of views) void view.organization.showReceivedBy(event);
+  });
   document.addEventListener('threatlint:view', event => {
     if (event.detail.view === 'settings') {
       chooseCategory(state.category);
@@ -1351,7 +1332,7 @@
   });
   document.addEventListener('threatlint:settings-section', event => {
     chooseCategory(settingsCategoryFor(event.detail.section));
-    void openSection(event.detail.section);
+    for (const view of views) void view.openSection(event.detail.section);
   });
   document.addEventListener('threatlint:context', event => {
     state.contextSession = event.detail.session?.id || null;
@@ -1364,12 +1345,13 @@
     await loadConnections();
     await openTicket('push', event.detail);
   });
-  document.addEventListener('threatlint:integration-status', event =>
-    integrationStatus(event.detail),
-  );
-  document.addEventListener('threatlint:integration-connected', event =>
-    integrationConnected(event.detail),
-  );
+  // A view ignores an integration that is not in its rows.
+  document.addEventListener('threatlint:integration-status', event => {
+    for (const view of views) view.integrationStatus(event.detail);
+  });
+  document.addEventListener('threatlint:integration-connected', event => {
+    for (const view of views) view.integrationConnected(event.detail);
+  });
   async function boot() {
     initializeAvits();
     await loadAccess();
@@ -1377,12 +1359,10 @@
     applyAccess();
     // Opened while this page started, Roles & access has loaded already.
     if (state.category !== 'access') chooseCategory(state.category);
-    if (!$('view-management').hidden) {
+    if (!$('view-management').hidden)
       await Promise.all([loadConnections(), loadFindings(), loadIssueSources()]);
-    } else if (profile?.organization) {
-      // Every member is told of a connection that goes to a new place, on whatever page.
-      await loadConnections();
-    }
+    // Every member is told of a connection that goes to a new place, on whatever page.
+    await Promise.all(views.map(view => view.readOnce()));
   }
   // boot runs the page; the rest is what web/tests/management-pull-ui.test.cjs drives directly.
   return {
@@ -1432,7 +1412,10 @@
     'createGithubAccessPanel',
     'createModelPanel',
     'createConnections',
+    'createIntegrationForms',
     'createIntegrations',
+    'createViewElements',
+    'createConnectionView',
     'createTicketDialogs',
     'createPullRequests',
   ].filter(name => typeof parts[name] !== 'function');

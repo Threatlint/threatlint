@@ -1,31 +1,28 @@
 'use strict';
 
 /**
- * The connections of the open organization on the desktop, and the choice of its model
- * (organization-data/integrations.cjs), asked with the person's own session.
+ * The connections of the open organization on the desktop, and the choice of its model: the service of
+ * organization-data/connection-service.cjs, asked with the person's own session. Here all of it is
+ * allowed, for every kind of connection.
  *
- *   createOrganizationConfiguration({ session, client, organizations, log })
- *   -> { open(), read(org), save(org, form), remove(org, id), setDefault(org, id), history(org, id),
- *        chooseModel(org, choice), allowWebModel(org, choice), organizationModel(org),
- *        modelConnection(org, form), list(org), use(org, id, purpose), settle(), close() }
+ *   createOrganizationConfiguration({ session, client, organizations, network, log }) -> that service
+ *     network  what a request to a model service goes through (model-services.cjs listModels())
  *
- *   open()  the open organization { id, name, role }, or null; waits for the saved sign-in to be read
- *   The others are those of integrations.cjs for org, refused 409 organization_changed unless org is
- *   the open one, and otherwise as organization-turns.cjs says.
+ *   open()  waits for the saved sign-in to be read
+ *   The others are refused 409 organization_changed unless org is the open organization, and
+ *   otherwise as organization-turns.cjs says.
  *
  * Secrets are sealed and opened by the project's credential service, which asks the database with the
  * same session; this computer never has the key.
  */
-const {
-  createOrganizationIntegrations,
-  isServiceMissing,
-} = require('../organization-data/integrations.cjs');
+const { createConnectionService } = require('../organization-data/connection-service.cjs');
+const { isServiceMissing } = require('../organization-data/integrations.cjs');
+const { listModels } = require('../organization-data/model-services.cjs');
 const { createOrganizationTurns } = require('./organization-turns.cjs');
 
 const CREDENTIAL_SERVICE = 'threatlint-credentials';
 
-function createOrganizationConfiguration({ session, client, organizations, log }) {
-  const integrations = createOrganizationIntegrations();
+function createOrganizationConfiguration({ session, client, organizations, network, log }) {
   const turns = createOrganizationTurns({
     session,
     client,
@@ -63,45 +60,36 @@ function createOrganizationConfiguration({ session, client, organizations, log }
     };
   }
 
-  const step =
-    name =>
-    async (org, ...args) => {
-      const who = await turns.requirePerson();
-      return turns.run(who, org, { step: name }, turn =>
-        integrations
-          .of({
-            org,
-            name: turn.open.name,
-            role: turn.open.role,
-            reader: who.githubId,
-            call: (called, values) => turn.call(`threatlint_${called}`, values),
-            change: turn.change,
-            credentials: credentialsOf(turn),
-          })
-          [name](...args),
-      );
-    };
-
-  return {
+  const access = {
     async open() {
       if (session.method !== 'github') return null;
       await session.load();
       return organizations.active();
     },
-    read: step('read'),
-    save: step('save'),
-    remove: step('remove'),
-    setDefault: step('setDefault'),
-    history: step('history'),
-    chooseModel: step('chooseModel'),
-    allowWebModel: step('allowWebModel'),
-    organizationModel: step('organizationModel'),
-    modelConnection: step('modelConnection'),
-    list: step('list'),
-    use: step('use'),
+    async run(org, step, work) {
+      const who = await turns.requirePerson();
+      return turns.run(who, org, { step }, turn =>
+        work({
+          org,
+          name: turn.open.name,
+          role: turn.open.role,
+          reader: who.githubId,
+          call: (called, values) => turn.call(`threatlint_${called}`, values),
+          change: turn.change,
+          credentials: credentialsOf(turn),
+        }),
+      );
+    },
     settle: turns.settle,
     close: turns.close,
   };
+
+  return createConnectionService({
+    access,
+    listModels: connection => listModels(connection, network),
+    can: { openSaved: true },
+    kinds: null,
+  });
 }
 
 module.exports = { createOrganizationConfiguration };

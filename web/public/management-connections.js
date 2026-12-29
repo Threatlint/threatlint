@@ -8,16 +8,19 @@
 // earlier select (the Azure DevOps sign-in type), and each secret with its Secret source control.
 // A row that holds several providers (Bitbucket Cloud and Data Center) offers them in the provider
 // select, labelled Hosting; otherwise, and always on Edit, the provider is locked. Connect sends
-// the connection to /api/management/connections/connect, which tests it before it saves anything.
-// management.js calls createConnections once and passes, by name, every page global and helper
-// these functions use; no browser global but window is defined here (see eslint.config.cjs). A
-// saved secret is never read back into the page, and a hidden field or secret is never sent.
+// the connection to the view's /connections/connect, which tests it before it saves anything.
+// management-connection-view.js calls createConnections once for each view and passes, by name, every
+// page global and helper these functions use; no browser global but window is defined here (see
+// eslint.config.cjs). A saved secret is never read back into the page, and a hidden field or secret
+// is never sent.
 // With an organization open the same cards and dialog are for its connections
 // (management-organization.js): nothing is tested before it is saved, and who may not change them
 // sees them. The model of a model service is management-models.js.
 (window.ThreatlintManagement ||= {}).createConnections = function createConnections({
   $,
+  idOf,
   document,
+  path,
   confirm,
   CustomEvent,
   state,
@@ -28,6 +31,7 @@
   toast,
   navigate,
   can,
+  gate,
   focusLost,
   providerFor,
   automaticServiceNow,
@@ -38,6 +42,7 @@
   wireSecretSource,
   organization,
   models,
+  change,
 }) {
   // What a descriptor without a secrets list means: one token (the server fills the same).
   const DEFAULT_SECRETS = Object.freeze([{ name: 'token', label: 'API token', format: 'token' }]);
@@ -56,7 +61,7 @@
     records: 'Records',
     model: 'Model service',
   });
-  const { mayChange, placed } = organization;
+  const { mayChange } = organization;
   /** Whether the open organization can keep a secret; a computer always can. */
   const savesSecrets = () => state.organization?.savesSecrets !== false;
   const NAME = /^[A-Za-z][A-Za-z0-9]{0,50}$/;
@@ -64,7 +69,7 @@
   let currentSecrets = [];
   async function loadConnections() {
     try {
-      const payload = await api('/api/management/connections');
+      const payload = await api(`${path}/connections`);
       organization.take(payload);
       state.providers =
         Array.isArray(payload.providers) && payload.providers.length
@@ -119,7 +124,7 @@
         b.disabled = true;
         try {
           const activated = await api(
-            `/api/management/connections/${encodeURIComponent(connection.id)}/activate`,
+            `${path}/connections/${encodeURIComponent(connection.id)}/activate`,
             { method: 'POST', body: {} },
           );
           navigate('sources');
@@ -141,7 +146,7 @@
     const test = button('Test', async b => {
       b.disabled = true;
       try {
-        await api(`/api/management/connections/${encodeURIComponent(connection.id)}/test`, {
+        await api(`${path}/connections/${encodeURIComponent(connection.id)}/test`, {
           method: 'POST',
           body: {},
         });
@@ -156,14 +161,10 @@
     const setDefault = button('Set default', async b => {
       b.disabled = true;
       try {
-        const result = await api(
-          placed(`/api/management/connections/${encodeURIComponent(connection.id)}/default`),
-          { method: 'POST', body: {} },
-        );
-        if (Array.isArray(result.connections)) {
-          organization.take(result);
-          renderConnections();
-        } else await loadConnections();
+        await change(`${path}/connections/${encodeURIComponent(connection.id)}/default`, {
+          method: 'POST',
+          body: {},
+        });
         if (focusLost()) providerControl(connection.provider)?.focus();
         toast(
           `${connection.name} is now the default ${providerFor(connection.provider)?.label || connection.provider} connection.`,
@@ -184,10 +185,9 @@
         if (!confirm([question, models.losing(connection)].filter(Boolean).join(' '))) return;
         b.disabled = true;
         try {
-          await api(placed(`/api/management/connections/${encodeURIComponent(connection.id)}`), {
+          await change(`${path}/connections/${encodeURIComponent(connection.id)}`, {
             method: 'DELETE',
           });
-          await loadConnections();
           if (focusLost()) providerControl(connection.provider)?.focus();
           toast('Connection removed.');
         } catch (error) {
@@ -212,7 +212,7 @@
     if (connection.enabled !== false && connection.isDefault !== true) admin.push(setDefault);
     admin.push(edit, remove);
     for (const control of admin) {
-      control.dataset.managementAdmin = '';
+      gate(control);
       control.disabled = !can('manageSettings');
     }
     actions.append(...admin);
@@ -310,7 +310,7 @@
     for (const field of provider.fields || []) {
       if (!NAME.test(field.name) || field.name === 'token' || secretNames.has(field.name)) continue;
       if (models.isModel(provider) && models.FIELDS.includes(field.name)) continue;
-      const id = `management-field-${field.name}`;
+      const id = idOf(`management-field-${field.name}`);
       const wrap = node('div', 'management-field');
       wrap.dataset.field = field.name;
       condition(wrap, field.showWhen);
@@ -412,16 +412,16 @@
     condition(wrap, secret.showWhen);
     const heading = node('div', 'secret-field-heading');
     const title = node('label', '', label);
-    title.htmlFor = base;
+    title.htmlFor = idOf(base);
     const source = node('select', 'secret-source-select');
-    source.id = `${base}-source`;
+    source.id = idOf(`${base}-source`);
     source.setAttribute('aria-label', `Where the ${label.toLowerCase()} comes from`);
     source.append(option('value', 'Enter the secret'), option('parameter', 'AWS Parameter Store'));
     source.value = 'value';
     source.hidden = Boolean(state.organization);
     heading.append(title, source);
     const value = node('div');
-    value.id = `${base}-value`;
+    value.id = idOf(`${base}-value`);
     let control;
     if (secret.format === 'pem') {
       control = node('textarea', 'secret-textarea');
@@ -432,11 +432,11 @@
       control.type = 'password';
       control.maxLength = secret.format === 'password' ? 1024 : 4000;
     }
-    control.id = base;
+    control.id = idOf(base);
     control.autocomplete = secret.format === 'pem' ? 'off' : 'new-password';
     control.spellcheck = false;
     const note = node('p', 'field-note small subtle', secretNote(secret, connection));
-    note.id = `${base}-note`;
+    note.id = idOf(`${base}-note`);
     value.append(control, note);
     if (secret.warning) {
       const warning = node('p', 'field-note small field-warning', secret.warning);
@@ -444,10 +444,10 @@
       value.append(warning);
     }
     const reference = node('div', 'secret-reference');
-    reference.id = `${base}-reference`;
+    reference.id = idOf(`${base}-reference`);
     reference.hidden = true;
     const parameterLabel = node('label', '', 'Parameter name or SSM ARN');
-    parameterLabel.htmlFor = `${base}-parameter`;
+    parameterLabel.htmlFor = idOf(`${base}-parameter`);
     const parameter = referenceInput(`${base}-parameter`, 2048, '');
     const grid = node('div', 'secret-reference-grid');
     for (const [suffix, text, size, placeholder] of [
@@ -456,7 +456,7 @@
     ]) {
       const cell = node('div');
       const cellLabel = node('label', '', text);
-      cellLabel.htmlFor = `${base}-${suffix}`;
+      cellLabel.htmlFor = idOf(`${base}-${suffix}`);
       cell.append(cellLabel, referenceInput(`${base}-${suffix}`, size, placeholder));
       grid.append(cell);
     }
@@ -473,9 +473,9 @@
     wrap.append(heading, value, reference);
     return wrap;
   }
-  function referenceInput(id, size, placeholder) {
+  function referenceInput(name, size, placeholder) {
     const input = node('input');
-    input.id = id;
+    input.id = idOf(name);
     input.maxLength = size;
     input.autocomplete = 'off';
     input.spellcheck = false;
@@ -590,14 +590,9 @@
       Object.assign(payload, models.values());
       if (!models.agreed(payload)) return;
       // On a computer the server tests the connection first and saves it only when the test passes.
-      const result = await api(placed('/api/management/connections/connect'), {
-        method: 'POST',
-        body: payload,
-      });
+      await change(`${path}/connections/connect`, { method: 'POST', body: payload });
       clearSecrets();
       $('management-connection-dialog').close();
-      if (Array.isArray(result.connections)) organization.take(result);
-      renderConnections();
       fillTrackerFilters();
       document.dispatchEvent(
         new CustomEvent('threatlint:integration-connected', {

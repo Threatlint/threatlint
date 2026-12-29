@@ -15,8 +15,8 @@ const {
   createStorage,
   loadPublicScript,
   publicSource,
-  response,
 } = require('./dom.cjs');
+const { parseMarkup, walk } = require('./render-proof/markup.cjs');
 
 const KERNEL = 'ui-kernel.js';
 
@@ -54,6 +54,25 @@ function child(document, parent, tag, attributes = {}, text) {
   return element;
 }
 
+/** A document whose body is the one of index.html: the real elements, in one tree. */
+function indexDocument() {
+  const document = createDocument({ Element: FormAwareElement, focusRules: true });
+  const fill = (element, { attributes, children }) => {
+    for (const [name, value] of attributes) element.setAttribute(name, value);
+    for (const item of children) {
+      if (item.type === 'text') element.append(document.createTextNode(item.value));
+      if (item.type === 'element') element.append(fill(document.createElement(item.name), item));
+    }
+    return element;
+  };
+  const markup = parseMarkup(publicSource('index.html'));
+  fill(
+    document.body,
+    [...walk(markup)].find(({ name }) => name === 'body'),
+  );
+  return document;
+}
+
 /** The Metrics AVIT filter form that management.js clones when it boots. */
 function aggregateForm(document) {
   const form = document.register('avit-aggregate-form', 'form');
@@ -76,26 +95,28 @@ function aggregateForm(document) {
 }
 
 /**
- * The Management page while `organization` is open, not booted yet: ready() lets it boot. web: in the web
- * app, whose session has it open. api answers
- * its requests (helpers/organization-workbench.cjs), and globals are more of the page's window.
+ * The Management page while `organization` is open, or none (null), not booted yet: ready() lets it boot.
+ * web: in the web app, whose session has it open. isWhole: with the elements of index.html in their
+ * places, instead of a stand-in for each one that is asked for. api answers its requests
+ * (helpers/organization-workbench.cjs), as api(url, body, method, headers), and a refusal for want of a
+ * new sign-in goes through sign-in-again.js, as in web-profile.js. globals are more of the page's window.
  * answers.confirm is what the person says to a question.
  */
 function organizationPage({
   api,
   organization,
   web = false,
+  isWhole = false,
   storage = new Map(),
   before,
   globals = {},
 }) {
-  const document = createDocument({
-    autoCreate: true,
-    Element: FormAwareElement,
-    focusRules: true,
-  });
-  document.register('view-management').hidden = true;
-  aggregateForm(document);
+  const document = isWhole
+    ? indexDocument()
+    : createDocument({ autoCreate: true, Element: FormAwareElement, focusRules: true });
+  (document.getElementById('view-management') ?? document.register('view-management')).hidden =
+    true;
+  if (!isWhole) aggregateForm(document);
   before?.(document);
   const requests = [];
   const toasts = [];
@@ -111,7 +132,9 @@ function organizationPage({
           ...{ person: null, organization: null },
           user: {
             id: 'web-profile',
-            company: { slug: 'acme', name: organization.name, organizationId: organization.id },
+            company: organization && {
+              ...{ slug: 'acme', name: organization.name, organizationId: organization.id },
+            },
           },
         }
       : { web, user: null, person: { githubId: '583231' }, organization }),
@@ -119,20 +142,24 @@ function organizationPage({
     ready: new Promise(resolve => {
       ready = resolve;
     }),
-    fetch: async (url, { method, body, headers } = {}) => {
-      const sent = body ? JSON.parse(body) : undefined;
-      requests.push({ url, method: method || 'GET', body: sent, headers });
-      const answer = await api(url, sent, method || 'GET');
-      return response(answer.body, { status: answer.status });
-    },
+    fetch: (url, { method = 'GET', body, headers } = {}) =>
+      window.ThreatlintSignInAgain.through(new Headers(headers), async all => {
+        const sent = body ? JSON.parse(body) : undefined;
+        requests.push({ url, method, body: sent, headers: Object.fromEntries(all) });
+        const answer = await api(url, sent, method, Object.fromEntries(all));
+        return Response.json(answer.body, { status: answer.status });
+      }),
     loginPath: () => '/login',
   };
   const window = { ThreatlintProfile: profile, confirm, ...globals };
-  loadManagementPage({
+  const context = loadManagementPage({
     ...{ document, confirm, window, location: { replace: () => {} }, FormData: class {} },
     ...{ CustomEvent: DetailEvent, Event, URL, URLSearchParams, AbortController },
-    ...{ setTimeout, clearTimeout, console },
+    // A page that still waits for somebody when its test ends keeps no test run alive.
+    setTimeout: (...timer) => setTimeout(...timer).unref(),
+    ...{ clearTimeout, console, Headers },
   });
+  loadPublicScript('sign-in-again.js', context);
   const section = name =>
     document.dispatchEvent(
       new DetailEvent('threatlint:settings-section', { detail: { section: name } }),
@@ -149,6 +176,7 @@ module.exports = {
   FormAwareElement,
   aggregateForm,
   child,
+  indexDocument,
   managementScripts,
   loadManagementPage,
 };

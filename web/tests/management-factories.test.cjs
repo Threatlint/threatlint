@@ -17,7 +17,13 @@ const {
   response,
   settle,
 } = require('./helpers/dom.cjs');
-const { loadManagementPage, managementScripts } = require('./helpers/management.cjs');
+const { snapshot } = require('./helpers/dom-snapshot.cjs');
+const { parseCss } = require('./helpers/css-reader.cjs');
+const {
+  indexDocument,
+  loadManagementPage,
+  managementScripts,
+} = require('./helpers/management.cjs');
 
 const HANDLE = [
   'boot',
@@ -41,8 +47,10 @@ const ADMIN = { manageFindings: true, manageSettings: true, review: true };
 // What window.ThreatlintManagement holds once every Management script has run, sorted.
 const PARTS = [
   'createAccessPanel',
+  'createConnectionView',
   'createConnections',
   'createGithubAccessPanel',
+  'createIntegrationForms',
   'createIntegrations',
   'createManagement',
   'createMembersPanel',
@@ -50,6 +58,7 @@ const PARTS = [
   'createOrganizationPanel',
   'createPullRequests',
   'createTicketDialogs',
+  'createViewElements',
 ];
 
 class FormAwareElement extends FakeElement {
@@ -506,7 +515,10 @@ describe('Feature: the page entry refuses to start without every part', () => {
     'management-github-access.js': 'createGithubAccessPanel',
     'management-models.js': 'createModelPanel',
     'management-connections.js': 'createConnections',
+    'management-integration-forms.js': 'createIntegrationForms',
     'management-integrations.js': 'createIntegrations',
+    'management-view-elements.js': 'createViewElements',
+    'management-connection-view.js': 'createConnectionView',
     'management-tickets.js': 'createTicketDialogs',
     'management-pull-requests.js': 'createPullRequests',
   };
@@ -639,7 +651,10 @@ describe('Feature: a part whose factory throws while it is built', () => {
     'createOrganizationPanel',
     'createGithubAccessPanel',
     'createConnections',
+    'createIntegrationForms',
     'createIntegrations',
+    'createViewElements',
+    'createConnectionView',
     'createPullRequests',
   ]) {
     it(`Scenario: Given ${name} throws when built, when management.js runs with a ready profile, then nothing rejects, one console error carries the error, nothing is requested, no document listener is added, the AVIT form is not cloned, Refresh is not wired and the Management view shows the fixed sentence in place of its content`, async () => {
@@ -775,7 +790,7 @@ describe('Feature: each Management part registers one factory and takes window a
 
   it('Scenario: Given each part script, when parsed, then it only registers one factory, and a factory that uses window takes it as a parameter', () => {
     const parts = managementScripts().filter(name => name !== 'management.js');
-    assert.equal(parts.length, 9);
+    assert.equal(parts.length, 12);
     for (const name of parts) assert.deepEqual(partProblems(name, publicSource(name)), [], name);
   });
 
@@ -843,7 +858,11 @@ describe('Feature: createIntegrations owns the Integrations rows and the connect
   it('Scenario: Given its dependencies, when it is constructed, then it only looks up its two dialogs to wire them, sends no request, adds no document listener and returns the eight functions the page calls', () => {
     const { part, calls, listeners } = construct(
       'createIntegrations',
-      { state: { connections: [], providers: [] }, profile: null },
+      {
+        state: { connections: [], providers: [] },
+        profile: null,
+        createForms: namespace().createIntegrationForms,
+      },
       [
         '$',
         'api',
@@ -870,6 +889,197 @@ describe('Feature: createIntegrations owns the Integrations rows and the connect
     ]);
     assert.deepEqual(calls, Array(2).fill('$'));
     assert.deepEqual(listeners, []);
+  });
+});
+
+describe('Feature: one page can show two views of saved connections', () => {
+  const PREFIX = 'shared-';
+  const secret = (name, label) => ({ name, label, format: 'token' });
+  const PROVIDERS = [
+    {
+      ...{ id: 'jira', label: 'Jira Cloud', kind: 'tracker' },
+      fields: [{ name: 'baseUrl', label: 'Jira site URL', type: 'url' }],
+      secrets: [secret('token', 'API token')],
+    },
+    {
+      ...{ id: 'foundry', label: 'Microsoft Foundry', kind: 'model' },
+      fields: [
+        { name: 'resource', label: 'Resource' },
+        ...['model', 'family'].map(name => ({ name, label: name })),
+        { name: 'effort', label: 'Effort', options: [{ value: '', label: 'Default' }] },
+      ],
+      secrets: [secret('apiKey', 'API key')],
+    },
+  ];
+  const KEY = {
+    ...{ id: 'key', provider: 'foundry', kind: 'model', name: 'Key', revision: 1, enabled: true },
+    ...{ model: 'deployed', family: 'claude', hasApiKey: true },
+    secrets: [{ label: 'API key', setBy: 'octocat', setAt: '2026-12-01T00:00:00Z' }],
+  };
+  const answer = (...added) => ({
+    connections: [KEY, ...added],
+    providers: PROVIDERS,
+    organization: {
+      ...{ id: 'org-acme', name: 'Acme', canChange: true, localConnections: 0 },
+      moved: [{ id: 'key', at: '1', text: 'Key goes to a new place.' }],
+      received: [],
+    },
+    organizationModel: { id: 'choice', integration: 'key' },
+    webModel: { allowed: false },
+  });
+  // The parts of the page that a view draws, by name.
+  const DRAWN = [
+    ...['organization-moved', 'organization-note', 'organization-received'],
+    ...['management-connections', 'management-connections-error'],
+    ...['management-connection-dialog', 'management-history-dialog'],
+  ];
+
+  /** Two views of the same organization on the real page, each with its own path, and both loaded. */
+  async function twoViews() {
+    const document = indexDocument();
+    const place = document.createElement('section');
+    document.getElementById('settings-integrations').append(place);
+    const parts = namespace();
+    const viewWith = ({ prefix, path, replacedByNote }) => {
+      const elements = parts.createViewElements({ document, prefix, place });
+      const requests = [];
+      const state = { connections: [], providers: [], organization: null };
+      const view = parts.createConnectionView({
+        ...{ parts, elements, path, state, replacedByNote, document, ...helpers(document) },
+        organization: { id: 'org-acme', name: 'Acme' },
+        createForms: prefix ? null : parts.createIntegrationForms,
+        ...{ fallbackProviders: [], receivedPlace: null, fillTrackerFilters: () => {} },
+        profile: { storage: { getItem: () => null, setItem: () => {} } },
+        ...{ confirm: () => true, CustomEvent: DetailEvent, toast: () => {}, navigate: () => {} },
+        ...{ modelName: id => id, can: () => true, gate: () => {}, focusLost: () => false },
+        automaticServiceNow: () => false,
+        api: async (url, { method = 'GET', body } = {}) => {
+          requests.push([method, url]);
+          if (url.endsWith('/history')) return { entries: [] };
+          return method === 'GET' ? answer() : answer({ ...KEY, ...body, id: 'new', secrets: [] });
+        },
+      });
+      const { $ } = elements;
+      const row = id =>
+        [...$('management-connections').querySelectorAll('.integration-row')].find(
+          item => item.dataset.integration === id,
+        );
+      const press = (element, text) =>
+        [...element.querySelectorAll('button')].find(item => item.textContent === text).click();
+      const drawn = () => DRAWN.map(name => snapshot($(name)));
+      return { view, state, requests, path, $, row, press, drawn };
+    };
+    const second = { prefix: PREFIX, path: '/api/second', replacedByNote: [] };
+    const first = {
+      ...{ prefix: '', path: '/api/first' },
+      replacedByNote: ['integration-settings-about', 'management-scope'],
+    };
+    const views = [viewWith(first), viewWith(second)];
+    for (const { view } of views) view.show();
+    await settle(5);
+    return { document, views };
+  }
+  /** Opens every part of a view that builds elements with an id. */
+  async function openAll({ row, press }) {
+    press(row('foundry'), 'Manage');
+    press(row('foundry'), 'History');
+    press(row('foundry'), 'Edit');
+    await settle(5);
+  }
+
+  it('Scenario: Given two views of the same connections, when both have their dialogs open, then no id is in the page twice, a label and a description name an element of their own view, and both show the same', async () => {
+    const { document, views } = await twoViews();
+    for (const view of views) await openAll(view);
+    const ids = [...document.querySelectorAll('[id]')].map(({ id }) => id);
+    assert.deepEqual(
+      ids.filter((id, at) => ids.indexOf(id) !== at),
+      [],
+    );
+    const [first, second] = views;
+    for (const name of [
+      ...['management-connection-apiKey-parameter', 'management-field-resource'],
+      ...['organization-model-web', 'integration-group-models', 'integration-connections-foundry'],
+    ])
+      for (const id of [name, `${PREFIX}${name}`]) assert.ok(ids.includes(id), id);
+    for (const name of DRAWN)
+      for (const element of second.$(name).querySelectorAll('*'))
+        for (const attribute of ['for', 'aria-labelledby', 'aria-describedby', 'aria-controls'])
+          for (const id of (element.getAttribute(attribute) || '').split(' ').filter(Boolean))
+            assert.ok(id.startsWith(PREFIX) && ids.includes(id), `${attribute} ${id}`);
+    const text = JSON.stringify(second.drawn());
+    assert.equal(text.replaceAll(`"${PREFIX}`, '"'), JSON.stringify(first.drawn()));
+  });
+
+  it('Scenario: Given two views with their dialogs open, when the rules of the stylesheets are read, then none names an id of a view, because it would miss the other view', async () => {
+    const { views } = await twoViews();
+    for (const view of views) await openAll(view);
+    const ids = new Set(
+      views.flatMap(({ $ }) =>
+        DRAWN.flatMap(name => [$(name), ...$(name).querySelectorAll('[id]')]).map(({ id }) => id),
+      ),
+    );
+    const sheets = [...publicSource('index.html').matchAll(/rel="stylesheet" href="\/([^"]+)"/g)];
+    assert.ok(sheets.length);
+    const named = sheets.flatMap(([, sheet]) =>
+      parseCss(publicSource(sheet))
+        .rules.filter(({ selector }) =>
+          [...selector.matchAll(/#([\w-]+)/g)].some(([, id]) => ids.has(id)),
+        )
+        .map(({ selector, line }) => `${sheet}:${line} ${selector}`),
+    );
+    assert.deepEqual(named, []);
+  });
+
+  for (const [used, at] of [
+    ['first', 0],
+    ['second', 1],
+  ])
+    it(`Scenario: Given two views with their dialogs open, when a connection is added in the ${used}, then only that view sends, saves and changes, and its dialog alone closes`, async () => {
+      const { views } = await twoViews();
+      const one = views[at];
+      const other = views[1 - at];
+      await openAll(other);
+      other.$('management-connection-apiKey').value = 'typed-in-the-other';
+      const before = { drawn: other.drawn(), state: structuredClone(other.state) };
+      const sent = other.requests.length;
+
+      one.press(one.row('jira'), 'Connect');
+      one.$('management-connection-name').value = 'Tickets';
+      one.$('management-field-baseUrl').value = 'https://acme.example';
+      const source = one.$('management-connection-token-source');
+      source.value = 'parameter';
+      source.dispatchEvent(new Event('change'));
+      assert.equal(one.$('management-connection-token-reference').hidden, false);
+      one.$('management-connection-token-parameter').value = '/acme/jira';
+      const submit = new Event('submit', { cancelable: true });
+      one.$('management-connection-form').dispatchEvent(submit);
+      await settle(5);
+
+      assert.deepEqual(one.requests.at(-1), [
+        'POST',
+        `${one.path}/connections/connect?organization=org-acme`,
+      ]);
+      assert.deepEqual(
+        one.state.connections.map(({ name }) => name),
+        ['Key', 'Tickets'],
+      );
+      assert.match(one.row('jira').textContent, /Tickets/);
+      assert.equal(one.$('management-connection-dialog').open, false);
+
+      assert.equal(other.requests.length, sent);
+      assert.deepEqual(structuredClone(other.state), before.state);
+      assert.deepEqual(other.drawn(), before.drawn);
+      assert.equal(other.$('management-connection-dialog').open, true);
+    });
+
+  it('Scenario: Given the copied dialogs of a second view, when their close buttons are pressed, then each closes its own dialog and the page’s stays open', async () => {
+    const { views } = await twoViews();
+    for (const view of views) await openAll(view);
+    const [first, second] = views;
+    for (const name of ['management-connection-dialog', 'management-history-dialog']) {
+      second.$(name).querySelector('.close-dialog').click();
+      assert.deepEqual([second.$(name).open, first.$(name).open], [false, true], name);
+    }
   });
 });
 

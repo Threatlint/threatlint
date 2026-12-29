@@ -5,29 +5,38 @@
  * them has the model it reviews with (deploy/supabase/organizations-contract.md §11 and §15). Every
  * member reads it; an administrator changes it, and the project decides that again on every call.
  *
- *   createOrganizationIntegrations() -> { of(place) }
+ *   createOrganizationIntegrations({ can, kinds }) -> { of(place) }
+ *   can    what the app that asks may do besides, { openSaved }: open a saved secret. What is not stated
+ *          as true is refused, whoever asks
+ *   kinds  the kinds of connections this is about ('model', ...), or null for every kind. One of another
+ *          kind is not listed, and is refused as one that is not there. Not stated: none
  *   place = { org, name, role, reader, call, change, credentials }
  *     name, role   what the organization is called, and the person's role in it, as known here
  *     reader       the person's GitHub number, a string
  *     call(function, args)            asks the project; functions are named without their prefix
  *     change({ send, read, shown })   sends a change and answers read() after it
- *                                     (shared-library/organization-turns.cjs)
+ *                                     (shared-library/change-and-read.cjs)
  *     credentials  the project's credential service (deploy/supabase/functions/threatlint-credentials),
  *                  the only place with the key of the saved secrets:
  *       ready()        whether it is there. Without it secrets cannot be saved, and everything else can
  *       seal({ integration, provider, fields, secrets })  -> { <name>: <sealed text> }
  *       open({ integration, purpose })                    -> the connection with its secrets, in plain
+ *       models({ integration, provider, fields, secrets })   -> { models: [{ id, name }], manual }: what
+ *                      the typed key can use, or without one the saved key of connection integration. Only
+ *                      for an app that does not ask model services itself
  *   of(place) -> { read(), save(form), remove(id), setDefault(id), chooseModel({ integration, from }),
  *                  allowWebModel({ allowed, from }), history(id), list(), organizationModel(), webModel(),
- *                  use(id, purpose), modelConnection(form) }
+ *                  use(id, purpose), modelConnection(form), models(form) }
  *
  * read() and the changes answer the whole configuration, read again after a change:
  *
  *   { organization: { id, name, role, canChange, savesSecrets, choosesModel, moved, received },
- *     organizationModel, webModel, connections, providers }
+ *     organizationModel, webModel, connections, removed, providers }
  *   connection  the shape of a connection saved on a computer (publicConnection in
  *               integration-management.cjs), and { revision, changedBy, changedAt, secrets: [{ label,
  *               setBy, setAt }] }. A person is their GitHub username, or null
+ *   removed     [{ id, name, by, at, onWeb }]: the connections that were removed lately, the newest first,
+ *               each with a history. onWeb: in the web app. [] for a project without migration 0013
  *   moved       [{ id, at, text }]: model, tracker and source connections that go to a new place since
  *               the person joined, because someone else added them or changed their address. The page
  *               shows each once
@@ -46,17 +55,19 @@
  *               page showed
  *   choosesModel  false for a project without migration 0009. Its connections have no model fields, and
  *               everything else works
+ *   organization also has { can, kinds } when something is limited, so that a page offers nothing else
  *
  * form is what the connection dialog sends (integration-providers.cjs checkedConnection()), with the id
  * and the revision it was opened with when it changes one. With useForOrganization it is also chosen
  * for the organization, as a change from organizationModelFrom. These are two calls: when only the
  * second fails, the refusal has the code saved_not_chosen and says so. history(id) is { id, name,
- * entries: [{ at, by, text, changes: [{ label, from, to }] }] }, the newest first.
+ * entries: [{ at, by, text, changes: [{ label, from, to }], onWeb }] }, the newest first.
  *
  * list() is the connections alone, and organizationModel() is { choosesModel, organizationModel }.
  * modelConnection(form) is the connection to a model service that a form describes, with the key that
  * was typed or, without one, the saved key of connection form.id: only for the address it was saved
- * for. It is for listing the models the key can use (model-services.cjs), by an administrator.
+ * for. It is for listing the models the key can use (model-services.cjs), by an administrator. models(form)
+ * is that list, asked for by the credential service.
  *
  * use(id, purpose) is a connection as this computer's own ones are read (integration-management.cjs),
  * with its secrets: { id, name, kind, provider, enabled, revision, ...fields, ...secrets }. It and
@@ -110,8 +121,14 @@ const outdated = what =>
   );
 const labelOf = (rows, name) => rows.find(row => row.name === name)?.label ?? name;
 
+const neverOpened = () =>
+  refusal('This app cannot open a saved secret of an organization.', 403, 'not_available');
+
 /** Whether the project has no credential service, or one without a usable key. */
 const isServiceMissing = error => ['NOT_FOUND', 'http_404', 'not_configured'].includes(error?.code);
+
+/** Whether an event of the project was a change in the web app. One without migration 0013 cannot say. */
+const isOnWeb = ({ app }) => app === 'web';
 
 /** Whether the project does not know the function that was called: it has no, or an older, migration. */
 const isFunctionMissing = error => error?.code === 'PGRST202';
@@ -169,6 +186,17 @@ function toldOfUse(error, place) {
       'not_usable',
     );
   return toldAs(error, place);
+}
+
+/** The same for the list of the models that a key can use. */
+function toldOfModels(error, place) {
+  if (error?.kind === 'refused' && error.code === 'not_listed')
+    return refusal(
+      'The models could not be listed. Check the key and the address, or enter the model ID. From the web app, the address has to be public and start with https://.',
+      400,
+      'not_listed',
+    );
+  return toldOfUse(error, place);
 }
 
 /** The same for the choice of the organization's model. */
@@ -274,6 +302,14 @@ function historyText({ kind, revision, secret, replaced, reason }, provider) {
       return 'No longer the default';
     case 'removed':
       return 'Removed';
+    case 'organization_model_set':
+      return 'Its model became the organization model';
+    case 'organization_model_cleared':
+      return 'Its model is no longer the organization model';
+    case 'web_model_allowed':
+      return 'Its model was allowed in the web app';
+    case 'web_model_ended':
+      return 'Its model is no longer allowed in the web app';
     default:
       return 'Changed';
   }
@@ -309,7 +345,14 @@ function requireSecretAgain(previous, value) {
   }
 }
 
-function createOrganizationIntegrations() {
+function createOrganizationIntegrations({ can: stated = {}, kinds = [] } = {}) {
+  const can = { openSaved: stated.openSaved === true };
+  const limits = kinds === null && can.openSaved ? {} : { can, kinds };
+  const isOffered = provider => kinds === null || kinds.includes(providerOf(provider)?.kind);
+  /** What a form sends, checked. A provider of another kind is refused as an unknown one. */
+  const checked = form =>
+    checkedConnection(isOffered(form.provider) ? form : { ...form, provider: undefined });
+
   /** The typed secrets, sealed for this connection by the credential service. */
   async function sealed(place, id, { provider, fields, secrets }) {
     const names = Object.keys(secrets);
@@ -328,6 +371,16 @@ function createOrganizationIntegrations() {
     const told = work => work.catch(error => Promise.reject(toldAs(error, place)));
     const call = (called, args) => told(place.call(called, args));
 
+    /** The connections of these kinds, and since when the person is a member. */
+    async function offered() {
+      const { integrations, memberSince, removed = [] } = await call('integrations');
+      return {
+        integrations: integrations.filter(({ provider }) => isOffered(provider)),
+        removed: removed.filter(({ provider }) => isOffered(provider)),
+        memberSince,
+      };
+    }
+
     /**
      * The people who may no longer use a connection and what their computers received, or null from a
      * project with an earlier 0005, which has all the rest: its connections and settings stay readable.
@@ -335,7 +388,14 @@ function createOrganizationIntegrations() {
     async function receivers() {
       if (!canChange) return [];
       try {
-        return (await place.call('received_secrets')).people;
+        const { people } = await place.call('received_secrets');
+        if (kinds === null) return people;
+        return people
+          .map(each => ({
+            ...each,
+            secrets: each.secrets.filter(({ provider }) => isOffered(provider)),
+          }))
+          .filter(({ secrets }) => secrets.length > 0);
       } catch (error) {
         if (isFunctionMissing(error)) return null;
         throw toldAs(error, place);
@@ -367,14 +427,14 @@ function createOrganizationIntegrations() {
       }
     }
 
-    /** What the project answers: { integrations, memberSince, model, web, people, savesSecrets }. */
+    /** What the project answers: offered()'s, and { model, web, people, savesSecrets }. */
     async function load() {
-      const { integrations, memberSince } = await call('integrations');
+      const found = await offered();
       const model = await organizationModel();
       const web = await webModel();
       const people = await receivers();
       const savesSecrets = canChange ? await place.credentials.ready() : true;
-      return { integrations, memberSince, model, web, people, savesSecrets };
+      return { ...found, model, web, people, savesSecrets };
     }
 
     /** One such person, and what their computer received that is still saved here. */
@@ -410,7 +470,7 @@ function createOrganizationIntegrations() {
       };
     }
 
-    function answer({ integrations, memberSince, model, web, people, savesSecrets }) {
+    function answer({ integrations, removed, memberSince, model, web, people, savesSecrets }) {
       const { choosesModel } = model;
       const moved = integrations
         .filter(entry => Object.hasOwn(ANNOUNCED, providerOf(entry.provider)?.kind ?? ''))
@@ -421,11 +481,18 @@ function createOrganizationIntegrations() {
           ...{ id: org, name, role, canChange, savesSecrets, choosesModel },
           moved: moved.map(({ id, at, text }) => ({ id, at, text })),
           received: people?.map(shownReceiver) ?? null,
+          ...limits,
         },
         organizationModel: model.organizationModel,
         webModel: web,
         connections: integrations.map(entry => shownConnection(entry, choosesModel)),
-        providers: choosesModel ? ORGANIZATION_PROVIDERS : ORGANIZATION_PROVIDERS.map(withoutModel),
+        removed: removed.map(entry => ({
+          ...{ id: entry.id, name: entry.name, by: loginOf(entry.by), at: entry.at },
+          onWeb: isOnWeb(entry),
+        })),
+        providers: ORGANIZATION_PROVIDERS.filter(({ id }) => isOffered(id)).map(provider =>
+          choosesModel ? provider : withoutModel(provider),
+        ),
       };
     }
 
@@ -437,6 +504,12 @@ function createOrganizationIntegrations() {
     function requireId(id) {
       if (typeof id !== 'string' || !UUID.test(id)) throw gone();
       return id.toLowerCase();
+    }
+    /** The id of a connection of these kinds. Whether it is there is for the project to say. */
+    async function requireOffered(raw) {
+      const id = requireId(raw);
+      if (kinds !== null && !entryIn(await offered(), id)) throw gone();
+      return id;
     }
     /** The revision or id that a change says it started from. */
     function requireNumber(value) {
@@ -450,7 +523,7 @@ function createOrganizationIntegrations() {
 
     async function chooseModel({ integration: raw, from = null }) {
       requireChange();
-      const integration = raw === null ? null : requireId(raw);
+      const integration = raw === null ? null : await requireOffered(raw);
       if (from !== null) requireNumber(from);
       const after = await send(
         'set_organization_model',
@@ -493,12 +566,12 @@ function createOrganizationIntegrations() {
       ...form
     }) {
       requireChange();
-      const value = checkedConnection(form);
+      const value = checked(form);
       requireNumber(revision);
       if (typeof useForOrganization !== 'boolean')
         throw new HttpError('useForOrganization must be true or false');
       if (organizationModelFrom !== null) requireNumber(organizationModelFrom);
-      const { integrations } = await call('integrations');
+      const { integrations } = await offered();
       const previous = opened === undefined ? null : entryIn({ integrations }, requireId(opened));
       if (previous === undefined) throw gone();
       if (previous && previous.provider !== value.provider)
@@ -550,37 +623,54 @@ function createOrganizationIntegrations() {
       }
     }
 
-    async function modelConnection({ id: opened, provider, name: _name, ...form }) {
+    /**
+     * What a form says of the connection to a model service whose models are to be listed: { provider,
+     * fields, secrets, integration }, with the typed key, or else the connection whose saved key it is.
+     */
+    async function modelsAskedFor({ id: opened, provider, name: _name, ...form }) {
       requireChange();
       const service = providerOf(provider);
       if (service?.kind !== 'model') throw new HttpError('Choose a model service');
       // The model is not chosen yet: only the address, the kind of model and the key count here.
       const { model: _model, effort: _effort, ...rest } = form;
-      const { fields, secrets } = checkedConnection({
+      const { fields, secrets } = checked({
         ...rest,
         ...{ provider, kind: 'model', name: service.label },
       });
-      if (secrets.apiKey) return { provider, ...fields, ...secrets };
+      const asked = { provider, fields, secrets };
+      if (secrets.apiKey) return { ...asked, integration: null };
       if (opened === undefined || opened === null)
         throw new HttpError('Enter the API key to load its models');
       const id = requireId(opened);
-      const previous = entryIn(await call('integrations'), id);
+      const previous = entryIn(await offered(), id);
       if (!previous) throw gone();
       if (previous.provider !== provider)
         throw new HttpError('Create a new connection to change its provider');
       if (!previous.secrets.apiKey) throw new HttpError('Enter the API key to load its models');
-      requireSecretAgain(previous, { provider, fields, secrets });
-      const saved = await use(id, 'test');
+      requireSecretAgain(previous, asked);
+      return { ...asked, integration: id };
+    }
+
+    async function modelConnection(form) {
+      const { integration, ...asked } = await modelsAskedFor(form);
+      const { provider, fields, secrets } = asked;
+      if (!integration) return { provider, ...fields, ...secrets };
+      const saved = await use(integration, 'test');
       // It may have been saved for another address since the list was read.
-      requireSecretAgain(
-        { fields: saved, secrets: { apiKey: true } },
-        { provider, fields, secrets },
-      );
+      requireSecretAgain({ fields: saved, secrets: { apiKey: true } }, asked);
       return { provider, ...fields, apiKey: saved.apiKey };
     }
 
+    async function models(form) {
+      const asked = await modelsAskedFor(form);
+      return place.credentials
+        .models(asked)
+        .catch(error => Promise.reject(toldOfModels(error, place)));
+    }
+
     async function use(raw, purpose) {
-      const id = requireId(raw);
+      if (!can.openSaved) throw neverOpened();
+      const id = await requireOffered(raw);
       const opened = await place.credentials
         .open({ integration: id, purpose })
         .catch(error => Promise.reject(toldOfUse(error, place)));
@@ -598,12 +688,12 @@ function createOrganizationIntegrations() {
       save,
       async remove(raw) {
         requireChange();
-        const id = requireId(raw);
+        const id = await requireOffered(raw);
         return change('remove_integration', { p_integration: id }, after => !entryIn(after, id));
       },
       async setDefault(raw) {
         requireChange();
-        const id = requireId(raw);
+        const id = await requireOffered(raw);
         return change(
           'set_default_integration',
           { p_integration: id },
@@ -615,13 +705,16 @@ function createOrganizationIntegrations() {
       organizationModel,
       webModel,
       modelConnection,
+      models,
       use,
       async list() {
-        return (await call('integrations')).integrations.map(entry => shownConnection(entry));
+        return (await offered()).integrations.map(entry => shownConnection(entry));
       },
       async history(raw) {
         const id = requireId(raw);
         const { name: called, ...found } = await call('integration_history', { p_integration: id });
+        // A removed connection has a history too, so its own provider says which kind it was.
+        if (!isOffered(found.provider)) throw gone();
         const provider = providerOf(found.provider);
         return {
           id,
@@ -631,6 +724,7 @@ function createOrganizationIntegrations() {
             by: loginOf(entry.by),
             text: historyText(entry, provider),
             changes: (entry.changes ?? []).map(each => shownChange(each, provider)),
+            onWeb: isOnWeb(entry),
           })),
         };
       },
