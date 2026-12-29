@@ -2,7 +2,7 @@
 
 /**
  * The one loader for the Management scripts, so every suite runs them as index.html does: the
- * kernel and the confirmation of a change first, then each /management*.js tag of index.html in document order, all in one vm
+ * kernel first, then each /management*.js tag of index.html in document order, all in one vm
  * context. A script on disk that index.html does not load is never run here, so a test cannot
  * pass on a file the page would not have.
  */
@@ -15,12 +15,10 @@ const {
   createStorage,
   loadPublicScript,
   publicSource,
-  response,
 } = require('./dom.cjs');
 const { parseMarkup, walk } = require('./render-proof/markup.cjs');
 
-/** What the Management scripts use of the page, in the order of index.html. */
-const SHARED = Object.freeze(['ui-kernel.js', 'confirmation-words.js', 'confirmation.js']);
+const KERNEL = 'ui-kernel.js';
 
 /** The Management scripts index.html loads, in document order, as file names. */
 function managementScripts(html = publicSource('index.html')) {
@@ -30,23 +28,15 @@ function managementScripts(html = publicSource('index.html')) {
 }
 
 /**
- * Runs SHARED and the Management scripts into one page whose globals are `globals` (or an existing vm
- * context) and returns that context.
+ * Runs the kernel and the Management scripts into one page whose globals are `globals` (or an
+ * existing vm context) and returns that context.
  */
 function loadManagementPage(globals = {}) {
   const context = vm.isContext(globals) ? globals : vm.createContext(globals);
-  for (const name of [...SHARED, ...managementScripts()]) loadPublicScript(name, context);
+  loadPublicScript(KERNEL, context);
+  for (const name of managementScripts()) loadPublicScript(name, context);
   return context;
 }
-
-/** env.createConfirmation as the page entry of management.js builds it, for a page that loaded SHARED. */
-const confirmationFor =
-  ({ window, document }) =>
-  use =>
-    window.ThreatlintConfirmation.createConfirmation(
-      { document, window, setTimeout, clearTimeout },
-      use,
-    );
 
 class FormAwareElement extends FakeElement {
   get elements() {
@@ -105,26 +95,28 @@ function aggregateForm(document) {
 }
 
 /**
- * The Management page while `organization` is open, not booted yet: ready() lets it boot. web: in the web
- * app, whose session has it open. api answers
- * its requests (helpers/organization-workbench.cjs), and globals are more of the page's window.
+ * The Management page while `organization` is open, or none (null), not booted yet: ready() lets it boot.
+ * web: in the web app, whose session has it open. isWhole: with the elements of index.html in their
+ * places, instead of a stand-in for each one that is asked for. api answers its requests
+ * (helpers/organization-workbench.cjs), as api(url, body, method, headers), and a refusal for want of a
+ * new sign-in goes through sign-in-again.js, as in web-profile.js. globals are more of the page's window.
  * answers.confirm is what the person says to a question.
  */
 function organizationPage({
   api,
   organization,
   web = false,
+  isWhole = false,
   storage = new Map(),
   before,
   globals = {},
 }) {
-  const document = createDocument({
-    autoCreate: true,
-    Element: FormAwareElement,
-    focusRules: true,
-  });
-  document.register('view-management').hidden = true;
-  aggregateForm(document);
+  const document = isWhole
+    ? indexDocument()
+    : createDocument({ autoCreate: true, Element: FormAwareElement, focusRules: true });
+  (document.getElementById('view-management') ?? document.register('view-management')).hidden =
+    true;
+  if (!isWhole) aggregateForm(document);
   before?.(document);
   const requests = [];
   const toasts = [];
@@ -140,7 +132,9 @@ function organizationPage({
           ...{ person: null, organization: null },
           user: {
             id: 'web-profile',
-            company: { slug: 'acme', name: organization.name, organizationId: organization.id },
+            company: organization && {
+              ...{ slug: 'acme', name: organization.name, organizationId: organization.id },
+            },
           },
         }
       : { web, user: null, person: { githubId: '583231' }, organization }),
@@ -148,22 +142,24 @@ function organizationPage({
     ready: new Promise(resolve => {
       ready = resolve;
     }),
-    fetch: async (url, { method, body, headers } = {}) => {
-      const sent = body ? JSON.parse(body) : undefined;
-      requests.push({ url, method: method || 'GET', body: sent, headers });
-      const answer = await api(url, sent, method || 'GET');
-      return response(answer.body, { status: answer.status });
-    },
+    fetch: (url, { method = 'GET', body, headers } = {}) =>
+      window.ThreatlintSignInAgain.through(new Headers(headers), async all => {
+        const sent = body ? JSON.parse(body) : undefined;
+        requests.push({ url, method, body: sent, headers: Object.fromEntries(all) });
+        const answer = await api(url, sent, method, Object.fromEntries(all));
+        return Response.json(answer.body, { status: answer.status });
+      }),
     loginPath: () => '/login',
   };
   const window = { ThreatlintProfile: profile, confirm, ...globals };
-  loadManagementPage({
+  const context = loadManagementPage({
     ...{ document, confirm, window, location: { replace: () => {} }, FormData: class {} },
     ...{ CustomEvent: DetailEvent, Event, URL, URLSearchParams, AbortController },
     // A page that still waits for somebody when its test ends keeps no test run alive.
     setTimeout: (...timer) => setTimeout(...timer).unref(),
-    ...{ clearTimeout, console },
+    ...{ clearTimeout, console, Headers },
   });
+  loadPublicScript('sign-in-again.js', context);
   const section = name =>
     document.dispatchEvent(
       new DetailEvent('threatlint:settings-section', { detail: { section: name } }),
@@ -176,8 +172,6 @@ function organizationPage({
 }
 
 module.exports = {
-  SHARED,
-  confirmationFor,
   organizationPage,
   FormAwareElement,
   aggregateForm,

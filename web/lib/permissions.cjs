@@ -76,11 +76,10 @@ function requiredPermission(method, pathname) {
     pathname === '/api/shared-library/organizations/delete'
   )
     return 'manageMembers';
-  // The web app's end of the organization's model there, its changes of the organization's connections, and
-  // taking back a request to change something on the confirmation page.
+  // The web app's end of the organization's model there, and its changes of the organization's connections.
   if (
     pathname === '/api/shared-library/organizations/web-model/stop' ||
-    /^\/api\/shared-library\/(?:connections|confirmations)(?:\/|$)/.test(pathname)
+    /^\/api\/shared-library\/connections(?:\/|$)/.test(pathname)
   )
     return 'manageSettings';
   if (PERSONAL_WRITES.some(route => route.test(pathname))) return 'read';

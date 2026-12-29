@@ -1,6 +1,6 @@
 # Organizations in Supabase: the database contract (migrations 0004 to 0013)
 
-This is the interface the desktop app (directly, with the person's own session) and the web gateway (through its own Postgres role) build on. Migration `0004_threatlint_organizations.sql` implements it, and the real-Postgres suite `web/tests/shared-library-orgs-rls.test.cjs` checks it. Change the three together. Section 11 is the same for `0005_threatlint_organization_data.sql` (connections and settings), which `web/tests/shared-library-org-data-rls.test.cjs` checks, section 12 for `0006_threatlint_organization_decisions.sql` (triage decisions), section 13 for `0007_threatlint_found_counts.sql` (found counts), section 14 for `0008_threatlint_github_access.sql` (access through a GitHub organization), which `web/tests/shared-library-org-github-rls.test.cjs` checks, and section 15 for `0009_threatlint_organization_model.sql` (the organization's model), which `web/tests/shared-library-org-model-rls.test.cjs` checks, and section 16 for `0010_threatlint_web_organizations.sql` (the web app's entrances), which the suite of section 14 checks, and section 17 for `0011_threatlint_web_model.sql` (the organization's model on the web, and confirmed roles), which `web/tests/shared-library-org-web-model-rls.test.cjs` checks, and section 18 for `0012_threatlint_confirmed_configuration.sql` (who may change the configuration), which the suite of section 17 checks, and section 19 for `0013_threatlint_confirmations.sql` (requests for a confirmation), which `web/tests/shared-library-org-confirmations-rls.test.cjs` checks. 0008 also replaces the functions of 0004 whose rules it changes; sections 1 to 13 describe a project that has it.
+This is the interface the desktop app (directly, with the person's own session) and the web gateway (through its own Postgres role) build on. Migration `0004_threatlint_organizations.sql` implements it, and the real-Postgres suite `web/tests/shared-library-orgs-rls.test.cjs` checks it. Change the three together. Section 11 is the same for `0005_threatlint_organization_data.sql` (connections and settings), which `web/tests/shared-library-org-data-rls.test.cjs` checks, section 12 for `0006_threatlint_organization_decisions.sql` (triage decisions), section 13 for `0007_threatlint_found_counts.sql` (found counts), section 14 for `0008_threatlint_github_access.sql` (access through a GitHub organization), which `web/tests/shared-library-org-github-rls.test.cjs` checks, and section 15 for `0009_threatlint_organization_model.sql` (the organization's model), which `web/tests/shared-library-org-model-rls.test.cjs` checks, and section 16 for `0010_threatlint_web_organizations.sql` (the web app's entrances), which the suite of section 14 checks, and section 17 for `0011_threatlint_web_model.sql` (the organization's model on the web, and confirmed roles), which `web/tests/shared-library-org-web-model-rls.test.cjs` checks, and section 18 for `0012_threatlint_confirmed_configuration.sql` (who may change the configuration), which the suite of section 17 checks, and section 19 for `0013_threatlint_web_changes.sql` (an administrator's changes in the web app), which `web/tests/shared-library-org-web-changes-rls.test.cjs` checks. 0008 also replaces the functions of 0004 whose rules it changes; sections 1 to 13 describe a project that has it.
 
 It comes after `0001_threatlint_shared_library.sql` (the shared library it replaces) and `0002_threatlint_gateway_directory.sql` (the web gateway's invitation directory, which it leaves as it is).
 
@@ -12,7 +12,7 @@ Examples are neutral: Acme, octocat (GitHub account 583231), alice@example.com.
 - **Each rule is implemented once**, as `threatlint_private.op_*(p_actor bigint, …)`. There are three thin wrapper families:
   - **Desktop:** `public.threatlint_*`, EXECUTE for `authenticated` only. The actor is `caller_github_id()`.
   - **Gateway:** `public.threatlint_gw_*`, EXECUTE for `threatlint_gateway` only. The actor is `p_actor`. Each wrapper also refuses (`forbidden`) unless `pg_has_role(session_user, 'threatlint_gateway', 'member')`, so a stray grant still can't open it to PostgREST, whose session user is `authenticator`.
-  - **Service:** `public.threatlint_svc_*`, EXECUTE for `service_role` only, for the Edge Functions `threatlint-github` (§14), `threatlint-github-web` (§16) and `threatlint-credentials-web` (§17). The actor is `p_actor`, or whom a ticket was made for. Each wrapper also refuses (`forbidden`) unless the request runs as `service_role` (the setting `role`, which PostgREST sets for each request), so a stray grant still can't open it.
+  - **Service:** `public.threatlint_svc_*`, EXECUTE for `service_role` only, for the Edge Functions `threatlint-github` (§14), `threatlint-github-web` (§16) and `threatlint-credentials-web` (§17, §19). The actor is `p_actor`, which the function has proved, or whom a ticket was made for. Each wrapper also refuses (`forbidden`) unless the request runs as `service_role` (the setting `role`, which PostgREST sets for each request), so a stray grant still can't open it.
 - **Access is read from tables on every call.** Nothing is cached in tokens.
 - **Nothing is deleted.** No function deletes a row of a table this migration creates, no foreign key cascades, and a trigger refuses `DELETE` and `TRUNCATE` on every one of them, also for the project owner in the SQL editor (`hard_delete_refused`, §2). A row ends with a status and a time (`ended_at`, `status`, `deleted_at`) and stays. The audit trail (`events`) and what every published version says, its texts, findings and files (`threatlint_report_versions`, `threatlint_findings`, `threatlint_report_files`), also refuse `UPDATE` (`append_only`), so nothing rewrites what was recorded or published. One update passes them: a version's `uploader_id` set to null with nothing else changed, only once that `auth.users` row no longer exists. It is the update the column's `on delete set null` key makes when Supabase Auth deletes the user, so deleting a user who published versions succeeds and leaves those versions otherwise as they were. Any other update of a version is refused, also one that sets `uploader_id` alone to null while the user still exists, changes it to another user, or nulls it together with any other column. The row is compared as text, not as `jsonb`, so a number of `quality`, `upload` or `local` written in another form of the same value (`1` as `1.0`) is a change too. These triggers, and the last-administrator backstop (§4), fire always (`ENABLE ALWAYS`), also with `session_replication_role = replica`. The project owner may redact a deleted report's texts by the procedure of the README (section 8), which turns the versions' and findings' triggers off and on again in one transaction. Files in Storage are not rows of these tables: replaced and unpublished files are still removed from the bucket (§9), as Storage counts their bytes.
 - **The tables are in third normal form.** No column holds a list or a group that other rows or rules read (such lists are rows of their own table), and no column holds a value another column or other rows already determine: copies, counts, sums and values computed from another column (a rank from a severity, a sort key from an id) are computed when read, with an index on the expression where a query needs one. A JSON document the Workbench sends and gets back whole, which no rule, filter or quota reads inside (a report's `quality`, `upload` and `local`, a finding's `evidence`; a publish of a version again only compares the `agentId` of `local` with the one sent, §6), is one value. Deliberate exceptions, each a fact of its own moment rather than a copy kept in step: an event's columns (what was true when it happened), an invitation's `expires_at` (the expiry it was made with), an organization's `created_by` (who created it, which the creator limits and the creation request read, also after that membership ends), and `people.user_id` and a version's `uploader_id` (the Supabase user of the last sign-in, and of the version's upload). A link's `app_id` and `github_org_id` (§14) are what its installation is at GitHub: the database cannot look that up, GitHub no longer answers for one that is gone, and the second is what has to be unique. In one table two columns depend on a part of the key: `finding_decision_findings.org_id` (the decision gives it) and `.version` (the decision and the report give it). They are there for its foreign keys: a finding's own key has both, and `org_id` in both keys is what keeps a decision from naming a finding of another organization. No row of these tables ever changes, so they stay the same. One table pair is a kept count, on purpose: `upload_totals` and `upload_hours` (§4) repeat what `storage.objects` determines, because that table is Supabase's, which allows policies and triggers on it but no index ([its change of April 2025](https://supabase.com/changelog/34270-restricting-access-on-auth-storage-and-realtime-schemas-on-april-21-2025), [Storage schema](https://supabase.com/docs/guides/storage/schema/design)), and without one every upload would read every file of the project (§9).
@@ -265,7 +265,7 @@ All have row level security, no grants and the no-delete triggers; the ones mark
 - **`integrations`**: `id uuid pk` (chosen by the client, as a secret is sealed to it before it is saved), `org_id`, `provider`, `revision int` (the current one), `is_default`, `created_by`, `created_at`, `deleted_at`, `deleted_by`. At most one live default per organization and provider. The provider never changes. Its kind (`tracker | source | scanner | model | records`) is not stored: the provider determines it (`integration_provider`).
 - **`integration_revisions(integration_id, revision, name, enabled, moved, changed_by, changed_at)`** and **`integration_fields(integration_id, revision, name, value)`**, append-only: each save is a whole new revision. `moved` says that an address field (below) differs from the revision before. The fields are those the provider has; the table itself refuses the name of a secret, in any case. A value is 1 byte to 8 KiB. A `baseUrl`, `instance` or `repositoryUrl` starts with `https://` or `http://`. An address in any field holds no username or password.
 - **`integration_secrets`**: a row for each secret ever saved: `name`, `ciphertext`, `set_by`, `set_at`, `ended_at`, `ended_by`, `end_reason` (`replaced | destination | removed`). A secret that ends loses its ciphertext and keeps its row. Deleting the organization ends all of them (`removed`), by a trigger on `organizations`: nobody could do it afterwards. The trigger refuses `deleted_at` without `deleted_by` while there are any.
-- **`integration_secret_receipts(secret_id, github_id, received_at)`**, append-only: the first time a person's own computer received a secret (the desktop entrance of `use_integration`; the web gateway keeps secrets on its server and leaves none). `received_secrets` answers it for the people who left or are viewers now.
+- **`integration_secret_receipts(secret_id, github_id, received_at)`**, append-only: the first time a person's own computer received a secret (the desktop entrance of `use_integration`; the service's leaves none). `received_secrets` answers it for the people who left or are viewers now.
 - **`organization_settings(id, org_id, name, value, set_by, set_at)`** and **`organization_setting_items(setting_id, item)`**, append-only: the newest row of a name is the setting; one without a value or items is cleared. Items are the texts of `allowed_models`, the only list.
 - **`events`** gains `integration_id uuid null` and the kinds `integration_saved` (`count` is the revision), `integration_default_set`, `integration_default_cleared`, `integration_removed`, `integration_secret_set` and `integration_secret_ended` (`reason` is the secret's name), `credential_used` (`reason` is the purpose) and `setting_set` (`reason` is the setting's name).
 - **`settings`** gains three limits: `integrations_per_org` (50), `config_changes_per_org_per_day` (200: saves, defaults, removals and settings) and `changes_per_group` (100,000 for an organization's `settings` number).
@@ -287,7 +287,7 @@ All have row level security, no grants and the no-delete triggers; the ones mark
 
 ### Functions
 
-Desktop wrappers are named below; the web gateway has the same as `threatlint_gw_*` with `p_actor` first. Those that change something refuse there since 0012 (§18).
+Desktop wrappers are named below; the web gateway has the same as `threatlint_gw_*` with `p_actor` first. Those that change something refuse there since 0012 (§18), and `threatlint_gw_use_integration` is gone since 0013. §19 says what 0013 adds to the answers of `threatlint_integrations` and `threatlint_integration_history`.
 
 - **`threatlint_integrations(p_org)`** → `{ change, memberSince, integrations: [entry] }`, by name. `change` is the `settings` number; `memberSince` is when the caller accepted. An **entry** is `{ id, provider, kind, name, enabled, isDefault, revision, fields: { <name>: <text> }, secrets: { <name>: { setBy, setAt } }, createdBy, createdAt, changedBy, changedAt, destinationChangedBy, destinationChangedAt }`. A person is `{ githubId, login }`. The last two are of the newest `moved` revision, null without one: a changed account (a username, an app id, a sign-in type) ends a secret but is no new destination. A client tells members of a connection by `createdBy` and `createdAt` until it was moved.
 - **`threatlint_save_integration(p_org, p_integration, p_revision, p_connection, p_secrets = null)`** → entry. `p_connection` is exactly `{ provider, name, enabled, isDefault, fields }`, with no field the provider does not have; `p_secrets` is `{ <name>: <sealed> }` for the ones that change. `p_revision` is the revision it started from, 0 for a new connection. A stale one is `conflict: @login changed this connection after you opened it`. A connection that is off is never the default.
@@ -299,7 +299,7 @@ Desktop wrappers are named below; the web gateway has the same as `threatlint_gw
 - **`threatlint_organization_settings(p_org)`** → `{ change, settings: { <name>: { id, value, setBy, setAt } } }`: the settings ever set, `value` null for a cleared one.
 - **`threatlint_set_setting(p_org, p_name, p_value, p_from = null)`** → the setting's entry. `p_value` null clears it. `p_from` is the `id` it started from, null when it was never set; a stale one is a `conflict`. Names (`threatlint_private.organization_setting_names()`): `scan_model`, `general_model`, `allowed_models`, `aws_start_url`, `aws_sso_region`, `aws_region`, `aws_account_id`, `aws_role`, `sso_url`, `report_footer`, `email_domain`, `secret_validation`. The database checks the size and the type; what a value means is the Workbench's to check. Threatlint releases from 0009 on call neither of these two functions: the saved rows stay and are not used.
 
-Besides the usual refusals: a change by anyone but a confirmed administrator in the desktop app is `forbidden` (§18); `suspended` for every change but a removal, and for a use; `limit` past one of the three limits; `invalid` for anything not as above; `not_found` for a connection of another organization, a removed one or none (the three alike).
+Besides the usual refusals: a change by anyone but a confirmed administrator with their own sign-in is `forbidden` (§18); `suspended` for every change but a removal, and for a use; `limit` past one of the three limits; `invalid` for anything not as above; `not_found` for a connection of another organization, a removed one or none (the three alike).
 
 ### Behaviour of the migration
 
@@ -465,12 +465,12 @@ It refuses to run without 0007 and records `'0008'`. It can be applied again, an
 
 ### Functions
 
-Also as `threatlint_gw_*` with `p_actor` first; there a choice is refused since 0012 (§18).
+Also as `threatlint_gw_*` with `p_actor` first; there a choice is refused since 0012 (§18, §19).
 
 - **`threatlint_organization_model(p_org)`** → `{ change, model }`, for every accepted member. `change` is the `settings` number. `model` is `{ id, integration, setBy, setAt }`, or null when none is chosen. What it runs is in the `fields` of that connection (`threatlint_integrations`).
 - **`threatlint_set_organization_model(p_org, p_integration, p_from = null)`** → the same, after the change. `p_integration` null chooses none. `p_from` is the `id` of the choice it started from, null when there was none; when another one counts now it is `conflict: @login changed the organization model after you opened it`. The same choice again changes nothing. A change moves the `settings` number.
 
-Besides the usual refusals: a choice by anyone but a confirmed administrator in the desktop app is `forbidden` (§18); `suspended`; `limit` past `config_changes_per_org_per_day` (a choice that is made counts, one that ends does not) or `changes_per_group`; `not_found` for a connection of another organization, a removed one or none; `invalid` when the connection is not a model service, is turned off, or has no model or no API key, and the text says which.
+Besides the usual refusals: a choice by anyone but a confirmed administrator with their own sign-in is `forbidden` (§18); `suspended`; `limit` past `config_changes_per_org_per_day` (a choice that is made counts, one that ends does not) or `changes_per_group`; `not_found` for a connection of another organization, a removed one or none; `invalid` when the connection is not a model service, is turned off, or has no model or no API key, and the text says which.
 
 ### Behaviour of the migration
 
@@ -509,7 +509,7 @@ EXECUTE for `threatlint_gateway`, `p_actor` first, as in §7.
 
 `functions/threatlint-github-web/` is the service of §14 with another way to know who calls. Each request has a `ticket` in its body and no token of Supabase, so Supabase's own check of a JWT is off for it. The ticket's action, and for `connect` its organization, must be those of the request.
 
-To connect, a ticket is not enough: it proves that the gateway asks, not that the person is there. The request also has `personToken`, the access token of the person's own sign-in to the web app. The function checks its signature with the keys of the Auth0 tenant, its issuer, audience, application and times, that it was given at most five minutes ago, and that its subject is `github|<number>` with the ticket's number. Otherwise the answer is `sign_in_again`, and the ticket is used up. Without the settings of the sign-in `connect` answers `not_configured`; `status` and `check` need none. The gateway checks the token first, with one minute less for its age, so that a wrong one uses up no ticket (`web/lib/gateway/organization-routes.cjs`).
+To connect, a ticket is not enough: it proves that the gateway asks, not that the person is there. The request also has `personToken`, the access token of the person's own sign-in to the web app. The function checks its signature with the keys of the Auth0 tenant, its issuer, audience, application and times, that it was given at most five minutes ago, and that its subject is `github|<number>` with the ticket's number. Otherwise the answer is `sign_in_again`, and the ticket is used up. Without the settings of the sign-in `connect` answers `not_configured`; `status` and `check` need none. The gateway checks the token first, with one minute less for its age, so that a wrong one uses up no ticket (`web/lib/gateway/organization-routes.cjs`). The function records the connection with `threatlint_svc_web_github_connect` (§19), so an administrator who is confirmed confirms the link's role with it, as in the desktop app. In a project without 0013 the answer is `PGRST202`, and the web app says that the project is not set up for it.
 
 ### What a gateway's login can do
 
@@ -517,7 +517,7 @@ It speaks for every person, so whoever has it can read and change what any membe
 
 It can fill tables whose rows cannot be deleted. With made-up GitHub numbers it can also use up the requests to GitHub that the App has to spare: until they are given back, nobody new joins through GitHub and no organization can be connected, in the desktop app too. Members who are in already keep their half.
 
-It cannot read a table, record an answer of GitHub, use a ticket up, or connect a GitHub organization whose owner did not sign in to the web app within the last five minutes. It can give anybody a role, but such a role opens no saved key and changes no configuration, and no function of it allows the organization's model on the web or confirms a member (§17). It gets sealed secrets (`threatlint_gw_use_integration`) and no key to open them. The one it can have opened is that of a model an administrator allowed on the web, with a ticket (§17). How to cut it off is in the [README](README.md#connect-the-web-gateway).
+It cannot read a table, record an answer of GitHub, use a ticket up, or connect a GitHub organization whose owner did not sign in to the web app within the last five minutes. It can give anybody a role, but such a role opens no saved key and changes no configuration, and no function of it allows the organization's model on the web or confirms a member (§17). Since 0013 it gets no saved secret, not even sealed (§19). The one it can have opened is that of a model an administrator allowed on the web, with a ticket (§17). How to cut it off is in the [README](README.md#connect-the-web-gateway).
 
 ### Behaviour of the migration
 
@@ -541,21 +541,21 @@ Triggers on `memberships`, `invitations` and `github_links` write the rows, so e
 |---|---|
 | A person makes an organization | their own first membership |
 | A person is added or invited on the desktop | when the administrator who does it is confirmed |
-| The same through the gateway | never |
+| The same through the gateway | never. Through the service, for somebody who signed in to the web app themselves, as on the desktop (§19) |
 | A member's role is made higher, in either app | never by that alone: the name and username beside the member may be what the gateway said. `threatlint_confirm_member` comes after it |
 | An invited person signs in | in the desktop app, when the invitation is. In a session of the gateway never, as only the gateway says whose the username is |
-| A GitHub organization is connected | in the desktop app, when the administrator who connects it is confirmed. Through the web app never: the server chooses the role, and sees the sign-in of whoever just signed in. A connection counts as the web app's when the person got a ticket for one in the last 5 minutes |
-| The role that a link gives is made higher | on the desktop, when the administrator who does it is confirmed, and the link was from the start |
+| A GitHub organization is connected | in the desktop app, when the administrator who connects it is confirmed. By these triggers never through the web app: a connection counts as the web app's when the person got a ticket for one in the last 5 minutes. Since 0013 `threatlint_svc_web_github_connect` confirms it after them (§19) |
+| The role that a link gives is made higher | on the desktop, and since 0013 through the service, when the administrator who does it is confirmed, and the link was from the start |
 | GitHub confirms a member, who joins | when the link's role is. Never when a role was set for them in an earlier membership of this kind: they keep that role, and are confirmed anew |
 | A role is made lower | up to the lower role. The way back up needs a new confirmation |
 | Somebody is removed, or leaves, and is added again | as for anybody who is new |
 
 Whose session it is, is the setting `role` that PostgREST sets for each request; the gateway's login cannot set it to `authenticated` or `service_role`. Claims in a session of the gateway are not looked at. `authenticated` is anybody with a Supabase sign-in of the person. That it is the desktop app is not the database's to see: it holds only while the project sends no sign-in to the web app's server (below).
 
-- **`threatlint_unconfirmed_members(p_org)`** (also `threatlint_gw_unconfirmed_members`) → `{ people: [{ person: { githubId, login }, role, since }] }`, the longest first. An administrator reads all of them, anybody else only whether they are one themselves. `since` is when they got the role. **Show the number too:** the login and the name may be what the gateway said, so a question about the person starts with the number and leaves the name out.
-- **`threatlint_confirm_member(p_org, p_github_id, p_role = null)`** → the same list, after it. For a confirmed administrator who does not depend on GitHub, else `forbidden`. `not_found` for anybody but a current member who accepted. `p_role` is the role the administrator saw: when the member has another one by now it is `conflict`. Send it always. Again changes nothing. There is no gateway function that confirms.
+- **`threatlint_unconfirmed_members(p_org)`** (also `threatlint_gw_unconfirmed_members`) → `{ people: [{ person: { githubId, login }, role, since }] }`, the longest first. An administrator reads all of them, anybody else only whether they are one themselves. `since` is when they got the role. **Show the number too:** the login and the name may be what the gateway said, so a question about the person starts with the number and leaves the name out. Since 0013 an administrator also reads by whom the others were confirmed (§19).
+- **`threatlint_confirm_member(p_org, p_github_id, p_role = null)`** → the same list, after it. For a confirmed administrator who does not depend on GitHub, else `forbidden`. `not_found` for anybody but a current member who accepted. `p_role` is the role the administrator saw: when the member has another one by now it is `conflict`. Send it always. Again changes nothing. There is no gateway function that confirms; the service has one (§19).
 
-`threatlint_use_integration` and `threatlint_gw_use_integration` refuse a person who is not confirmed with `forbidden: your access has to be confirmed first: …`, only when the connection has a secret. No event and no receipt is written then.
+`threatlint_use_integration` refuses a person who is not confirmed with `forbidden: your access has to be confirmed first: …`, only when the connection has a secret. No event and no receipt is written then.
 
 **When nobody can confirm.** An organization may have no confirmed administrator who does not depend on GitHub, for example when the only one left. The project's owner then makes sure who the person is, and confirms them in the SQL editor:
 
@@ -572,7 +572,7 @@ where o.slug = '<slug>' and m.github_id = <GitHub number>
 **`web_model_permissions(id, model_id, allowed, set_by, set_at)`**, append-only. It names the **choice** (`organization_models.id`), and the newest row of the choice that counts now decides. So every new choice needs a new permission, also one that names the same connection again. A new key for the same connection does not.
 
 - **`threatlint_web_model(p_org)`** (also `threatlint_gw_web_model`) → `{ allowed, setBy, setAt }`, for every accepted member. `setBy` and `setAt` say who allowed it or ended that, and are null while nobody decided about this choice.
-- **`threatlint_set_web_model(p_org, p_choice)`** → the same, after the change; the desktop only.
+- **`threatlint_set_web_model(p_org, p_choice)`** → the same, after the change; for the desktop app. The web app has `threatlint_svc_allow_web_model` (§19).
   - `p_choice` is the `id` of the choice the administrator read (`threatlint_organization_model`). When another one or none counts now it is `conflict`. Only for a confirmed administrator (`forbidden`), not in a suspended organization (`suspended`), and `config_changes_per_org_per_day` times a day (`limit`; these count for themselves).
   - `p_choice` null ends it: for every administrator, always.
 - **`threatlint_gw_end_web_model(p_actor, p_org)`** → the same; the web app can end it. No gateway function allows it.
@@ -586,7 +586,7 @@ Repeating either changes nothing. A change moves the `settings` number.
 - **`threatlint_gw_web_model_ticket(p_actor, p_org)`** → `{ ticket }`. For an administrator or analyst who is confirmed, while the model is allowed and the organization is not suspended; everybody else is `forbidden`, `suspended` or `not_member`.
 - **`threatlint_svc_open_web_model(p_ticket, p_purpose)`** → what `threatlint_use_integration` answers, and `organization`; for `service_role` only. `p_purpose` is `review` or `chat` (`invalid`). It uses the ticket up and decides everything again under the lock of the organization's row. A ticket that is wrong, used, replaced or 60 seconds old gets one refusal, `forbidden`. A ticket gives at most one key: a refusal does not use it up. No receipt is written, as no person's computer gets the key.
 
-The function `functions/threatlint-credentials-web/` takes POST `{ action: 'open', ticket, purpose }` and answers what `open` of `threatlint-credentials` does (§11). A ticket is the only thing it accepts: Supabase's own check of a JWT is off for it, `status` does not exist, and a request that names an organization or a connection changes nothing. It asks the database with the project's secret key and opens the secret with the binding of the database's answer. It uses the settings `THREATLINT_CREDENTIALS_KEY` and `THREATLINT_CREDENTIALS_PREVIOUS_KEYS` of `threatlint-credentials`. Without them it answers `not_configured` before a ticket is used up.
+For a run, the function `functions/threatlint-credentials-web/` takes POST `{ action: 'open', ticket, purpose }` and answers what `open` of `threatlint-credentials` does (§11). Only a ticket opens a key: Supabase's own check of a JWT is off for the function, `status` does not exist, and a request that names an organization or a connection changes nothing. It asks the database with the project's secret key and opens the secret with the binding of the database's answer. It uses the settings `THREATLINT_CREDENTIALS_KEY` and `THREATLINT_CREDENTIALS_PREVIOUS_KEYS` of `threatlint-credentials`. Without them it answers `not_configured` before a ticket is used up. What it does for an administrator is in §19.
 
 **`events`** gains `web_model_allowed` and `web_model_ended` (`integration_id`), `web_model_used` (`integration_id`, `reason` is the purpose; at most one an hour for each person and connection, beside `credential_used`) and `member_confirmed` (`role`).
 
@@ -594,9 +594,9 @@ The function `functions/threatlint-credentials-web/` takes POST `{ action: 'open
 
 **This holds only when neither the project's Site URL nor one of its Redirect URLs is an address of the web app, or of anything else on its server** ([README](README.md#the-site-url)). Supabase sends a sign-in there that somebody else began. The server would then have a real sign-in of whoever opens the web app: it opens every key that person can, and with that of an administrator confirms people and allows the model. No function can tell it from the desktop app.
 
-With the gateway's login they open no key that is not allowed, give or move no permission, and change neither an organization's connections and model nor which organization a member's desktop app opens (§18). They can get tickets, and so the key of an **allowed** model, for as long as it is allowed, in the name of any confirmed administrator or analyst. That is what an administrator accepts by allowing it. After such an incident end the permission, and replace the key at the model service.
+With the gateway's login alone they open no key that is not allowed, give or move no permission, and change neither an organization's connections and model nor which organization a member's desktop app opens (§18). They can get tickets, and so the key of an **allowed** model, for as long as it is allowed, in the name of any confirmed administrator or analyst. That is what an administrator accepts by allowing it. After such an incident end the permission, and replace the key at the model service.
 
-Somebody who has the whole server also sees the web app's own sign-in, that of Auth0, of whoever uses it at that time. With that of an administrator they can connect a GitHub organization this same person owns (§16), but its members are not confirmed. The gateway must not hold the project's secret key: with that key it is the service, and every saved key counts as leaked.
+Somebody who has the whole server also sees the web app's own sign-in, that of Auth0, of whoever uses it at that time. Since 0013, with that of a confirmed administrator, they can do what this person can in the web app: change connections and the model, allow it, add and confirm people, and connect a GitHub organization that the person owns (§16, §19). The gateway must not hold the project's secret key: with that key it is the service, and every saved key counts as leaked.
 
 ### Behaviour of the migration
 
@@ -607,7 +607,7 @@ The first time, it decides who starts as confirmed. No row says through which ap
 - confirmed: who made the organization; members, open invitations and links from before 0010; members who joined since then through such a link, up to what its role is confirmed for.
 - not confirmed: administrators and analysts who were added, invited or made higher since then, on the desktop too, and members through a GitHub organization that was connected since then.
 
-A confirmed administrator confirms them in the desktop app. A project without this migration answers `PGRST202` for its functions.
+A confirmed administrator confirms them in the desktop app, or since 0013 in the web app (§19). A project without this migration answers `PGRST202` for its functions.
 
 The suites are `web/tests/shared-library-org-web-model-rls.test.cjs` for the database and `web/tests/credential-service.test.cjs` for the function.
 
@@ -617,7 +617,7 @@ Members' desktop apps send source code to the organization's model, and findings
 
 `0012_threatlint_confirmed_configuration.sql` refuses every change of the configuration unless both hold, with `forbidden`:
 
-- **The person is in the desktop app:** the request runs as `authenticated` (§17). In a session of the gateway: `the connections, model and settings of an organization are changed only in the Threatlint desktop app`.
+- **The person is there themselves:** the request runs as `authenticated`, the desktop app (§17), or since 0013 as `service_role`, for an Edge Function that checked their sign-in to the web app (§19). In a session of the gateway: `this is changed only with the administrator's own sign-in`. Until 0013 only the desktop app, with the text `the connections, model and settings of an organization are changed only in the Threatlint desktop app`.
 - **They are an administrator whose role is confirmed** (§17). Otherwise: `your access has to be confirmed first: …`, the text of `threatlint_use_integration`, which the desktop app shows in its own words.
 
 | Action | Not confirmed, or through the gateway | Why |
@@ -629,11 +629,9 @@ Members' desktop apps send source code to the organization's model, and findings
 | End the model on the web (`threatlint_set_web_model` with null, `threatlint_gw_end_web_model`) | allowed to every administrator | It takes a permission away, and no saved connection changes |
 | Delete the organization, which ends its secrets | allowed as before (§14) | Nothing can be sent there afterwards |
 
-Since 0013 the web app can ask for these changes, and a confirmed administrator confirms them where they are signed in themselves (§19).
+**Where the rule is.** `threatlint_private.require_confirmed_configurator(p_actor, p_org)`, which `log_configuration_event` asks before it writes the event of a change. Every operation that changes the configuration writes one in its own transaction, so a refusal undoes the change. **A new operation has to do the same.** 0013 replaces this function, and 0012 applied again brings its own form back (§19). A kind of event counts as a change until that function lists it as none. The rule is not in `require_configurator`, because 0009 has that function and takes the rule away when it is applied again. The check comes after the others, so a request that is also `invalid`, `conflict`, `limit` or `suspended` gets that refusal. A request that changes nothing, such as the same choice again, is answered as before.
 
-**Where the rule is.** `threatlint_private.require_confirmed_configurator(p_actor, p_org)`, which `log_configuration_event` asks before it writes the event of a change. Every operation that changes the configuration writes one in its own transaction, so a refusal undoes the change. **A new operation has to do the same.** A kind of event counts as a change until that function lists it as none. The rule is not in `require_configurator`, because 0009 has that function and takes the rule away when it is applied again. The check comes after the others, so a request that is also `invalid`, `conflict`, `limit` or `suspended` gets that refusal. A request that changes nothing, such as the same choice again, is answered as before.
-
-**The gateway's functions stay.** `threatlint_gw_save_integration`, `threatlint_gw_remove_integration`, `threatlint_gw_set_default_integration`, `threatlint_gw_set_setting` and `threatlint_gw_set_organization_model` refuse every change. Their EXECUTE is not revoked: the closing blocks of 0006 to 0011 want every `threatlint_gw_*` to be the gateway's, and would fail when they are applied again. The web app calls none of them (`WEB_FUNCTIONS` in `web/lib/web-organizations/project-link.cjs`).
+**The gateway's functions stay.** `threatlint_gw_save_integration`, `threatlint_gw_remove_integration`, `threatlint_gw_set_default_integration`, `threatlint_gw_set_setting` and `threatlint_gw_set_organization_model` refuse every change. Their EXECUTE is not revoked: the closing blocks of 0006 to 0011 want every `threatlint_gw_*` to be the gateway's, and would fail when they are applied again. The web app calls none of them (`FUNCTIONS` and `CHANGES` in `web/lib/web-organizations/project-link.cjs`).
 
 **The organization opened last.** `people.last_org_id` is set by `threatlint_open_organization` alone. `threatlint_gw_open_organization` checks, sets `opened_at`, records the event and answers as before, and leaves `last_org_id` as it is: there `p_actor` is only a name. The web app does not read it, because its own session says which organization is open. The rule is a trigger on the column, `people_keep_last_organization`: unless the request runs as `authenticated`, a new value is not taken. Clearing it always works.
 
@@ -651,96 +649,82 @@ It refuses to run without 0011 and records `'0012'`. It creates two functions, `
 
 The suite is `web/tests/shared-library-org-web-model-rls.test.cjs`.
 
-## 19. Requests for a confirmation (migration 0013)
+## 19. An administrator's changes in the web app (migration 0013)
 
-Since §17 and §18 a change of the connections and the model, and the confirmation of a member, need a person who is signed in to the project. The web gateway only names one. `0013_threatlint_confirmations.sql` lets it ask: an app keeps a **request**, and the person confirms it on the **confirmation page** (`web/confirm/`), which is on a host of its own and where they sign in themselves. Both apps ask in the same way. What runs then is the operation that there was before, with the rule of §18.
+An administrator can do in the web app what they can in the desktop app: change connections and the organization's model, allow that model on the web, add, invite and confirm people, and connect a GitHub organization. The gateway's login still can do none of the parts that §17 and §18 keep from it. It only names a person. So these changes take another way: an Edge Function that checks the person's own sign-in to the web app, and `0013_threatlint_web_changes.sql`, which gives the service the functions for them.
 
-### Tables
+### Who may, and how it is proved
 
-All in `threatlint_private`, without a grant, with row level security on. No row is ever changed or deleted.
+1. The person signs in to the web app. The gateway keeps the access token that Auth0 gave them, in memory only, and sends it with a change.
+2. `threatlint-credentials-web` checks the token by itself: signature, issuer, audience, application, times, a subject `github|<number>`, and that it was given at most **eight hours** ago. It takes the person from the token, never from the request. Without a usable token: 403 `sign_in_again`, and nothing was done.
+3. It calls a function `threatlint_svc_*` with the project's secret key and that number as `p_actor`. The database decides everything again, with the same `op_*` as for the desktop app.
 
-- **`confirmation_requests`**: `id`, `org_id`, `kind`, `asked_by`, `on_web` (the gateway asked), `asked_at`.
-- **`confirmation_request_values`**: `(request_id, name)` and a text.
-- **`confirmation_answers`**: one row at most for a request: `confirmed` or not, `answered_by`, `answered_at`.
-
-A request counts for 15 minutes (`confirmation_lasts()`). Nothing writes that it is too old; the time says it.
-
-### Kinds
-
-`confirmation_kind(p_kind)` is the one list of what can be asked. Every value is a text: `'true'`, `'3'`. A name that the kind does not have is `invalid`, so **a secret can never be part of a request**. No refusal repeats a value.
-
-Whoever has the gateway writes these values, and the page shows them. So the database takes only what the app's form could send, and refuses the rest as `invalid` when it is asked (`confirmation_value_fits`, `confirmation_field_fits`):
-
-- a text is one line without hidden characters: a name of at most 200 characters, a field of at most 300, and `triageQuery` of at most 1000;
-- an address has at most 1000 characters, all of ASCII, and a host of letters, digits, `.`, `-` and `_`, or a number in brackets, as a browser writes it. So a host has one spelling and is one word;
-- `effort`, `family` and `signIn` are one of the choices of the provider, and `model` has the form of a model ID: at most 200 letters, digits and `_.:/@-`. A model that is chosen or entered on the page is any text of one line without hidden characters;
-- no value that was sent for the page to show has the host of an address that has to be typed in it, also not with other forms of its letters or signs that cannot be seen (`confirmation_seen`). For the API of a GHE.com, `api.<name>.ghe.com`, that is also `<name>.ghe.com`, as the page takes either. A host without a dot is only a word, and so are a project, a region or an account: a query or a model ID may rightly name them. The page takes these out of what it shows, and the path of the address, and a host in a spelling that only a browser reads, such as `%65` or another way to write a number;
-- a field that stays as it is saved is not judged again. The gateway did not write it, and SonarQube and its repositories may be on one host. The page shows it whole, but for the new address itself.
-
-| Kind | Values | Kept by the database | What the page may send with the answer |
-|---|---|---|---|
-| `save_connection` | `integration`, `revision` (0 for a new one), `provider`, `name`, `enabled`, `isDefault`, and `field.<name>` for each field of the provider that has a value | `choice` | `typed`, `model`, `replaceSecret`, `makeDefault`, `useForOrganization`, `allowWeb`, and the sealed secrets |
-| `remove_connection` | `integration` | `revision` | nothing |
-| `default_connection` | `integration` | `revision` | `makeDefault` |
-| `choose_model` | `integration`, or nothing for no model | `choice`, `revision` | `useForOrganization`, `allowWeb` |
-| `allow_web_model` | nothing | `choice`, `revision` | `allowWeb` |
-| `confirm_member` | `member` (the account's number), `role` | nothing | `typed` |
-
-`choice` is the id of the organization's newest choice of a model (§15), and `revision` that of the connection, for `allow_web_model` of the one that is chosen. When either is another one at the answer, the answer is a `conflict`.
+**The door** is `threatlint_private.svc_administrator(p_actor, p_org)`: the request runs as `service_role`, the number is one, and `require_confirmed_configurator` (§18) lets them. Everything that only a confirmed administrator may do goes through it, also where the operation does not ask by itself. What an unconfirmed administrator may do too goes through `svc_person(p_actor)`, which checks the first two.
 
 ### Functions
 
-For a signed-in person, and those in the first three rows also as `threatlint_gw_*` with `p_actor` first:
+All for `service_role` only, with `p_actor bigint, p_org text` first. The refusals are those of the desktop functions of the same name.
 
-| Function | Who | What |
+| `threatlint_svc_…` | More arguments | Answer |
 |---|---|---|
-| `threatlint_request_confirmation(p_org, p_kind, p_values jsonb)` → state | a confirmed administrator; for `confirm_member` one who does not depend on GitHub (§14) | Keeps a request. `limit` past 20 waiting ones of the person in the organization, and past `config_changes_per_org_per_day` (§11) of the organization in a day, answered or not, as no row is ever deleted. Both count what the gateway asked for apart from what signed-in people asked for. A removal, or the choice of no model while there is one, that a signed-in person asks for has no limit for the day, but `limit` past 20 in 15 minutes that they did not confirm; `not_found` for a connection that is not there; `conflict` for a save whose `revision` is not that of the connection now, or not 0 for one that is not there. It works in a suspended organization, as some of the operations do |
-| `threatlint_confirmation_state(p_org, p_request)` → state | the member who asked | How it stands |
-| `threatlint_decline_confirmation(p_org, p_request)` → state | the member who asked | Takes it back. One that has an answer, or is too old, stays as it is |
-| `threatlint_confirmation(p_request)` → details | the member who asked | What the page shows |
-| `threatlint_confirm(p_request, p_choices, p_secrets)` → state | the person who asked, as a confirmed administrator (§18) | Does it, all or nothing. A request with an answer is not run again |
-| `threatlint_confirmation_secrets(p_request)` → as `threatlint_use_integration` | the same | The saved key, sealed, of a model service that a waiting request saves again at the same address, to load its models. No computer is recorded as having received it |
+| **Through `svc_administrator`** | | |
+| `organization_state` | | of `threatlint_organization_state` |
+| `use_integration` | `p_integration, p_purpose` | the connection with its secrets sealed; `credential_used` is written and no receipt |
+| `save_integration` | `p_integration, p_revision, p_connection, p_secrets` | the entry |
+| `remove_integration` | `p_integration` | `{ id }` |
+| `set_default_integration` | `p_integration` | the entry |
+| `set_organization_model` | `p_integration, p_from` | of `threatlint_set_organization_model` |
+| `allow_web_model` | `p_choice` | of `threatlint_set_web_model` |
+| `confirm_member` | `p_github_id, p_role` | of `threatlint_confirm_member`; `p_role` null is `invalid` |
+| **Through `svc_person`** | | |
+| `add_member` | `p_github_id, p_login, p_name, p_role` | of `threatlint_add_member` |
+| `invite` | `p_login, p_role` | of `threatlint_invite` |
+| `set_role` | `p_github_id, p_role` | null |
+| `set_github_role` | `p_role` | of `threatlint_set_github_role` |
+| `web_github_connect` | those of `threatlint_svc_github_connect` (§14) | the same; for `threatlint-github-web` |
 
-The state is `{ id, kind, state, until }`, with `waiting`, `confirmed`, `declined` or `expired`. A request of somebody else, or of another organization, is `not_found`, as one that never was. So an app finds out whether a project has this migration: `threatlint_confirmation_state` with an id that no request has is `not_found`, and without the migration there is no such function (`PGRST202`).
+**What these confirm** is what the triggers of 0011 confirm for the desktop app (§17), no more: whom a confirmed administrator adds or invites, up to that role; the role of a GitHub organization that they connect; and that role made higher, when the link was confirmed before. `set_role` confirms nobody: `confirm_member` comes after it, as on the desktop. An administrator who is not confirmed can do these five, and confirms nobody by it. The triggers stay as they are, so nothing is confirmed through `threatlint_gw_*`.
 
-The details are the state and:
+`threatlint_gw_use_integration` is dropped. It gave the gateway's login every saved secret, sealed, and no release of the web app calls it. The other `threatlint_gw_*` stay for a web server that is not updated yet: they do what they did, and confirm nobody.
 
-- `askedAt`; `onWeb`; `person`: who is signed in. A person here is `{ githubId, login }`, with the username of their last sign-in to this project (`auth.identities`), or null: that of `people` may come from the gateway;
-- `answered`: `{ at, connection }` of a confirmed or declined request, with the name of the connection it was about or null, and else null;
-- `changed`: whether a waiting request cannot be confirmed any more, because the choice or the revision it was made for is another one by now;
-- `organization`: `{ id, name, createdBy, createdAt, members, first, others }`. `first`: this person never confirmed anything there. `others`: `{ name, deletedAt }` of the other organizations that they are or were in, also deleted ones (`deletedAt` is null for the rest), the earliest first, so that no later one can hide an earlier one: at most 20 that there are and 20 that were deleted. One that they never accepted is not among them, as anybody can add them to an organization of any name. The page shows them all, and warns when one looks like this one, or did when it was deleted;
-- `connection`: `{ id, provider, name, enabled, isDefault, fields, before, savedSecrets, isModel }`, or null. Of a save it is what will be, and `before` what is (`{ name, enabled, isDefault, fields }`, null for a new one). Of anything else it is the connection as it is. `savedSecrets` are names;
-- `member`: `{ role, since, addedBy, addedAt }` for `confirm_member`, without the account, as that is typed. `role` is the one that the request confirms. Null when they are no member with that role now, whether it was changed since or never was so: the gateway can change a role after the page was read; `since` is null when the role is confirmed already;
-- `model`: `{ integration, provider, name, fields, allowedOnWeb }` of the organization's model now, or null;
-- `asks`: below.
+### Which app a change came from
 
-### What the page has to ask
+**`events.app`** is `web`, or null for everything else: the desktop app, what GitHub answered, the project's owner, and every event from before 0013. A trigger sets it, whatever the insert says: `web` in a session of the gateway, and for the service in an event of a connection or after `svc_person`. These answers have it as `app`, for both apps:
 
-Whoever has the gateway can ask for something else than the person clicked. So a yes is not enough: `op_confirm` refuses with `invalid` whatever is missing, wrong or was not asked for. `confirmation_asks` says what that is, and `asks` has it twice: `savedSecret` for an answer without a new secret, and `newSecret` for one with it.
+- **`threatlint_integration_history`**: each entry has `app`, and what one change did is in its order, the last first. There are also entries of the kinds `organization_model_set`, `organization_model_cleared`, `web_model_allowed` and `web_model_ended`.
+- **`threatlint_integrations`** has `removed: [{ id, provider, name, by, at, app }]`: the last 20 connections that were removed in 90 days, the newest first. `threatlint_integration_history` answers for them too.
+- **`threatlint_unconfirmed_members`** has, for an administrator, `confirmed: [{ person, by, at, app }]`, the newest first: the members whose role is confirmed now by somebody's word, and whose. What counts is their last confirmation; a role that became lower is none. When that was their joining, it is the word for the invitation they came with, or for the role of the GitHub organization that they joined through, as it was then. When it is the project's owner's (§17), nobody is named. `at` and `app` are those of that word.
 
-- **`typed`**: names of values that the person enters whole. `p_choices.typed` has to have exactly these, letter for letter. They are the fields of the provider's `address` (§11) that are new or changed, also when only a path, a project or a repository differs, and `member`. The page never shows them. What it does show of a request it draws as data, never in a sentence of its own.
-- **`required`**: ticks without which nothing is confirmed. `makeDefault` and `allowWeb` for the kinds of that name, `useForOrganization` for a choice, `replaceSecret` for a new secret when the connection would keep the one it has, and `useForOrganization` for a new secret or address of the connection that is the organization's model.
-- **`offered`**: ticks that may be given as well. Without `makeDefault` a connection is saved, but is not the default. `allowWeb` counts only for the connection that is the organization's model afterwards. For another one it is `invalid`, as it would open the key of that one.
-- **`needsSecret`**: the saved secret ends with this save, as it is bound to the old address. It is not confirmed without a new one.
-- **`choosesModel`**: the app sent no model, so `p_choices.model` may name one, also one that a request could not bring.
+An app from before 0013 does not look at any of these.
 
-**The permission of §17 belongs to a choice**, and a save changes none. So a new secret or address of the organization's model would be open to the web app at once. `op_confirm` ends the permission then, unless `allowWeb` is ticked. A new name, effort or model of the same connection leaves it.
+### `threatlint-credentials-web` for an administrator
 
-### `threatlint-credentials-page`
+POST, each with `personToken` and `organization`. An `Origin` header is refused: the gateway asks, never a page.
 
-The third entrance of the credential service (§11), in `functions/threatlint-credentials-page/`. Unlike the other two it answers a browser: `POST` and its preflight from the one origin in `THREATLINT_CONFIRM_ORIGIN`, and `forbidden` (403) for every other and for none. It uses the keys of the service and has no secret key of the project. Every call asks the database as the caller.
+| Action | Body | Answer |
+|---|---|---|
+| `seal` | `{ integration, provider, fields, secrets: { <name>: <typed> } }` | `{ secrets: { <name>: <sealed> } }`, as `seal` of §11 |
+| `models` | `{ integration, provider, fields, secrets: { apiKey } or {} }` | `{ models: [{ id, name }], manual }`: what the typed key can use, or without one the saved key |
+| `change` | `{ change, values }` | what `threatlint_svc_<change>` answers |
 
-- **`{ action: 'confirm', request, choices, secrets }`** → the state. It seals the secrets for the organization, the connection, the provider and the fields that `threatlint_confirmation` answers, whatever the call says, and calls `threatlint_confirm`. An answer without a secret goes to the database directly.
-- **`{ action: 'models', request, typed, secrets }`** → `{ models: [{ id, name }], manual }`, for a waiting request that saves a model service. `typed` has to be right before anything goes out. It asks with the typed key, or else with the saved one. `manual` says that the service cannot name all models. An address of their own has to be https, with a host name of more than one part that is no number; there is no redirect, and at most 8 seconds and 1 MiB for each answer. Every failure there is the same `not_listed` (422, as a proxy may answer a page of its own in the place of a 502). A request that is over is a `conflict`, and `unavailable` is only said of the project itself.
-
-`sealSecrets` of `threatlint-credentials/service.mjs` seals for both. `models.mjs` is made by `web/scripts/credential-bindings.cjs` from `web/lib/model-lists.cjs`, with which the Workbench lists models.
+- `change` is one of the functions above but `organization_state`, `use_integration` and `web_github_connect`. `values` has its arguments by their SQL names, without `p_actor` and `p_org`: with one of these, or any other name, it is `invalid`. One that is missing is null.
+- For `models`, `integration` is null for a connection that is not saved yet. The saved key goes only to the address it was saved for: `provider` and the fields it is bound to have to be those of the saved connection, else it is `invalid`. An address that somebody typed has to be `https` with a public name, and no redirect is followed. Whatever fails there is `not_listed` (422) in one sentence.
+- The form of a request is checked first, then the keys of `seal`, then the sign-in, then the database. Its own refusals are those of §11, `sign_in_again` (403) and `sign_in_not_configured` (503, one of the three settings of §16 is missing). The web app says the same as for the last one when the project has no 0013.
+- No answer but that of `open` holds an opened key, and that wants a ticket. No error and no log line holds a token, a secret or a key.
 
 ### What is left to somebody who has the gateway
 
-They can ask in the name of any confirmed administrator, and take such requests back. That fills the 20 places of the person for 15 minutes, and the requests of the organization for a day, after which nothing more is kept, but only those of the web app: people who are signed in, as in the desktop app, have a share of their own, and can always ask for a removal. They can also make an organization in somebody's name and add people to it, so the page says that its maker is only their word. And they can take a person out of their own organization or delete it, so the page names those too. They read how a request stands, and nothing of what it says. They confirm nothing. A person who opens such a request sees what it does, and has to type or tick for everything that widens something; a removal, turning a connection off, and a change of a model's name or effort need one click. The [README](README.md#the-confirmation-page-migration-0013) says what else the page does not stop.
+With its login alone, nothing more than §16 to §18 say, and less than before: no sealed secret.
+
+With the whole server they have the tokens in its memory, those of everybody who signed in to the web app in the last eight hours, and of whoever signs in while they are there. In the name of a confirmed administrator among them they can do all of this section: send an organization's work to an address of theirs, and confirm an account of theirs, which then opens every saved key in the desktop app. That is what the owner of the project accepts with this function. The [README](README.md#an-administrators-changes-in-the-web-app-migration-0013) says how to stop it and what to look at. The page must never come from a process that runs reviews: from there a sign-in could be read. So a web server from before that is not to be used while the function and 0013 are there.
 
 ### Behaviour of the migration
 
-It refuses to run without 0012 and records `'0013'`. It replaces no function and changes no row, so apps from before it work as before. It can be applied again, and so can 0002 and 0006 to 0012 after it, in any order. Its closing block asserts what that of 0011 does, and that the gateway has exactly the three functions above.
+It refuses to run without 0012 and records `'0013'`. It can be applied again, and so can 0002 and 0006 to 0012 after it. **After 0011 or 0012, apply it again:**
 
-The suites are `web/tests/shared-library-org-confirmations-rls.test.cjs` for the database, `web/tests/credential-service.test.cjs` for the function, and `web/tests/confirmation-e2e.test.cjs` for the whole way from an app to the page and back.
+- **0012** brings back that only the desktop app changes the configuration. Every function of `svc_administrator` then refuses, and so do the others where they would confirm somebody: a confirmed administrator adds nobody unconfirmed without a word. The desktop app goes on, and the web app still reads everything and can end the model on the web. It tells these refusals as `sign_in_not_configured`. This is the way to stop the web app's changes at once.
+- **0011** only takes `confirmed` out of `threatlint_unconfirmed_members`.
+
+It locks `events` alone, waits up to 5 seconds for it, and otherwise fails with nothing changed. It changes no row but its own in `schema_version`. Desktop apps and web servers from before it work as before. A project without it answers `PGRST202` for its functions.
+
+The suites are `web/tests/shared-library-org-web-changes-rls.test.cjs` for the database, `web/tests/credential-service.test.cjs` for the function, and `web/tests/organization-changes-e2e.test.cjs` for both apps over all of it.

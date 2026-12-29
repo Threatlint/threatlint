@@ -12,11 +12,12 @@
  *     close() }
  *   config is webOrganizationsConfig()'s (config.cjs)
  *
- *   rpc(name, args)      a desktop function of the contract (threatlint_members): its twin for a gateway
- *                        (threatlint_gw_members) is called, with p_actor. Only those of FUNCTIONS, and only
- *                        with their arguments: a name or a value never becomes part of the SQL. None of them
- *                        changes a connection, or confirms anything: those are asked for with
- *                        threatlint_request_confirmation, and the person confirms them on the confirmation page
+ *   rpc(name, args, { token })   a desktop function of the contract (threatlint_members): its twin for a
+ *                        gateway (threatlint_gw_members) is called, with p_actor. Only those of FUNCTIONS,
+ *                        and only with their arguments: a name or a value never becomes part of the SQL.
+ *                        Those of CHANGES change a connection, or say who may do what. They never go to the
+ *                        database login: the credential service's entrance for the web makes them, once it
+ *                        has checked token by itself and taken the person from it
  *   syncPerson({ login, name, freshAt })   in the place of threatlint_sync_me
  *   access(org)          what the person may do there right now (threatlint_gw_access). It has connections
  *                        and a short time limit of its own, so slow work never delays this answer. A
@@ -28,12 +29,18 @@
  *   invoke('threatlint-credentials', { action: 'open', organization, purpose })   the connection with the
  *                        organization's model and its key, in the same way through the credential service's
  *                        entrance. purpose is 'review' or 'chat'. Only the model that an administrator allowed
- *                        on the web, only for a member who may use it; nothing else can be opened, sealed or
- *                        allowed from here
+ *                        on the web, only for a member who may use it; nothing else can be opened from here
+ *   invoke('threatlint-credentials', { action, organization, integration, provider, fields, secrets },
+ *          { token })    through the same entrance, with token as for a change: 'seal' answers the typed
+ *                        secrets sealed, and 'models' what a key can use, the typed one or the saved one of
+ *                        that connection. The service asks for that list, never this server
  *
- * What the modules pass as token is not used. Every failure is a SupabaseError of the kinds that the
- * client throws (client.cjs), so the modules treat both ways alike. No error and no log line names a
- * person, a value of a call, the database's address or its password.
+ * token is the person's own access token of the web app's sign-in (../gateway/kept-tokens.cjs). Without one
+ * what needs it is refused sign_in_again, and nothing is sent; everything else does not use it. A project
+ * that does not take changes from the web, or no longer, is told as sign_in_not_configured. Every
+ * failure is a SupabaseError of the kinds that the client throws (client.cjs), so the modules treat both ways
+ * alike. No error and no log line names a person, a value of a call, a token, the database's address or its
+ * password.
  */
 const {
   SupabaseError,
@@ -64,8 +71,6 @@ const TIMINGS = Object.freeze({
 const CONNECTIONS = Object.freeze({ work: 8, access: 2 });
 
 const ORG = Object.freeze({ p_org: 'text' });
-const REQUEST = Object.freeze({ p_org: 'text', p_request: 'uuid' });
-const MEMBER = Object.freeze({ p_org: 'text', p_github_id: 'bigint' });
 /** The functions threatlint_gw_* that this link calls, with their arguments after p_actor. */
 const FUNCTIONS = Object.freeze({
   sync_person: { p_login: 'text', p_name: 'text', p_fresh_at: 'timestamptz' },
@@ -79,13 +84,9 @@ const FUNCTIONS = Object.freeze({
   delete_organization: ORG,
   organization_state: ORG,
   members: ORG,
-  add_member: { ...MEMBER, p_login: 'text', p_name: 'text', p_role: 'text' },
-  invite: { p_org: 'text', p_login: 'text', p_role: 'text' },
   revoke_invitation: { p_org: 'text', p_invitation: 'uuid' },
-  set_role: { ...MEMBER, p_role: 'text' },
-  remove_member: MEMBER,
+  remove_member: { p_org: 'text', p_github_id: 'bigint' },
   github_link: ORG,
-  set_github_role: { p_org: 'text', p_role: 'text' },
   unlink_github: ORG,
   integrations: ORG,
   organization_model: ORG,
@@ -95,15 +96,26 @@ const FUNCTIONS = Object.freeze({
   unconfirmed_members: ORG,
   integration_history: { p_org: 'text', p_integration: 'uuid' },
   received_secrets: ORG,
-  request_confirmation: { p_org: 'text', p_kind: 'text', p_values: 'jsonb' },
-  confirmation_state: REQUEST,
-  decline_confirmation: REQUEST,
+});
+/** What needs the person's own sign-in: threatlint_svc_* of the project, with their arguments after p_org. */
+const CHANGES = Object.freeze({
+  save_integration: ['p_integration', 'p_revision', 'p_connection', 'p_secrets'],
+  remove_integration: ['p_integration'],
+  set_default_integration: ['p_integration'],
+  set_organization_model: ['p_integration', 'p_from'],
+  allow_web_model: ['p_choice'],
+  add_member: ['p_github_id', 'p_login', 'p_name', 'p_role'],
+  invite: ['p_login', 'p_role'],
+  set_role: ['p_github_id', 'p_role'],
+  confirm_member: ['p_github_id', 'p_role'],
+  set_github_role: ['p_role'],
 });
 /** Functions of this link alone: no module asks for them by name. */
 const OWN = new Set(['sync_person', 'access', 'github_ticket', 'web_model_ticket']);
 
 const ACTIONS = new Set(['status', 'check', 'connect']);
 const PURPOSES = new Set(['review', 'chat']);
+const CREDENTIAL_ENTRANCE = 'threatlint-credentials-web';
 const GITHUB_NUMBER = /^[1-9][0-9]{0,15}$/;
 /** Each of PostgreSQL's has a digit, and Node's EPIPE and EPERM have none. */
 const SQL_STATE = /^(?=.*[0-9])[0-9A-Z]{5}$/;
@@ -126,6 +138,21 @@ function statusOf(state) {
 const unavailable = (code, message) => new SupabaseError('unavailable', code, message);
 const closing = () => unavailable('closed', 'The shared library is closing');
 const timedOut = () => unavailable('timeout', 'The shared library database did not answer in time');
+
+const signInAgain = () =>
+  new SupabaseError('refused', 'sign_in_again', 'a sign-in of the last hours is needed');
+const notSetUp = () =>
+  new SupabaseError('refused', 'sign_in_not_configured', 'the web app cannot change this project');
+/** The project has no such Edge Function, or a release of it that knows nothing but tickets. */
+const isEntranceMissing = error =>
+  ['NOT_FOUND', 'http_404'].includes(error?.code) ||
+  /^this ticket is not valid\b/.test(String(error?.message));
+/** The project has no functions for the changes (its migration 0013), or 0012 took them back. */
+const areChangesOff = error =>
+  error?.code === 'PGRST202' ||
+  /^the connections, model and settings of an organization are changed only in the Threatlint desktop app\b/.test(
+    String(error?.message),
+  );
 
 const stateOf = error => (SQL_STATE.test(String(error?.code)) ? error.code : null);
 
@@ -275,14 +302,55 @@ function createProjectLink({
     const { action, organization } = json;
     if (!ACTIONS.has(action)) throw new TypeError('An action of the GitHub access is required');
     const args = { p_action: action, ...(action === 'connect' ? { p_org: organization } : {}) };
-    return throughEntrance(
-      {
-        ...{ line: `${actor} ${action}`, name: 'threatlint-github-web', json },
-        ticketOf: ms => call(actor, 'github_ticket', args, ms),
-      },
-      options,
-    );
+    try {
+      return await throughEntrance(
+        {
+          ...{ line: `${actor} ${action}`, name: 'threatlint-github-web', json },
+          ticketOf: ms => call(actor, 'github_ticket', args, ms),
+        },
+        options,
+      );
+    } catch (error) {
+      throw action === 'connect' && areChangesOff(error) ? notSetUp() : error;
+    }
   }
+
+  /**
+   * What the credential service's entrance does for whoever signed in with token. Who that is, the service
+   * reads from the token: the number that this link was made for is not sent.
+   */
+  async function askWithSignIn(token, json, { timeout = settings.serviceMs } = {}) {
+    if (!token) throw signInAgain();
+    const secrets = [token, ...Object.values(json.secrets ?? {})];
+    try {
+      return await service.invoke(
+        CREDENTIAL_ENTRANCE,
+        { ...json, personToken: token },
+        { secrets, timeout },
+      );
+    } catch (error) {
+      throw isEntranceMissing(error) || areChangesOff(error) ? notSetUp() : error;
+    }
+  }
+
+  async function change(name, { p_org: organization, ...values }, { token } = {}) {
+    if (!Object.keys(values).every(key => CHANGES[name].includes(key)))
+      throw new TypeError(`An argument of ${name} is not known`);
+    try {
+      return await askWithSignIn(token, { action: 'change', change: name, organization, values });
+    } catch (error) {
+      if (error?.code === 'not_configured') throw notSetUp();
+      // The service had no answer: the change may have been made all the same.
+      if (error?.kind === 'refused' && error.code === 'unavailable')
+        throw unavailable('not_answered', 'The shared library database did not answer');
+      throw error;
+    }
+  }
+
+  const askCredentials = (actor, json, options) =>
+    json.action === 'seal' || json.action === 'models'
+      ? askWithSignIn(options?.token, json, options)
+      : openWebModel(actor, json, options);
 
   /** The service opens the model that the organization allows on the web, whatever else is asked for. */
   async function openWebModel(actor, { action, organization, purpose }, options) {
@@ -290,7 +358,7 @@ function createProjectLink({
       throw new TypeError('The web gateway only opens the model of an organization');
     return throughEntrance(
       {
-        ...{ line: `${actor} model ${organization}`, name: 'threatlint-credentials-web' },
+        ...{ line: `${actor} model ${organization}`, name: CREDENTIAL_ENTRANCE },
         json: { action, purpose },
         ticketOf: ms => call(actor, 'web_model_ticket', { p_org: organization }, ms),
       },
@@ -301,7 +369,7 @@ function createProjectLink({
   /** By the name of the service for the desktop app, which the modules use. */
   const SERVICES = {
     'threatlint-github': askGitHubAccess,
-    'threatlint-credentials': openWebModel,
+    'threatlint-credentials': askCredentials,
   };
 
   // ── One person ────────────────────────────────────────────────────────────────────────────────
@@ -310,8 +378,9 @@ function createProjectLink({
     if (typeof githubId !== 'string' || !GITHUB_NUMBER.test(githubId))
       throw new TypeError('A verified GitHub account number is required');
     return Object.freeze({
-      async rpc(name, args = {}) {
+      async rpc(name, args = {}, options = {}) {
         const [, twin] = /^threatlint_([a-z_]+)$/.exec(String(name)) || [];
+        if (twin && Object.hasOwn(CHANGES, twin)) return change(twin, args, options);
         if (!twin || !Object.hasOwn(FUNCTIONS, twin) || OWN.has(twin))
           throw new TypeError('A function that the web gateway may call is required');
         return call(githubId, twin, args);
@@ -342,4 +411,9 @@ function createProjectLink({
   return { forPerson, close };
 }
 
-module.exports = { createProjectLink, statementOf, WEB_FUNCTIONS: FUNCTIONS };
+module.exports = {
+  createProjectLink,
+  statementOf,
+  WEB_FUNCTIONS: FUNCTIONS,
+  WEB_CHANGES: CHANGES,
+};

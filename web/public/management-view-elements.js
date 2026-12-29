@@ -37,6 +37,7 @@
       'organization-note',
       'organization-received',
       'management-connections',
+      'organization-removed',
       'management-connections-error',
     ])
       place.append(own(document.getElementById(name).cloneNode(true)));

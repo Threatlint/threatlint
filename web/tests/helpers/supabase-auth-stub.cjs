@@ -258,8 +258,6 @@ async function startSupabaseAuthStub(
     expiresIn,
     calls: [],
     authorizations: [],
-    /** The project's Redirect URLs, each a whole address. */
-    redirectUrls: new Set(),
     codes: new Map(),
     tokens: new Map(),
     refreshTokens: new Map(),
@@ -371,8 +369,7 @@ async function startSupabaseAuthStub(
     const outcome = stub.next || { user: stub.user };
     stub.next = null;
     // GoTrue accepts an IP-literal loopback redirect without an allow-list entry.
-    const isLoopback = /^http:\/\/127\.0\.0\.1:\d+\//.test(record.redirectTo || '');
-    if (!isLoopback && !stub.redirectUrls.has(record.redirectTo))
+    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(record.redirectTo || ''))
       return { status: 302, headers: { location: 'https://threatlint.example/' }, body: null };
     const back = outcome.error
       ? new URLSearchParams(ERROR_QUERIES[outcome.error])

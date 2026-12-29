@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { METHODS, PAGE, SPEC, expected } = require('../scripts/http-api-reference.cjs');
-const { organizationRoutes, registered } = require('./helpers/routes.cjs');
+const { organizationRoutes, registered, webOrganizationRoutes } = require('./helpers/routes.cjs');
 const { startWorkbench } = require('./helpers/workbench.cjs');
 const { createDesktopAccess } = require('../lib/desktop-access.cjs');
 const { createMcpServer } = require('../lib/mcp.cjs');
@@ -110,7 +110,6 @@ const ROUTES = {
     POST /api/shared-library/organizations/not-now
     GET /api/shared-library/members
     GET /api/shared-library/github-access
-    GET /api/shared-library/confirmations/:id
     GET /api/organization/changes
     GET /api/organization/decisions
     GET /api/organization/decisions/:report
@@ -220,7 +219,6 @@ const ROUTES = {
     POST /api/management/connections/:id/default
     DELETE /api/management/connections/:id
     POST /api/management/connections/:id/test *
-    POST /api/shared-library/confirmations/:id/decline
   `,
   manageMembers: `
     POST /api/shared-library/organizations/delete
@@ -369,6 +367,26 @@ describe('Feature: one permission table for the desktop and the web', () => {
       assert.ok(mounted.includes(key(entry)), key(entry));
       assert.equal(permissions.requiredPermission(entry.method, entry.route), entry.permission);
     }
+  });
+
+  it('Scenario: Given the routes for the connections of an organization in the web app, when compared with the OpenAPI document, then each is described, a member may read and only an administrator may change', () => {
+    const { paths } = JSON.parse(fs.readFileSync(SPEC, 'utf8'));
+    const mounted = webOrganizationRoutes();
+    assert.notEqual(mounted.length, 0);
+    const described = Object.entries(paths)
+      .filter(([address]) => address.startsWith('/api/shared-library/connections'))
+      .flatMap(([address, item]) =>
+        METHODS.filter(method => item[method]).map(
+          method => `${method.toUpperCase()} ${address.replace(/\{(\w+)\}/g, ':$1')}`,
+        ),
+      );
+    assert.deepEqual(described.toSorted(), mounted.toSorted());
+    for (const [method, route] of mounted.map(each => each.split(' ')))
+      assert.equal(
+        permissions.requiredPermission(method, route),
+        method === 'GET' ? 'read' : 'manageSettings',
+        `${method} ${route}`,
+      );
   });
 
   it('Scenario: Given the OpenAPI document, when compared with the lists, then it describes each route once, with its permission and whether it uses a credential, and docs/http-api.md is made from it', () => {

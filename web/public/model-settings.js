@@ -2,9 +2,9 @@
 
 // Settings > General: which model runs the person's reviews. Two cards: the model the open
 // organization chose (GET /api/organization-model, which holds no secret) and the person's own,
-// with its setup. On the web the first runs only while an administrator of the organization allows it:
-// here on the confirmation page (confirmation.js), without that page in the desktop app. Ending it needs
-// neither. This module owns the person's model preferences and session keys (state.preferences,
+// with its setup. In both apps the first says whether the web app may use it, and an administrator of the
+// organization allows and ends that there; on the web it runs only while it is allowed.
+// This module owns the person's model preferences and session keys (state.preferences,
 // state.credentials), says what every request names (runSettings) and how the pages call the model.
 // Nothing applies before its button is pressed, a typed key stays in page memory, and neither card
 // ever stands in for the other. app.js creates it before the workbench-*.js slices.
@@ -172,14 +172,9 @@
   // The answer of GET /api/organization-model, { error }, or null until the first one.
   let organizationStatus = null;
   let statusRead = 0;
-  // On the web, for an administrator who may allow that model: { organization, from }, the open
-  // organization as its connections answer it and the choice of its model that counts now. Else null.
-  let toAllow = null;
-  const confirmation = window.ThreatlintConfirmation.createConfirmation(env, {
-    api: (path, { body, ...options } = {}) =>
-      request(path, { ...options, ...(body ? { body: JSON.stringify(body) } : {}) }),
-    organization: () => toAllow?.organization ?? null,
-  });
+  // For an administrator: { organization, organizationModel } of the organization's connections, with the
+  // choice that counts now. Null for others, and while that is not known or not needed.
+  let connections = null;
   // While the setup of the own card is open: { family: whether the Claude question was answered }.
   let setup = null;
   let saving = false;
@@ -187,9 +182,17 @@
 
   // On the web it is the one of the session; profile.organization is the desktop's.
   const organization = () => profile?.organization || profile?.webOrganization || null;
+  const CONNECTIONS_PATH = `${profile?.webOrganization ? '/api/shared-library' : '/api/management'}/connections`;
+  /** Whether the model needs a permission to run here, as it does on the web. */
+  const isOnWeb = () => organizationStatus?.needsPermission === true;
   /** Whether the organization has a model that this web app may not use: it runs only when allowed. */
   const blocked = () =>
-    !!profile?.web && !!organizationStatus?.model && organizationStatus.web?.allowed !== true;
+    isOnWeb() && !!organizationStatus.model && organizationStatus.web?.allowed !== true;
+  /** Whether this person can allow the model on the web here: the choice that counts now is known. */
+  const canAllow = () =>
+    organizationStatus?.web?.allowed === false &&
+    !!organizationStatus.model &&
+    !!connections?.organizationModel;
   const viewer = () => profile?.permissions?.review === false;
   const connectionOf = provider =>
     Object.keys(CONNECTIONS).find(id => CONNECTIONS[id].providers.includes(provider));
@@ -462,11 +465,10 @@
     return {
       title,
       lines: [
-        confirmation.host()
-          ? `You confirm it on ${confirmation.host()}.`
-          : 'Allow it in the Threatlint desktop app, in Settings → Integrations.',
+        'You can allow it in Settings → Integrations.',
         `This server then receives ${name}’s ${service} key for each review, and does not save it.`,
       ],
+      fix: 'Change in Integrations',
     };
   }
   /** What the organization card says: { title, lines, fix }. */
@@ -514,19 +516,27 @@
       broken: true,
     };
   }
+  /** Whether the web app may use the model too, for an app where it runs without that. */
+  function webText() {
+    const { web, model } = organizationStatus ?? {};
+    if (isOnWeb() || !web || !model) return '';
+    if (web.allowed) return 'The web app may use it too.';
+    return canAllow()
+      ? `The web app may not use it. When you allow it, its server receives ${organization().name}’s ${model.service} key for each review, and does not save it.`
+      : 'The web app may not use it.';
+  }
   function renderOrganization() {
     const card = $('organization-model-card');
     card.hidden = !organization();
     if (card.hidden) return;
     const { title, lines, fix, broken = false } = organizationText();
     const canChange = organizationStatus?.organization?.canChange === true;
-    // The connections of the organization are changed in the desktop app: the web app has others.
-    const web = !!profile?.web;
     const used = usesOrganization() && !viewer();
     const model = organizationStatus?.model;
     $('organization-model-name').textContent = title;
     say('organization-model-runs', lines[0] || '');
     say('organization-model-sent', lines[1] || '');
+    say('organization-model-web-use', webText());
     $('organization-model-problem').hidden = !broken;
     const running = used && !!model && !broken && !blocked();
     $('organization-model-tag').hidden = !running;
@@ -534,17 +544,16 @@
     $('organization-model-use').hidden = viewer() || used || !model || blocked();
     $('organization-model-use').disabled = saving;
     const change = $('organization-model-change');
-    change.hidden = web || !canChange || !fix;
+    change.hidden = !canChange || !fix;
     change.textContent = fix || '';
     change.className = broken ? 'button primary' : 'text-button';
-    $('organization-model-elsewhere').hidden = !web || !canChange || !fix || viewer();
     const stuck = broken || (used && blocked());
-    $('organization-model-own').hidden = !stuck || (canChange && !web);
+    $('organization-model-own').hidden = !stuck || (canChange && !blocked());
     // An administrator can always end it, also while the organization is suspended.
     const { allowed, canStop } = organizationStatus?.web || {};
-    $('organization-model-stop').hidden = !(web && allowed && canStop);
+    $('organization-model-stop').hidden = !(allowed && canStop);
     $('organization-model-stop').disabled = saving;
-    $('organization-model-allow').hidden = !(blocked() && confirmation.host());
+    $('organization-model-allow').hidden = !canAllow();
     $('organization-model-allow').disabled = saving;
     $('organization-model-retry').hidden = !organizationStatus?.error;
   }
@@ -601,18 +610,30 @@
     renderOrganization();
     renderOwn();
   }
-  /** What allowing the model needs, from the connections: null for who cannot, or when they are not read. */
-  async function readToAllow() {
-    const { web, organization: open } = organizationStatus;
-    if (!blocked() || !web || !open.canChange || viewer()) return null;
+  /**
+   * Reads the connections, or null for who cannot change them and when they cannot be read. The desktop
+   * app needs them only to allow the model on the web, and answers its own once no organization is open.
+   */
+  async function readConnections() {
+    const isNeeded = isOnWeb() || organizationStatus.web?.allowed === false;
+    if (!isNeeded || !organizationStatus.organization?.canChange || viewer()) return null;
     try {
-      const { organization: confirms, organizationModel } = await request(
-        '/api/shared-library/connections',
-      );
-      return organizationModel && { organization: confirms, from: organizationModel.id };
+      const answer = await request(CONNECTIONS_PATH);
+      return answer.organization?.id === organizationStatus.organization?.id ? answer : null;
     } catch {
       return null;
     }
+  }
+  /** Shows `answer` about the organization's model, unless a read after number `read` has begun. */
+  async function takeStatus(answer, read) {
+    if (read !== statusRead) return;
+    organizationStatus = answer;
+    updateProviderDisplay();
+    render();
+    const answered = await readConnections();
+    if (read !== statusRead) return;
+    connections = answered;
+    render();
   }
   /** Reads the organization's model again. What an earlier answer said stays when the read fails. */
   async function loadOrganization() {
@@ -624,14 +645,7 @@
     } catch (error) {
       answer = organizationStatus?.model ? organizationStatus : { error: error.message };
     }
-    if (read !== statusRead) return;
-    organizationStatus = answer;
-    updateProviderDisplay();
-    render();
-    const allowing = await readToAllow();
-    if (read !== statusRead) return;
-    toAllow = allowing;
-    render();
+    await takeStatus(answer, read);
   }
 
   /** The error line is in the own card, which a suspended administrator does not have. */
@@ -639,20 +653,22 @@
     if ($('settings-form').hidden) toast(message, true);
     else $('settings-error').textContent = message;
   }
-  /** Asks for the use of the organization's model by the web app, which the person confirms on the page. */
+  /** The address of the use on the web, for the organization `id` that the page shows. */
+  const webModelOf = id => `${CONNECTIONS_PATH}/web-model?organization=${encodeURIComponent(id)}`;
+  /** Allows the web app to use the organization's model. */
   async function allowOnWeb() {
-    if (saving || !toAllow) return;
+    if (saving || !canAllow()) return;
     const { name } = organization();
-    const { organization: confirms, from } = toAllow;
-    const place = `/api/shared-library/connections/web-model?organization=${encodeURIComponent(confirms.id)}`;
-    const body = JSON.stringify({ allowed: true, from });
-    // In the click itself, which may open a tab.
-    const confirmed = confirmation.follow(request(place, { method: 'POST', body }));
+    const { service } = organizationStatus.model;
+    const question = `Allow the web app to use the model of ${name}? Its server then receives the ${service} key for each review, and does not save it. This applies to every member.`;
+    if (!window.confirm(question)) return;
+    const place = webModelOf(connections.organization.id);
+    const body = JSON.stringify({ allowed: true, from: connections.organizationModel.id });
     saving = true;
     $('settings-error').textContent = '';
-    $('model-status').textContent = `Waiting for your answer on ${confirmation.host()}…`;
+    $('model-status').textContent = 'Saving…';
     render();
-    const failure = await confirmed.then(
+    const failure = await request(place, { method: 'POST', body }).then(
       () => null,
       error => error,
     );
@@ -665,6 +681,15 @@
     (allow.hidden ? $('organization-model-card') : allow).focus();
   }
 
+  /** Asks for the end of the use on the web. Answers what GET /api/organization-model says after it. */
+  async function endOnWeb(id) {
+    const send = (url, body) => request(url, { method: 'POST', body: JSON.stringify(body) });
+    if (profile.webOrganization)
+      return send('/api/shared-library/organizations/web-model/stop', { organization: id });
+    const { webModel } = await send(webModelOf(id), { allowed: false });
+    const web = { ...organizationStatus.web, allowed: webModel.allowed };
+    return { ...organizationStatus, web };
+  }
   /** Ends the use of the organization's model by the web app, for every member. */
   async function stopOnWeb() {
     const { id, name } = organization();
@@ -674,15 +699,10 @@
     $('settings-error').textContent = '';
     $('model-status').textContent = 'Stopping…';
     render();
+    let answer;
     let failure = null;
     try {
-      const answer = await request('/api/shared-library/organizations/web-model/stop', {
-        method: 'POST',
-        body: JSON.stringify({ organization: id }),
-      });
-      // A read that began before this change says what was there before it.
-      statusRead++;
-      organizationStatus = answer;
+      answer = await endOnWeb(id);
     } catch (error) {
       failure = error;
     }
@@ -690,12 +710,14 @@
     $('model-status').textContent = failure
       ? ''
       : `The web app no longer uses the model of ${name}.`;
-    updateProviderDisplay();
     render();
     if (failure) {
       // The role may have changed, or it was stopped and only the answer is missing.
       await loadOrganization();
       sayFailure(failure);
+    } else {
+      // A read that began before this change says what was there before it.
+      await takeStatus(answer, ++statusRead);
     }
     const stop = $('organization-model-stop');
     (stop.hidden ? $('organization-model-card') : stop).focus();

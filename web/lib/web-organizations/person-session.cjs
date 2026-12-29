@@ -3,15 +3,17 @@
 /**
  * One browser session of the web app as the shared organization modules need it: what
  * ../shared-library/session.cjs is on a person's computer. Who the person is, was settled when the web app
- * signed them in: a GitHub account number, fixed for the life of this object. It holds no token.
+ * signed them in: a GitHub account number, fixed for the life of this object.
  *
- *   createPersonSession({ client, names, project, githubId, organization, record, isLive, log })
+ *   createPersonSession({ client, names, project, githubId, organization, record, isLive, token, log })
  *     client         the person's (project-link.cjs forPerson())
  *     names          createGitHubNames()'s (github-number.cjs)
  *     project        the project's host
  *     organization   the id of the organization that the browser session has open, or null
  *     record         keptRecord() of the last object for this browser session, or null
  *     isLive()       whether the browser session still counts: not signed out, replaced, revoked or expired
+ *     token()        the access token of the person's sign-in while it counts for a change, else null
+ *                    (../gateway/kept-tokens.cjs). It is asked for with each call, and never kept here
  *
  * - pin() and isCurrent() ask isLive() each time, and everything that waited asks again afterwards. So the
  *   work and the late answers of a session that has ended do nothing.
@@ -44,6 +46,7 @@ function createPersonSession({
   organization = null,
   record: before = null,
   isLive,
+  token = () => null,
   log = message => console.error(message),
 }) {
   /** The only sign-in there is here: another one gets an object of its own. */
@@ -79,11 +82,11 @@ function createPersonSession({
     return () => listeners[kind].delete(listener);
   }
 
-  /** There is no token: the client names the person itself. */
+  /** The client names the person itself, and uses the token only for what needs it (project-link.cjs). */
   async function withTokenFor(who, work) {
     requireCurrent(who);
     try {
-      return await work(null);
+      return await work(token());
     } finally {
       // Also for a refusal, which then is not this session's any more.
       requireCurrent(who);

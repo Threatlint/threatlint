@@ -4,7 +4,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { DetailEvent, createDocument, plain, settle } = require('./helpers/dom.cjs');
 const { rowsFor } = require('./helpers/hostile-urls.cjs');
-const { confirmationFor, loadManagementPage } = require('./helpers/management.cjs');
+const { loadManagementPage } = require('./helpers/management.cjs');
 
 const tracker = (id, provider = 'github-issues', extra = {}) => ({
   id,
@@ -123,10 +123,9 @@ async function fixture({
   loadManagementPage(globals);
   await settle();
   // The page's globals are its env, as the page entry passes them, with the kernel's el as node
-  // and its checkedHttpsUrl, which the page entry binds and passes by name, and confirmation.js's part.
+  // and its checkedHttpsUrl, which the page entry binds and passes by name.
   const { el, checkedHttpsUrl } = window.ThreatlintKernel;
-  const createConfirmation = confirmationFor(globals);
-  const env = { ...globals, node: el, checkedHttpsUrl, createConfirmation };
+  const env = { ...globals, node: el, checkedHttpsUrl };
   const parts = window.ThreatlintManagement;
   // management.js and its parts build every element with the node env hands it (proved by
   // the env-node spy scenario in management-factories.test.cjs), so the pin reads that one.

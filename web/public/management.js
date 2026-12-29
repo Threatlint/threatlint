@@ -360,8 +360,6 @@
       });
     return result;
   }
-  /** For the changes of the organization that organization() answers (confirmation.js). */
-  const createConfirmation = organization => env.createConfirmation({ api, organization });
   const { can, applyAccess, loadAccess, reason } = parts.createAccessPanel({
     $,
     document,
@@ -394,7 +392,6 @@
     loadAccess,
     reason,
     CustomEvent,
-    createConfirmation,
   });
   const issuePull = {
     sources: [],
@@ -903,7 +900,7 @@
             : 'Pull finished. Issues are saved in the inbox.';
     }
   }
-  const providerFor = id => view.providerFor(id);
+  const providerFor = id => pageView.providerFor(id);
   const { trackerConnections, openTicket } = parts.createTicketDialogs({
     $,
     state,
@@ -973,21 +970,16 @@
       item.classList.toggle('active', item.dataset.settingsCategory === category);
       item.setAttribute('aria-pressed', String(item.dataset.settingsCategory === category));
     }
-    if (category === 'integrations') view.show();
+    if (category === 'integrations') for (const view of views) view.show();
     if (category === 'access') void loadAccess();
   }
-  // The connections of the Integrations page, with the page's own elements.
-  const view = parts.createConnectionView({
+  // The organization whose connections are beside this page's own ones, or null: in the web app, which
+  // has other connections for its tickets and sources. In the desktop app they are the page's own.
+  const beside = profile?.webOrganization ?? null;
+  const receivedPlace = $('organization-access-received');
+  // What every view of connections is given. Each has its own state, elements and address.
+  const viewParts = {
     parts,
-    elements: parts.createViewElements({ document }),
-    path: '/api/management',
-    organization: profile?.organization,
-    createForms: parts.createIntegrationForms,
-    state,
-    fallbackProviders,
-    replacedByNote: ['integration-settings-about', 'management-scope'],
-    receivedPlace: $('organization-access-received'),
-    fillTrackerFilters,
     document,
     profile,
     confirm,
@@ -999,12 +991,53 @@
     toast,
     navigate,
     modelName,
-    can,
     focusLost,
     automaticServiceNow,
-    createConfirmation,
+  };
+  // The connections of the Integrations page, with the page's own elements.
+  const pageView = parts.createConnectionView({
+    ...viewParts,
+    elements: parts.createViewElements({ document }),
+    path: '/api/management',
+    organization: profile?.organization,
+    createForms: parts.createIntegrationForms,
+    state,
+    fallbackProviders,
+    replacedByNote: ['integration-settings-about', 'management-scope'],
+    receivedPlace: beside ? null : receivedPlace,
+    fillTrackerFilters,
+    can,
+    // applyAccess() switches these with the role.
+    gate: control => {
+      control.dataset.managementAdmin = '';
+    },
   });
-  const { organization, loadConnections, renderConnections, openConnection } = view;
+  const views = [pageView];
+  if (beside) {
+    // In a section of its own above them. The role alone says here who may change something: while the
+    // organization is suspended, an administrator can still remove a connection.
+    const place = $('shared-connections');
+    place.hidden = false;
+    const shared = { connections: [], providers: [], organization: null };
+    views.push(
+      parts.createConnectionView({
+        ...viewParts,
+        elements: parts.createViewElements({ document, prefix: 'shared-', place }),
+        path: '/api/shared-library',
+        organization: beside,
+        createForms: null,
+        state: shared,
+        fallbackProviders: [],
+        replacedByNote: [],
+        receivedPlace,
+        fillTrackerFilters: () => {},
+        can: permission =>
+          permission === 'manageSettings' && shared.organization?.canChange === true,
+        gate: () => {},
+      }),
+    );
+  }
+  const { organization, loadConnections, renderConnections, openConnection } = pageView;
   const githubAccess = parts.createGithubAccessPanel({
     $,
     window,
@@ -1275,7 +1308,9 @@
   $('management-pull-snow-filters').addEventListener('click', () =>
     $('management-avits-title').scrollIntoView({ behavior: 'smooth', block: 'start' }),
   );
-  document.addEventListener('threatlint:member-changed', organization.showReceivedBy);
+  document.addEventListener('threatlint:member-changed', event => {
+    for (const view of views) void view.organization.showReceivedBy(event);
+  });
   document.addEventListener('threatlint:view', event => {
     if (event.detail.view === 'settings') {
       chooseCategory(state.category);
@@ -1297,7 +1332,7 @@
   });
   document.addEventListener('threatlint:settings-section', event => {
     chooseCategory(settingsCategoryFor(event.detail.section));
-    void view.openSection(event.detail.section);
+    for (const view of views) void view.openSection(event.detail.section);
   });
   document.addEventListener('threatlint:context', event => {
     state.contextSession = event.detail.session?.id || null;
@@ -1310,12 +1345,13 @@
     await loadConnections();
     await openTicket('push', event.detail);
   });
-  document.addEventListener('threatlint:integration-status', event =>
-    view.integrationStatus(event.detail),
-  );
-  document.addEventListener('threatlint:integration-connected', event =>
-    view.integrationConnected(event.detail),
-  );
+  // A view ignores an integration that is not in its rows.
+  document.addEventListener('threatlint:integration-status', event => {
+    for (const view of views) view.integrationStatus(event.detail);
+  });
+  document.addEventListener('threatlint:integration-connected', event => {
+    for (const view of views) view.integrationConnected(event.detail);
+  });
   async function boot() {
     initializeAvits();
     await loadAccess();
@@ -1323,12 +1359,10 @@
     applyAccess();
     // Opened while this page started, Roles & access has loaded already.
     if (state.category !== 'access') chooseCategory(state.category);
-    if (!$('view-management').hidden) {
+    if (!$('view-management').hidden)
       await Promise.all([loadConnections(), loadFindings(), loadIssueSources()]);
-    } else if (profile?.organization) {
-      // Every member is told of a connection that goes to a new place, on whatever page.
-      await loadConnections();
-    }
+    // Every member is told of a connection that goes to a new place, on whatever page.
+    await Promise.all(views.map(view => view.readOnce()));
   }
   // boot runs the page; the rest is what web/tests/management-pull-ui.test.cjs drives directly.
   return {
@@ -1396,26 +1430,21 @@
   } catch {
     return;
   }
+  const env = {
+    document,
+    window,
+    location,
+    confirm,
+    FormData,
+    CustomEvent,
+    setTimeout,
+    clearTimeout,
+    node,
+    checkedHttpsUrl,
+    modelName,
+  };
   let management;
   try {
-    const env = {
-      document,
-      window,
-      location,
-      confirm,
-      FormData,
-      CustomEvent,
-      setTimeout,
-      clearTimeout,
-      node,
-      checkedHttpsUrl,
-      modelName,
-      createConfirmation: use =>
-        window.ThreatlintConfirmation.createConfirmation(
-          { document, window, setTimeout, clearTimeout },
-          use,
-        ),
-    };
     management = parts.createManagement(env, parts);
   } catch (error) {
     console.error('Management did not start:', error);

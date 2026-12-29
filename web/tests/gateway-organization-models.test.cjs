@@ -167,7 +167,7 @@ describe('Feature: a worker asks for the organization model', () => {
       ...[
         412,
         'no_organization_model',
-        /Acme has no model yet.*Threatlint desktop app, in Settings/,
+        /^Acme has no model yet\. An administrator of Acme can choose one in Settings → Integrations/,
       ],
     ],
     [
@@ -324,6 +324,7 @@ describe('Feature: a page reads and ends the organization model on the web', () 
         },
         problem: null,
         web: { allowed: true, canStop },
+        needsPermission: true,
       });
       assert.equal(JSON.stringify(body).includes('marker-key'), false);
     }
@@ -372,22 +373,16 @@ describe('Feature: a page reads and ends the organization model on the web', () 
     assert.equal((await alice.browser.get(MODEL)).body.web.allowed, true);
   });
 
-  it('Scenario: Given an administrator in the web app, when they try to allow the model without the confirmation page, then nothing does it, and nothing at the project changes', async t => {
+  it('Scenario: Given an administrator in the web app, when they allow the model, then their worker gets it', async t => {
     const here = await allowedModels(t, { allowed: false });
-    const { project, acme } = here;
+    const { acme } = here;
     const { browser, id } = await here.in(ALICE_GITHUB, acme);
-    for (const [route, body, status] of [
-      [`${STEP}/web-model`, { organization: acme.id, allowed: true, from: acme.choice }, 404],
-      [
-        `/api/shared-library/connections/web-model?organization=${acme.id}`,
-        ...[{ allowed: true, from: acme.choice }, 409],
-      ],
-    ])
-      assert.equal((await browser.post(route, body)).status, status, route);
-    assert.equal(
-      project.events.some(({ kind }) => /web_model/.test(kind)),
-      false,
-    );
-    assert.equal((await refused(here.workers.modelOf(id).settings()))[1], 'web_model_not_allowed');
+    const model = here.workers.modelOf(id);
+    assert.equal((await refused(model.settings()))[1], 'web_model_not_allowed');
+    const route = `/api/shared-library/connections/web-model?organization=${acme.id}`;
+    const { status, body } = await browser.post(route, { allowed: true, from: acme.choice });
+    assert.equal(status, 200, JSON.stringify(body));
+    here.advance(10_000);
+    assert.ok(await model.settings());
   });
 });

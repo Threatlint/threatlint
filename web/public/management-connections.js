@@ -15,8 +15,7 @@
 // is never sent.
 // With an organization open the same cards and dialog are for its connections
 // (management-organization.js): nothing is tested before it is saved, and who may not change them
-// sees them. Where they are confirmed on the confirmation page (organization.confirmedOn()), the dialog
-// asks for no secret: that is typed there. The model of a model service is management-models.js.
+// sees them. The model of a model service is management-models.js.
 (window.ThreatlintManagement ||= {}).createConnections = function createConnections({
   $,
   idOf,
@@ -32,6 +31,7 @@
   toast,
   navigate,
   can,
+  gate,
   focusLost,
   providerFor,
   automaticServiceNow,
@@ -61,7 +61,7 @@
     records: 'Records',
     model: 'Model service',
   });
-  const { mayChange, confirmedOn } = organization;
+  const { mayChange } = organization;
   /** Whether the open organization can keep a secret; a computer always can. */
   const savesSecrets = () => state.organization?.savesSecrets !== false;
   const NAME = /^[A-Za-z][A-Za-z0-9]{0,50}$/;
@@ -182,8 +182,7 @@
         const question = state.organization
           ? `Remove ${connection.name} from ${state.organization.name}? Its saved secrets are deleted, for every member.`
           : `Remove ${connection.name}? Connections with tracked findings must be disabled instead to preserve history.`;
-        const text = [question, models.losing(connection)].filter(Boolean).join(' ');
-        if (!confirmedOn() && !confirm(text)) return;
+        if (!confirm([question, models.losing(connection)].filter(Boolean).join(' '))) return;
         b.disabled = true;
         try {
           await change(`${path}/connections/${encodeURIComponent(connection.id)}`, {
@@ -213,7 +212,7 @@
     if (connection.enabled !== false && connection.isDefault !== true) admin.push(setDefault);
     admin.push(edit, remove);
     for (const control of admin) {
-      control.dataset.managementAdmin = '';
+      gate(control);
       control.disabled = !can('manageSettings');
     }
     actions.append(...admin);
@@ -255,9 +254,7 @@
     $('management-connection-enabled').checked = connection?.enabled !== false;
     $('management-connection-default').checked = connection?.isDefault === true;
     $('management-save-connection').textContent = state.organization
-      ? confirmedOn()
-        ? 'Continue'
-        : 'Save'
+      ? 'Save'
       : connection
         ? 'Save and reconnect'
         : 'Connect';
@@ -283,16 +280,9 @@
       : `Connect ${provider.label}`;
     $('management-connection-default-label').textContent =
       `Use as the default ${provider.label} connection`;
-    const scopeNote =
+    $('management-connection-auth-note').textContent =
       provider.authNote ||
       (models.isModel(provider) ? '' : 'Use a token scoped to this project or repository.');
-    $('management-connection-auth-note').textContent = [
-      confirmedOn() &&
-        `${confirmedOn()} opens next. ${connection ? 'You confirm there, and can replace what is saved' : `You enter ${secretsInWords(provider)} there, and confirm`}.`,
-      scopeNote,
-    ]
-      .filter(Boolean)
-      .join(' ');
     renderConnectionFields(provider, connection);
     renderSecrets(provider, connection);
     applyConditions();
@@ -361,11 +351,6 @@
       NAME.test(secret?.name),
     );
   }
-  /** The secrets that the confirmation page asks for. */
-  const secretsInWords = provider =>
-    `the ${secretsOf(provider)
-      .map(({ label, name }) => label || name)
-      .join(' or ')}`;
   function nounOf(secret) {
     return SECRET_NOUNS[secret.name] || String(secret.label || secret.name).toLowerCase();
   }
@@ -392,7 +377,7 @@
    * Each starts empty, since a saved secret is never sent to this page.
    */
   function renderSecrets(provider, connection) {
-    currentSecrets = confirmedOn() ? [] : secretsOf(provider);
+    currentSecrets = secretsOf(provider);
     const token = currentSecrets.find(secret => secret.name === 'token');
     const row = $('management-connection-token-row');
     row.hidden = !token;

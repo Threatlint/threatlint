@@ -5,11 +5,8 @@
  * organization-data/connection-service.cjs, asked with the person's own session. Here all of it is
  * allowed, for every kind of connection.
  *
- *   createOrganizationConfiguration({ session, client, organizations, network, page, log })
- *   -> that service
+ *   createOrganizationConfiguration({ session, client, organizations, network, log }) -> that service
  *     network  what a request to a model service goes through (model-services.cjs listModels())
- *     page     the address of the confirmation page, or null. With one, and a project that knows it, a
- *              change is confirmed there and not made here
  *
  *   open()  waits for the saved sign-in to be read
  *   The others are refused 409 organization_changed unless org is the open organization, and
@@ -25,14 +22,7 @@ const { createOrganizationTurns } = require('./organization-turns.cjs');
 
 const CREDENTIAL_SERVICE = 'threatlint-credentials';
 
-function createOrganizationConfiguration({
-  session,
-  client,
-  organizations,
-  network,
-  page = null,
-  log,
-}) {
+function createOrganizationConfiguration({ session, client, organizations, network, log }) {
   const turns = createOrganizationTurns({
     session,
     client,
@@ -95,9 +85,9 @@ function createOrganizationConfiguration({
   };
 
   return createConnectionService({
-    ...{ access, page },
+    access,
     listModels: connection => listModels(connection, network),
-    can: { change: true, openSaved: true },
+    can: { openSaved: true },
     kinds: null,
   });
 }

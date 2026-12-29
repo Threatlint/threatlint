@@ -1,8 +1,8 @@
 // Made by web/scripts/credential-bindings.cjs from web/lib/model-lists.cjs. Do not edit it.
 /**
  * How the list of a model service is asked for, and which of its models can run a review: once, for the
- * Workbench (model-catalog.cjs) and for the confirmation page's function, which cannot load the
- * Workbench's modules and has this file as threatlint-credentials-page/models.mjs
+ * Workbench (model-catalog.cjs) and for the web app's credential service, which cannot load the
+ * Workbench's modules and has this file as threatlint-credentials-web/models.mjs
  * (scripts/credential-bindings.cjs). So it requires nothing, and says nothing of how a request is made.
  *
  *   listedModels(provider, { address, key, bearer }, { read, modelFamily }) -> [{ id, name }]

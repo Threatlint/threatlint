@@ -596,10 +596,10 @@ test('Scenario: Given a click, when a fresh sign-in is asked for, then the windo
   });
 });
 
-const UNFINISHED = 'You did not finish signing in. Nothing was connected.';
-const FAILED = 'You could not be signed in. Nothing was connected. Try again.';
+const UNFINISHED = 'You did not finish signing in. Nothing was changed.';
+const FAILED = 'You could not be signed in. Nothing was changed. Try again.';
 for (const [what, options, said, steps] of [
-  ['blocked', { blocked: true }, 'Allow pop-ups for this page, then choose Connect again.', []],
+  ['blocked', { blocked: true }, 'Allow pop-ups for this page, then try again.', []],
   ['closed', { signInError: new PopupCancelledError({}) }, UNFINISHED, ['popup', 'close']],
   [
     'left open too long',

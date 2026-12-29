@@ -101,14 +101,6 @@ current PR head. **Commit suggestion** changes the PR branch; the resulting
 `synchronize` event runs the scan again. Fork scans retain artifacts without an
 elevated comment-publishing step. See [Scanner coverage and remediation](security-scanner.md).
 
-### Check of the confirmation page
-
-The [confirmation page](../deploy/supabase/README.md#the-confirmation-page-migration-0013) is built from `main` by its own host.
-[A workflow](../.github/workflows/confirm-page.yml) builds the same files from `main` after a change
-to them and once a day, and compares them, and the headers, with what the page's address serves. A
-difference fails the run. It reads only, and has no access to the host. Until the repository variable
-`THREATLINT_CONFIRM_URL` is set, it says that there is no page to compare and checks nothing.
-
 ### Cancelled checks of the Threatlint repository
 
 GitHub counts a cancelled check as a failed one, also when it cancelled the job itself because no

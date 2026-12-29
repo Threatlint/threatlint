@@ -33,19 +33,18 @@ Nothing changes before you press that button, and **Cancel** keeps what you had.
 
 ### Use the organization's model {#use-the-organization-model}
 
-While an [organization](shared-library.md#the-organization-model) is open, a card above yours shows the **Organization model** its administrator chose: the model, whose key it runs with, and where code is sent.
+While an [organization](shared-library.md#the-organization-model) is open, a card above yours shows the **Organization model** its administrator chose: the model, whose key it runs with, and where code is sent. It also says whether the web app may use the model, and an administrator allows or ends that there.
 
 - **Use this model** on either card switches between the two. Your choice counts for that organization only, and your own setup is kept.
 - If you never set up a model of your own, the organization's model is used.
-- An administrator chooses it in the desktop app under **Settings → Integrations → Model services**; **Change in Integrations** goes there.
+- An administrator chooses it under **Settings → Integrations → Model services**; **Change in Integrations** goes there.
 - If the organization's model cannot run, the card says why. Threatlint never uses your key in its place, nor the organization's key for your own model.
 
 **In the web app** you see this card while an organization is open that the web app [shares with the desktop app](web-app.md#organizations-in-supabase). The model runs there only when an administrator [allowed it](shared-library.md#the-organization-model).
 
 - Until then the card says that the organization does not allow its model on the web yet. Reviews do not start with it, and no other key is used. Ask an administrator, or set up your own model.
 - Once it is allowed, the web app's server receives the organization's key for each review and does not save it.
-- An administrator allows it in the desktop app, or on the card with **Allow it on the web** when the library has a [confirmation page](shared-library.md#confirm-a-change-on-its-own-page).
-- An administrator can end it on the card with **Stop using it on the web**. Another model is chosen only in the desktop app.
+- An administrator allows it on the card with **Allow it on the web**, chooses another model under **Settings → Integrations**, and ends the use with **Stop using it on the web**, as in the desktop app. When their sign-in is not recent, the web app asks them to [sign in again](shared-library.md#changes-in-the-web-app) first; ending the use needs no new sign-in.
 - If the service refuses the key or the model, the review that failed says so. The card in the web app does not.
 
 ### Services {#services}

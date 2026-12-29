@@ -229,37 +229,3 @@ def test_shared_library_sign_in_method_is_distributed_with_the_project(monkeypat
     assert saved["supabaseUrl"] == payload["supabaseUrl"]
     # The same name the Workbench reads (web/lib/org-config.cjs ENV).
     assert org_config.ENV["supabaseSignIn"] == "THREATLINT_SUPABASE_SIGN_IN"
-
-
-@pytest.mark.parametrize(
-    "page", ["https://confirm.example.com/", "https://confirm.example.com", ""]
-)
-def test_confirmation_page_is_distributed_with_the_project(monkeypatch, page):
-    _parameter(monkeypatch, {"supabaseConfirmUrl": page})
-    saved = json.loads(org_config.bootstrap("/example/org").read_text())
-    assert saved["supabaseConfirmUrl"] == page
-    # The same name the Workbench reads (web/lib/org-config.cjs ENV).
-    assert org_config.ENV["supabaseConfirmUrl"] == "THREATLINT_CONFIRM_URL"
-
-
-@pytest.mark.parametrize(
-    "page",
-    [
-        "http://confirm.example.com/",
-        "https://confirm.example.com/synthetic-secret",
-        "https://confirm.example.com/?synthetic-secret",
-        "https://confirm.example.com/#synthetic-secret",
-        "https://synthetic-secret@confirm.example.com/",
-        "https://confirm.example.com\\synthetic-secret",
-        "https://confirm.example.com:synthetic-secret/",
-        "https:///",
-        "synthetic-secret",
-    ],
-)
-def test_confirmation_page_that_is_no_https_origin_is_refused_without_repeating_it(
-    monkeypatch, page
-):
-    _parameter(monkeypatch, {"supabaseConfirmUrl": page})
-    with pytest.raises(parameter_store.ParameterStoreError, match="supabaseConfirmUrl") as error:
-        org_config.bootstrap("/example/org")
-    assert "synthetic-secret" not in str(error.value)

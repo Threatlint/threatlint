@@ -29,13 +29,13 @@ const CLAUDE = Object.freeze({
   ...{ provider: 'claude', kind: 'model', name: 'Anthropic key', enabled: true },
   ...{ model: 'claude-opus-5-6', apiKey: MARKER },
 });
-const EVERYTHING = Object.freeze({ can: { change: true, openSaved: true }, kinds: null });
-const MODELS_ONLY = Object.freeze({ can: { change: true }, kinds: ['model'] });
+const EVERYTHING = Object.freeze({ can: { openSaved: true }, kinds: null });
+const MODELS_ONLY = Object.freeze({ can: {}, kinds: ['model'] });
 
 /**
  * Acme, with Alice and the octocat as administrators. serviceFor(person, options) is the service for
  * one of them; asked are the connections whose models were asked for, opened the requests to open a
- * secret.
+ * secret, and listed what the credential service is asked to list the models of.
  */
 async function acmeProject(t) {
   const project = await startOrganizationsProject(t);
@@ -52,6 +52,7 @@ async function acmeProject(t) {
   });
   const asked = [];
   const opened = [];
+  const listed = [];
 
   async function serviceFor(person, options) {
     const token = await project.signIn(person);
@@ -71,6 +72,10 @@ async function acmeProject(t) {
           opened.push(request);
           return ask({ action: 'open', ...request });
         },
+        async models(request) {
+          listed.push(request);
+          return { models: [], manual: true };
+        },
       },
     };
     return createConnectionService({
@@ -87,7 +92,7 @@ async function acmeProject(t) {
       ...options,
     });
   }
-  return { project, acme, serviceFor, asked, opened };
+  return { project, acme, serviceFor, asked, opened, listed };
 }
 
 describe('Feature: a script uses the connections of an organization', () => {
@@ -107,6 +112,7 @@ describe('Feature: a script uses the connections of an organization', () => {
     const { id: choice, integration: id } = saved.organizationModel;
     const allowed = await service.allowWebModel(org, { allowed: true, from: choice });
     assert.equal(allowed.webModel.allowed, true);
+    assert.deepEqual(await service.webModel(org), allowed.webModel);
     assert.deepEqual(await service.organizationModel(org), {
       choosesModel: true,
       organizationModel: saved.organizationModel,
@@ -117,7 +123,11 @@ describe('Feature: a script uses the connections of an organization', () => {
     assert.equal((await service.setDefault(org, id)).connections.length, 2);
     const left = await service.remove(org, id);
     assert.deepEqual([left.connections.length, left.organizationModel], [1, null]);
-    assert.equal((await service.history(org, id)).entries[0].text, 'Removed');
+    // The choice ended with its connection, in the same change.
+    assert.deepEqual(
+      (await service.history(org, id)).entries.slice(0, 2).map(entry => entry.text),
+      ['Its model is no longer the organization model', 'Removed'],
+    );
     assert.deepEqual(await service.list(org), left.connections);
     await service.settle();
     service.close();
@@ -154,10 +164,7 @@ describe('Feature: an app that may do less', () => {
   it('Scenario: Given model services only, when the connections are read, then nothing of another kind is told, and the answer says what is limited', async t => {
     const { org, service, claude } = await limited(t, MODELS_ONLY);
     const { organization, connections, providers } = await service.read(org);
-    assert.deepEqual(
-      [organization.can, organization.kinds],
-      [{ change: true, openSaved: false }, ['model']],
-    );
+    assert.deepEqual([organization.can, organization.kinds], [{ openSaved: false }, ['model']]);
     assert.deepEqual([...new Set(providers.map(({ kind }) => kind))], ['model']);
     const ids = rows => rows.map(({ id }) => id);
     assert.deepEqual(
@@ -189,21 +196,29 @@ describe('Feature: an app that may do less', () => {
     assert.deepEqual(project.integrations.get(jira), before);
   });
 
-  it('Scenario: Given an app that may not open a secret, when it does, then the service refuses before it asks, and what needs none works', async t => {
-    const { org, service, claude, asked, opened } = await limited(t, MODELS_ONLY);
-    const desktopOnly = {
-      ...{ status: 403, code: 'desktop_only' },
-      message: 'This can be done only in the Threatlint desktop app, in Settings → Integrations.',
-    };
-    await assert.rejects(service.use(org, claude, 'review'), desktopOnly);
-    await assert.rejects(service.listModels(org, { id: claude, provider: 'claude' }), {
-      status: 400,
-      message:
-        'Enter the API key to load its models. A saved key is opened only in the desktop app.',
+  it('Scenario: Given an app that may not open a secret, when it does, then the service refuses before it asks, and the credential service lists the models of a typed key and of a saved one, for the address it was saved for', async t => {
+    const { org, service, claude, opened, listed } = await limited(t, {
+      ...MODELS_ONLY,
+      listModels: undefined,
     });
-    assert.deepEqual([asked, opened], [[], []]);
+    await assert.rejects(service.use(org, claude, 'review'), {
+      ...{ status: 403, code: 'not_available' },
+      message: 'This app cannot open a saved secret of an organization.',
+    });
+    const form = { id: claude, provider: 'claude' };
+    await assert.rejects(service.listModels(org, { ...form, baseUrl: 'https://other.example' }), {
+      status: 400,
+    });
+    assert.deepEqual([opened, listed], [[], []]);
     await service.listModels(org, { provider: 'claude', apiKey: MARKER });
-    assert.deepEqual(asked, [{ provider: 'claude', apiKey: MARKER }]);
+    const answer = await service.listModels(org, form);
+    assert.deepEqual(answer, { models: [], manual: true });
+    const of = { provider: 'claude', fields: {} };
+    assert.deepEqual(listed, [
+      { ...of, integration: null, secrets: { apiKey: MARKER } },
+      { ...of, integration: claude, secrets: {} },
+    ]);
+    assert.deepEqual(opened, []);
   });
 
   it('Scenario: Given an app that states nothing, when it reads or changes, then there is no connection for it', async t => {
@@ -215,10 +230,5 @@ describe('Feature: an app that may do less', () => {
     );
     await assert.rejects(service.remove(org, claude), { status: 404 });
     await assert.rejects(service.use(org, claude, 'review'), { status: 403 });
-  });
-
-  it('Scenario: Given an app that lists no models, when its service is made, then it has no such step', async t => {
-    const { service } = await limited(t, { ...MODELS_ONLY, listModels: null });
-    assert.equal('listModels' in service, false);
   });
 });

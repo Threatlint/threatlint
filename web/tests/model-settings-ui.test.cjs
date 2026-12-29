@@ -7,7 +7,6 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { confirmationTabs } = require('./helpers/confirmation-tabs.cjs');
 const {
   bootShell,
   chooseProvider,
@@ -32,20 +31,36 @@ const answer = ({ canChange = false, ...rest } = {}) => ({
   ...{ model: OPUS, problem: null, supported: true, ...rest },
 });
 
-/** Settings > General of a member of Acme; status is the answer about its model, or a function. */
+const CONNECTIONS = '/api/shared-library/connections';
+const DESKTOP_CONNECTIONS = '/api/management/connections';
+/** What an app answers for the connections of Acme. */
+const ACME_CONNECTIONS = {
+  organization: { id: ACME.id, canChange: true },
+  organizationModel: { id: 7 },
+};
+
+/**
+ * Settings > General of a member of Acme; status is the answer about its model, or a function, and
+ * connections that about its connections: null when they cannot be read. route answers before both.
+ */
 async function general({
   status = answer(),
+  web = false,
+  connections = ACME_CONNECTIONS,
   organization = ACME,
   review,
-  web = false,
+  route = () => undefined,
   ...options
 } = {}) {
+  function answered({ url }) {
+    if (url === '/api/organization-model')
+      return reply(...[typeof status === 'function' ? status() : status].flat());
+    if (url !== (web ? CONNECTIONS : DESKTOP_CONNECTIONS)) return undefined;
+    return connections ? reply(connections) : reply({ error: 'Not read.' }, { status: 503 });
+  }
   const f = await bootShell({
     profile: { web, [web ? 'webOrganization' : 'organization']: organization, review },
-    route: request =>
-      request.url === '/api/organization-model'
-        ? reply(...[typeof status === 'function' ? status() : status].flat())
-        : undefined,
+    route: request => route(request) ?? answered(request),
     ...options,
   });
   f.emit('threatlint:navigate', { view: 'settings' });
@@ -204,7 +219,7 @@ describe('Feature: the organization card', () => {
 
 describe('Feature: the organization card in the web app', () => {
   const STOP = '/api/shared-library/organizations/web-model/stop';
-  const on = (web, rest = {}) => answer({ web, ...rest });
+  const on = (web, rest = {}) => answer({ web, needsPermission: true, ...rest });
   const refused = on({ allowed: false, canStop: true }, { canChange: true });
   const allowed = on({ allowed: true, canStop: true }, { canChange: true });
   const NOT_YET = 'Acme does not allow its model on the web yet';
@@ -225,10 +240,12 @@ describe('Feature: the organization card in the web app', () => {
       {
         name: NOT_YET,
         lines: [
-          'Allow it in the Threatlint desktop app, in Settings → Integrations.',
+          'You can allow it in Settings → Integrations.',
           'This server then receives Acme’s Anthropic key for each review, and does not save it.',
         ],
-        controls: ['organization-model-own'],
+        controls: [
+          ...['organization-model-change', 'organization-model-own', 'organization-model-allow'],
+        ],
       },
     ],
     [
@@ -269,8 +286,7 @@ describe('Feature: the organization card in the web app', () => {
       {
         name: 'Claude Opus 5.6',
         tag: true,
-        elsewhere: true,
-        controls: ['organization-model-stop'],
+        controls: ['organization-model-change', 'organization-model-stop'],
       },
     ],
     [
@@ -281,7 +297,7 @@ describe('Feature: the organization card in the web app', () => {
     [
       'an administrator of an organization without a model',
       { status: on({ allowed: false, canStop: true }, { canChange: true, model: null }) },
-      { name: 'Acme has not chosen a model', elsewhere: true, controls: [] },
+      { name: 'Acme has not chosen a model', controls: ['organization-model-change'] },
     ],
     [
       'an administrator whose organization has no usable key',
@@ -293,12 +309,11 @@ describe('Feature: the organization card in the web app', () => {
       },
       {
         name: 'Acme has no usable Anthropic key',
-        elsewhere: true,
-        controls: ['organization-model-own', 'organization-model-stop'],
+        controls: ['organization-model-change', 'organization-model-stop'],
       },
     ],
   ])
-    it(`Scenario: Given ${what}, when General opens on the web, then the card says so, and nothing on it leads to the web app’s own connections or allows the model`, async () => {
+    it(`Scenario: Given ${what}, when General opens on the web, then the card says so, and has the buttons of what this person can do`, async () => {
       const f = await general({ web: true, ...options });
       assert.equal(text(f, 'organization-model-name'), expected.name);
       if (expected.lines)
@@ -307,7 +322,6 @@ describe('Feature: the organization card in the web app', () => {
           expected.lines,
         );
       assert.equal(!f.node('organization-model-tag').hidden, expected.tag === true);
-      assert.equal(!f.node('organization-model-elsewhere').hidden, expected.elsewhere === true);
       assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), expected.controls);
     });
 
@@ -358,75 +372,78 @@ describe('Feature: the organization card in the web app', () => {
     assert.equal(f.document.activeElement, f.node('organization-model-card'));
   });
 
-  describe('and a confirmation page', () => {
-    const PAGE = 'https://confirm.example.com/';
-    const CONNECTIONS = '/api/shared-library/connections';
-    const ALLOW = `${CONNECTIONS}/web-model?organization=${ACME.id}`;
-    const waiting = { id: 'c1', kind: 'allow_web_model', state: 'waiting', link: `${PAGE}#c1` };
-    /** An administrator's General on the web; become(state) is what the page has made of the request. */
-    async function withPage() {
-      const now = { state: 'waiting', status: refused };
-      const f = await general({
-        web: true,
-        route: ({ url }) => {
-          if (url === '/api/organization-model') return reply(now.status);
-          if (url === CONNECTIONS)
-            return reply({
-              organization: { id: ACME.id, confirmsOnPage: true, confirmationPage: PAGE },
-              organizationModel: { id: 7 },
-            });
-          if (url === ALLOW) return reply({ confirmation: waiting });
-          if (url.startsWith('/api/shared-library/confirmations/c1'))
-            return reply({ ...waiting, state: now.state });
-          return undefined;
-        },
+  const CHANGE = 'organization-model-change';
+  const noKey = { code: 'key', text: 'x', at: null };
+  const permitted = { allowed: true, canStop: true };
+  for (const [where, connections] of [
+    ['whose connections are read', ACME_CONNECTIONS],
+    ['while the connections cannot be read', null],
+  ])
+    for (const [what, status, button, controls] of [
+      [
+        'an administrator who allowed the model',
+        allowed,
+        'Change in Integrations',
+        [CHANGE, 'organization-model-stop'],
+      ],
+      [
+        'an administrator of an organization without a model',
+        on({ allowed: false, canStop: true }, { canChange: true, model: null }),
+        'Choose one in Integrations',
+        [CHANGE],
+      ],
+      [
+        'an administrator whose organization has no usable key',
+        on(permitted, { canChange: true, problem: noKey }),
+        'Fix the key',
+        [CHANGE, 'organization-model-stop'],
+      ],
+      [
+        'an administrator who did not allow the model',
+        refused,
+        'Change in Integrations',
+        [
+          ...[CHANGE, 'organization-model-own'],
+          ...(connections ? ['organization-model-allow'] : []),
+        ],
+      ],
+    ])
+      it(`Scenario: Given ${what}, ${where}, when General opens on the web, then the button of the desktop app leads to the model services, and no text names another app`, async () => {
+        const f = await general({ web: true, status, connections });
+        assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), controls);
+        assert.equal(f.node(CHANGE).textContent, button);
+        for (const id of ['organization-model-runs', 'organization-model-sent'])
+          assert.doesNotMatch(text(f, id), /desktop app/, id);
+        const opened = [];
+        f.document.addEventListener('threatlint:settings-section', ({ detail }) =>
+          opened.push(detail.section),
+        );
+        await press(f, CHANGE);
+        assert.deepEqual(opened, ['models']);
       });
-      const tabs = confirmationTabs();
-      Object.assign(f.window, { open: tabs.globals.open });
-      const become = async (state, status = now.status) => {
-        Object.assign(now, { state, status });
-        f.window.dispatchEvent(new Event('focus'));
-        await f.flush();
-      };
-      return { f, tabs, become };
-    }
 
-    it('Scenario: Given an administrator, when they allow it on the web, then the page opens for the choice that counts, and the model runs here once it is confirmed there', async () => {
-      const { f, tabs, become } = await withPage();
-      assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), [
-        ...['organization-model-own', 'organization-model-allow'],
-      ]);
-      assert.equal(text(f, 'organization-model-runs'), 'You confirm it on confirm.example.com.');
-      await press(f, 'organization-model-allow');
-      assert.deepEqual(
-        posts(f, ALLOW).map(({ body }) => ({ ...body })),
-        [{ allowed: true, from: 7 }],
-      );
-      assert.equal(tabs.opened[0].url, waiting.link);
-      assert.equal(f.node('confirmation-dialog').open, true);
-      assert.equal(f.node('organization-model-allow').disabled, true);
-      await become('confirmed', allowed);
-      assert.equal(f.node('confirmation-dialog').open, false);
-      assert.equal(text(f, 'organization-model-name'), 'Claude Opus 5.6');
-      assert.equal(
-        f.node('model-status').textContent,
-        'The web app may use the model of Acme now.',
-      );
-      assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), ['organization-model-stop']);
+  it('Scenario: Given an administrator who did not allow it, when they allow it on the web, then it is asked first, sent for the choice that counts, and the model runs here', async () => {
+    const ALLOW = `${CONNECTIONS}/web-model?organization=${ACME.id}`;
+    const now = { status: refused };
+    const f = await general({
+      ...{ web: true, confirm: true, status: () => now.status },
+      route({ url }) {
+        if (url !== ALLOW) return undefined;
+        now.status = allowed;
+        return reply({ webModel: { allowed: true } });
+      },
     });
-
-    it('Scenario: Given an administrator, when they cancel it on the page, then the card says that nothing was changed and offers it again', async () => {
-      const { f, become } = await withPage();
-      await press(f, 'organization-model-allow');
-      await become('declined');
-      assert.equal(
-        f.node('settings-error').textContent,
-        'This was cancelled. Nothing was changed.',
-      );
-      assert.equal(f.node('model-status').textContent, '');
-      assert.equal(f.node('organization-model-allow').disabled, false);
-      assert.equal(f.document.activeElement, f.node('organization-model-allow'));
-    });
+    assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), [
+      ...[CHANGE, 'organization-model-own', 'organization-model-allow'],
+    ]);
+    await press(f, 'organization-model-allow');
+    assert.deepEqual(
+      posts(f, ALLOW).map(({ body }) => ({ ...body })),
+      [{ allowed: true, from: 7 }],
+    );
+    assert.equal(text(f, 'organization-model-name'), 'Claude Opus 5.6');
+    assert.equal(f.node('model-status').textContent, 'The web app may use the model of Acme now.');
+    assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), [CHANGE, 'organization-model-stop']);
   });
 
   for (const [what, code, after, name, controls, review] of [
@@ -436,11 +453,11 @@ describe('Feature: the organization card in the web app', () => {
     ],
     [
       ...['the library cannot be reached', 503, allowed],
-      ...['Claude Opus 5.6', ['organization-model-stop']],
+      ...['Claude Opus 5.6', [CHANGE, 'organization-model-stop']],
     ],
     [
       ...['it was stopped and the answer could not be read', 503, refused],
-      ...[NOT_YET, ['organization-model-own']],
+      ...[NOT_YET, [CHANGE, 'organization-model-own', 'organization-model-allow']],
     ],
     [
       ...['a suspended organization whose library cannot be reached', 503, allowed],
@@ -465,6 +482,97 @@ describe('Feature: the organization card in the web app', () => {
       assert.equal(text(f, 'organization-model-name'), name);
       assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), controls);
       assert.equal(f.node('organization-model-stop').disabled, false);
+    });
+});
+
+describe('Feature: the use on the web, on the organization card of the desktop app', () => {
+  const RUNS = ['Runs with Acme’s Anthropic key', 'Code is sent to Anthropic'];
+  const WEB_MODEL = `${DESKTOP_CONNECTIONS}/web-model?organization=${ACME.id}`;
+  const [CHANGE, STOP, ALLOW] = ['change', 'stop', 'allow'].map(id => `organization-model-${id}`);
+  const MAY = 'The web app may use it too.';
+  const MAY_NOT = 'The web app may not use it.';
+  const MEANS =
+    ' When you allow it, its server receives Acme’s Anthropic key for each review, and does not save it.';
+  const by = (canChange, allowed, rest) =>
+    answer({ canChange, web: { allowed, canStop: canChange }, ...rest });
+
+  /** Acme's card for an administrator, over a server that keeps what it is sent. */
+  async function administrator({ allowed, refuse = false, ...options }) {
+    const now = { allowed };
+    const f = await general({
+      status: () => by(true, now.allowed),
+      route({ url, body }) {
+        if (url !== WEB_MODEL) return undefined;
+        if (refuse) return reply({ error: 'Refused.' }, { status: 409 });
+        now.allowed = body.allowed;
+        return reply({ webModel: { allowed: now.allowed } });
+      },
+      ...options,
+    });
+    return f;
+  }
+  const sent = f => posts(f, WEB_MODEL).map(({ body }) => ({ ...body }));
+
+  for (const [what, status, line, controls, reads] of [
+    ['an analyst, and it is allowed', by(false, true), MAY, [], false],
+    ['an analyst, and it is not allowed', by(false, false), MAY_NOT, [], false],
+    ['an administrator who allowed it', by(true, true), MAY, [CHANGE, STOP], false],
+    ['an administrator who did not', by(true, false), MAY_NOT + MEANS, [CHANGE, ALLOW], true],
+    ['a library that is too old for it', by(true, false, { web: null }), '', [CHANGE], false],
+    ['no model', by(true, false, { model: null }), '', [CHANGE], true],
+  ])
+    it(`Scenario: Given ${what}, when General opens, then the card says whether the web app may use the model, the model runs here all the same, and only who can change that has a button`, async () => {
+      const f = await general({ status });
+      assert.equal(text(f, 'organization-model-web-use'), line);
+      assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), controls);
+      const isRead = f.requests.some(({ url }) => url === DESKTOP_CONNECTIONS);
+      assert.equal(isRead, reads);
+      if (!status.model) return;
+      assert.equal(f.node('organization-model-tag').hidden, false);
+      assert.deepEqual(
+        ['organization-model-runs', 'organization-model-sent'].map(id => text(f, id)),
+        RUNS,
+      );
+    });
+
+  it('Scenario: Given the organization was closed since the page was read, when General reads the connections, then those of the computer are not taken for its own, and nothing can be allowed', async () => {
+    const f = await general({ status: by(true, false), connections: { connections: [] } });
+    assert.equal(text(f, 'organization-model-web-use'), MAY_NOT);
+    assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), [CHANGE]);
+  });
+
+  it('Scenario: Given an administrator, when they allow it and end it again, then each is sent only after a yes, for Acme and the choice that counts, and the card follows', async () => {
+    const no = await administrator({ allowed: false });
+    await press(no, ALLOW);
+    assert.deepEqual(sent(no), []);
+
+    const f = await administrator({ allowed: false, confirm: true });
+    await press(f, ALLOW);
+    assert.deepEqual(sent(f), [{ allowed: true, from: 7 }]);
+    assert.equal(f.node('model-status').textContent, 'The web app may use the model of Acme now.');
+    assert.equal(text(f, 'organization-model-web-use'), MAY);
+    assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), [CHANGE, STOP]);
+    await press(f, STOP);
+    assert.deepEqual(sent(f).slice(1), [{ allowed: false }]);
+    assert.equal(
+      f.node('model-status').textContent,
+      'The web app no longer uses the model of Acme.',
+    );
+    assert.equal(text(f, 'organization-model-web-use'), MAY_NOT + MEANS);
+    assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), [CHANGE, ALLOW]);
+  });
+
+  for (const [what, allowed, button] of [
+    ['allowed', false, ALLOW],
+    ['ended', true, STOP],
+  ])
+    it(`Scenario: Given a library that refuses, when it is to be ${what}, then the reason shows and the button stays`, async () => {
+      const f = await administrator({ allowed, refuse: true, confirm: true });
+      await press(f, button);
+      assert.equal(f.node('settings-error').textContent, 'Refused.');
+      assert.equal(f.node('model-status').textContent, '');
+      assert.deepEqual(shown(f, ...ORGANIZATION_CONTROLS), [CHANGE, button]);
+      assert.equal(f.node(button).disabled, false);
     });
 });
 

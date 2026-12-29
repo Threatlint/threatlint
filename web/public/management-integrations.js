@@ -10,7 +10,8 @@
 // management.js hears and hands to integrationStatus and integrationConnected.
 // management-connection-view.js calls createIntegrations once for each view and passes, by name, every
 // page global and helper these functions use. opened is the organization the view starts with, or
-// null; no browser global but window is defined here (see eslint.config.cjs). No secret is read here.
+// null, and gate(control) marks a control that only an administrator may press; no browser global but
+// window is defined here (see eslint.config.cjs). No secret is read here.
 (window.ThreatlintManagement ||= {}).createIntegrations = function createIntegrations({
   $,
   idOf,
@@ -24,12 +25,14 @@
   node,
   toast,
   can,
+  gate,
   mayChange,
   automaticServiceNow,
   openConnection,
   connectionCard,
   connectionsLoaded,
   reloadConnections,
+  providerFor,
   models,
   createForms,
 }) {
@@ -197,7 +200,23 @@
   }
   const OWN = catalogue(GROUPS);
   const SHARED = catalogue(ORGANIZATION_GROUPS);
-  const shown = () => (state.organization ? SHARED : OWN);
+  const NOTHING = catalogue([]);
+  /**
+   * The rows of the organization, of the kinds that its answer is about; all of them when it names none.
+   * Before the first answer there are none.
+   */
+  function shared({ unread, kinds }) {
+    if (unread) return NOTHING;
+    if (!kinds) return SHARED;
+    const isOffered = ({ providers }) =>
+      providers.some(id => kinds.includes(providerFor(id)?.kind));
+    const groups = ORGANIZATION_GROUPS.map(group => ({
+      ...group,
+      items: group.items.filter(isOffered),
+    }));
+    return catalogue(groups.filter(({ items }) => items.length));
+  }
+  const shown = () => (state.organization ? shared(state.organization) : OWN);
   // The Settings sections that name one integration. github is the GitHub App, as every earlier
   // link meant it; ado is Azure DevOps, whose service-account row its sign-in types replaced;
   // tracker-<id> are the triage tracker cards these rows replace. A Map compares without
@@ -273,12 +292,14 @@
     for (const group of shown().groups) {
       const section = node('section', 'integration-group');
       section.dataset.integrationGroup = group.id;
-      const heading = node('h3', '', group.title);
+      const isModels = group.id === MODELS.id;
+      const title = isModels ? `${group.title} of ${state.organization.name}` : group.title;
+      const heading = node('h3', '', title);
       heading.id = idOf(`integration-group-${group.id}`);
       section.setAttribute('aria-labelledby', heading.id);
       const rows = node('ul', 'integration-list');
       for (const item of group.items) rows.append(row(item));
-      section.append(heading, ...(group === MODELS ? models.summary() : []), rows);
+      section.append(heading, ...(isModels ? models.summary() : []), rows);
       list.append(section);
     }
     if (focused) controlOf(focused.dataset.integration, control)?.focus();
@@ -312,7 +333,7 @@
       action.setAttribute('aria-label', `Show ${item.name}`);
       action.hidden = !isConnected;
     } else {
-      action.dataset.managementAdmin = '';
+      gate(action);
       action.disabled = !mayChange();
     }
     const controls = node('div', 'integration-row-actions');
@@ -332,7 +353,7 @@
         const another = node('button', 'text-button integration-connect-another', 'Add connection');
         another.type = 'button';
         another.setAttribute('aria-label', `Add a ${item.name} connection`);
-        another.dataset.managementAdmin = '';
+        gate(another);
         another.disabled = !mayChange();
         another.hidden = readOnly;
         another.addEventListener('click', () => openIntegration(item.id));
@@ -361,7 +382,7 @@
       `Import ${item.name} settings saved by the Threatlint CLI: ${names.join(', ')}`,
     );
     control.title = `Saved by the Threatlint CLI: ${names.join(', ')}`;
-    control.dataset.managementAdmin = '';
+    gate(control);
     control.disabled = !can('manageSettings');
     control.addEventListener('click', async () => {
       control.disabled = true;

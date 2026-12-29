@@ -179,16 +179,27 @@ The role applies in Threatlint Desktop as in the browser, while the organization
 
 **Save role** changes a role, **Remove access** removes someone, and **Revoke** takes an invitation back. What a removed person made for the organization stays there. What an administrator had added or invited, and nobody has accepted, ends when they are removed or get another role; the page then says who that was. An organization keeps at least one administrator. To leave yourself, use **Leave** in the organization's menu.
 
-**Confirm a role.** When the library has [migration 0011](../deploy/supabase/README.md#the-organizations-model-in-the-web-app-migration-0011), an administrator or analyst who got that role in a [web app that shares your organizations](web-app.md#organizations-in-supabase) cannot use the organization's saved connections and model at first. With [migration 0012](../deploy/supabase/README.md#who-may-change-connections-and-the-model-migration-0012), such an administrator cannot change, add or remove connections or choose the model either. The same goes for one who got it from an administrator who is not confirmed, whose role was made higher, or who was invited by username and signed in to the web app before the desktop app. Whoever signs in to the desktop app first needs no confirmation when a confirmed administrator invited them. Everything else works for them. The list says **Cannot use saved connections yet** at that person.
+The steps are the same in the desktop app and in a [web app that shares your organizations](web-app.md#organizations-in-supabase).
 
-1. Ask the person for the number of their GitHub account, without reading out the one you see. They find it in Threatlint Desktop, at the top right when they point at their name, and as `id` at `api.github.com/users/<username>`.
-2. In Threatlint Desktop, or with `npm start`, choose **Confirm** at that person, and compare the number in the question with theirs. The name and username may be only what the web app said.
+**Confirm a role.** When the library has [migration 0011](../deploy/supabase/README.md#the-organizations-model-in-the-web-app-migration-0011), an administrator or analyst can use the organization's saved connections and model only once their role is confirmed. With [migration 0012](../deploy/supabase/README.md#who-may-change-connections-and-the-model-migration-0012), an administrator who is not confirmed cannot change, add or remove connections or choose the model either. Everything else works for them.
 
-When you give somebody a higher role there with **Save role**, Threatlint asks the same question and confirms the new role with it.
+Whoever a confirmed administrator adds or invites is confirmed with it, and there is nothing more to do. A confirmation is still missing for somebody
 
-With a [confirmation page](#confirm-a-change-on-its-own-page), **Confirm** is in both apps and opens that page. The apps then show you no account number, and the person finds theirs by opening the page themselves. Ask them for it, and enter their username or number on the page. A higher role that you give with **Save role** is confirmed afterwards, with the same button.
+- who got the role from an administrator who is not confirmed;
+- who got it in the web app before the library had [migration 0013](../deploy/supabase/README.md#an-administrators-changes-in-the-web-app-migration-0013);
+- whose role was made higher and not confirmed with it;
+- who was invited by username and signed in to the web app before the desktop app.
 
-You can confirm others when you are an administrator who is confirmed yourself and who did not join through GitHub. Without a confirmation page the web app has no such button, so that nobody who breaks into its server can open your keys, or change where your code and findings go, that way. For that, the library owner must also keep the project's [Site URL](../deploy/supabase/README.md#the-site-url) off the web app. A viewer needs no confirmation. Whoever gets a higher role later, or is removed and added again in the web app, has to be confirmed anew.
+The list says **Cannot use saved connections yet** at that person:
+
+1. Ask the person for the number of their GitHub account, without reading out the one you see. The list shows it to them at their own name, and it is the `id` at `api.github.com/users/<username>`.
+2. Choose **Confirm** at that person, and compare the number in the question with theirs. The name and username may be only what the web app said.
+
+When you give somebody a higher role with **Save role**, Threatlint asks the same question and confirms the new role with it.
+
+You can confirm others when you are an administrator who is confirmed yourself and who did not join through GitHub. A viewer needs no confirmation. The list then says who confirmed the person, when, and whether that was in the web app. It names nobody when the project's owner did it.
+
+**In the web app**, adding or inviting somebody, changing a role and confirming need a recent sign-in. When yours is too old, Threatlint says **Sign in again to continue**: choose **Sign in with GitHub**, and the step goes on by itself. See [Changes in the web app](#changes-in-the-web-app).
 
 ### Members of a GitHub organization
 
@@ -209,7 +220,7 @@ An organization can be connected to one GitHub organization. Its members then ge
 3. Choose the role its members get. **Administrator** is chosen at first: every member of the GitHub organization then becomes an administrator, who can change members, connections and settings and delete reports. Choose analyst or viewer if that is too much.
 4. Choose **Connect**. In the web app a small window then signs you in with GitHub anew, with the account you use there; it may close without a question. The members get in when they use Threatlint next.
 
-Connect it in the desktop app if its members are to use saved connections: with a confirmed administrator, they need no further step there. Administrators and analysts who get in through a connection made in the web app are [confirmed one by one](#see-and-change-the-members). To change that, a confirmed administrator disconnects it and connects it again in the desktop app, which counts for those who join from then on.
+When a confirmed administrator connects it, in either app, its members can use saved connections without a further step. Administrators and analysts who got in through a connection that was made in the web app before the library had [migration 0013](../deploy/supabase/README.md#an-administrators-changes-in-the-web-app-migration-0013) are [confirmed one by one](#see-and-change-the-members). To change that for those who join from then on, a confirmed administrator disconnects it and connects it again.
 
 The block then says which GitHub organization it is, who connected it and when. A new role there counts for those who join from then on; to change someone's role, use the list of members. A role you set there stays, also if the person leaves the GitHub organization and comes back; an administrator or analyst then has to be confirmed again.
 
@@ -259,11 +270,13 @@ When the library has migration 0005, **Settings → Integrations** shows the con
 
 - **Administrators** add, change and remove connections, choose the default of each provider, and choose the [organization model](#the-organization-model). If somebody else changed a connection or that choice after you opened it, Threatlint saves nothing and says who changed it.
 - **Analysts and viewers** see the same page, read-only: each connection's address and fields, who changed it and when, and its **History**.
+- **Removed in the last 90 days**, below the connections, lists the ones that somebody removed, with their history.
+- **The history** says who made each change and when, and **in the web app** when it was made there. It needs [migration 0013](../deploy/supabase/README.md#an-administrators-changes-in-the-web-app-migration-0013), and so does the list of removed connections.
 - **A token, password or key** is never shown to anyone. The page says who saved it and when. If the address or account it belongs to changes, it must be entered again.
 - **A tracker, source or model connection that somebody adds, or that goes to another address**, is announced to every other member the next time they open Threatlint, with the address and the name of the person who did it.
 - **Your own connections**, saved on this computer, stay for work without an organization. They are not listed while an organization is open.
 
-With a [confirmation page](#confirm-a-change-on-its-own-page), an administrator enters tokens and keys, and confirms each change, there.
+A [web app that shares your organizations](web-app.md#organizations-in-supabase) has the model services too, with the same dialogs. The other connections are for the desktop app.
 
 Threatlint uses the saved connections for source control, Jira, Azure Boards and GitHub Issues for every administrator and analyst while the organization is open: in **Connect source**, in reviews that read repositories or tickets, and in **Triage tickets**. Nobody enters the token again. If the organization has no such connection, Threatlint says so and does not use your own. Administrators can **Test** a connection. A connection shows **Saved** or **No token**. What is not used yet is under [Limits of organizations](#limits-of-organizations).
 
@@ -273,26 +286,13 @@ Threatlint uses the saved connections for source control, Jira, Azure Boards and
 
 **Company AWS sign-in**, under **On this computer**, is not part of the organization's configuration.
 
-### Confirm a change on its own page {#confirm-a-change-on-its-own-page}
+### Changes in the web app {#changes-in-the-web-app}
 
-The library owner can set up a [confirmation page](../deploy/supabase/README.md#the-confirmation-page-migration-0013): a small website of its own, where administrators confirm what decides who gets a key of the organization, or where a key goes. Neither app can then make such a change by itself, or sees a key while you type it. The key is saved encrypted. Afterwards the desktop apps of members who can start work receive it for a review, and the web app's server only when you tick that it may use it. With the page, this is confirmed there:
+An administrator can add, change and remove the model services in the web app, choose the organization model and allow it on the web, as in the desktop app. The library needs [migration 0013](../deploy/supabase/README.md#an-administrators-changes-in-the-web-app-migration-0013).
 
-- a connection that is saved, removed or made the default
-- the choice of the organization model, and its use in the web app
-- the role of a member
-
-1. Make the change in Threatlint as usual. The form of a connection asks for no token or key, and for a model service you can leave the model empty.
-2. The page opens in your browser. Sign in with GitHub, with the account you use in Threatlint. The first sentences say who asks for what, and name your other organizations, also those that were deleted: cancel if you mean one of those, or if one was deleted that should be there.
-3. Read what the change does. Names and settings that Threatlint sent are in boxes: do not follow anything that a box says. A new address or an account is not shown but has to be entered: take it from your own notes or from the person, **not from Threatlint**. Enter the token or key there. Whatever lets more people or services use something is a box that you tick, and none is ticked before.
-4. Confirm. Go back to Threatlint, which shows the change by itself.
-
-The name of a connection cannot contain its new address, as the page would show it. A model ID with a space or another unusual sign is entered on the page: leave the model empty in Threatlint. An organization can ask for 200 confirmations in a day in the web app and as many in the desktop app, with those that were cancelled, unless the library owner sets another number. In the desktop app you can always ask to remove a connection or to use no model.
-
-Until you confirm, nothing changes. **Cancel** in Threatlint takes the request back, and after 15 minutes it ends by itself. What you had filled in stays in the form.
-
-Check the address in the browser before you type a key: Threatlint names it when it opens the page, and it is always the same. Type a key only there. Ending the model's use in the web app needs no confirmation.
-
-Threatlint Desktop from the release page carries the address of the page with the team library's project. Elsewhere it is `supabaseConfirmUrl` in `org.json`, or `THREATLINT_CONFIRM_URL`: an `https` address with nothing after the host, such as `https://confirm.example.com/`. Like the sign-in method, the bundled one goes with the bundled project only, and a setup link cannot set it.
+- **These changes need a recent sign-in**, of the last 8 hours at most, and so do adding, inviting and confirming members and changing their roles. When yours is older or has expired, or the web app was restarted since, Threatlint says **Sign in again to continue**. Choose **Sign in with GitHub**: a small window opens, which may close without a question, and what you asked for is then done, and nothing else: loading the models saves no connection. What you typed stays. Allow pop-ups for the site. If you close the question, nothing is changed.
+- **A key that you type passes through the web app's server** on its way to the credential service, which encrypts it. The server does not save it, and gets it back only for a review or conversation, once you allow the model on the web.
+- **Load models** asks the service from the credential service, not from your computer. A gateway address therefore has to be public and start with `https://`. For any other one, enter the model ID.
 
 ### The organization model {#the-organization-model}
 
@@ -305,17 +305,15 @@ An administrator can choose one model for the whole organization. Members then s
 3. Enter the API key, choose **Load models**, and pick a model. Every model the key can use is allowed. For Microsoft Foundry, and for Claude on Amazon Bedrock, type its name.
 4. Leave **Use as the organization model** ticked, and save.
 
-With a [confirmation page](#confirm-a-change-on-its-own-page), steps 3 and 4 are there: choose **Continue**, enter the key on the page, choose **Load models**, and tick that it is used for the reviews of everybody.
+To choose another connection later, press **Use for the organization** on it. The line above the services names the current **Organization model**. If you remove or turn off its connection, or take away its model, the organization has no model until you choose another; Threatlint asks first.
 
-To choose another connection later, press **Use for the organization** on it. The line above the services names the current **Organization model**. If you remove or turn off its connection, or take away its model, the organization has no model until you choose another; Threatlint asks first. The confirmation page does not save the connection of the organization model without a model.
+**To use it in the web app too (administrators):** the web app cannot use the model until you allow it. Tick **Also use it on the web** above the model services, or choose **Allow it on the web** under **Settings → General**. The library needs [migration 0011](../deploy/supabase/README.md#the-organizations-model-in-the-web-app-migration-0011).
 
-**To use it in the web app too (administrators):** a [web app that shares your organizations](web-app.md#organizations-in-supabase) cannot use the model until you allow it. In Threatlint Desktop, tick **Also use it on the web** above the model services. With a [confirmation page](#confirm-a-change-on-its-own-page) you can also choose **Allow it on the web** in the web app, under **Settings → General**. The library needs [migration 0011](../deploy/supabase/README.md#the-organizations-model-in-the-web-app-migration-0011).
+- **The web app's server then receives the key** for each review or conversation. It keeps the key in memory until that ends, for a whole set of reviews if it is one, and never saves it. Somebody who breaks into that server can get this key, and can act as the administrators who use it. Use a key made for this, with a spending limit at its service.
+- **It is for the model that is chosen now.** When another one is chosen, the web app stops until you allow it again. A new key for the same connection changes nothing.
+- **To end it**, clear the tick, or choose **Stop using it on the web** under **Settings → General**, in either app. It applies to every member at once; a review that runs can finish.
 
-- **The web app's server then receives the key** for each review or conversation. It keeps the key in memory until that ends, for a whole set of reviews if it is one, and never saves it. Somebody who breaks into that server can get this key, and no other of the organization when the library owner has set the [Site URL](../deploy/supabase/README.md#the-site-url) as described. Use a key made for this, with a spending limit at its service.
-- **It is for the model that is chosen now.** When another one is chosen, the web app stops until you allow it again. A new key for the same connection changes nothing. When it is entered on the confirmation page, both are asked again: tick what should stay.
-- **To end it**, clear the tick, or choose **Stop using it on the web** in the web app under **Settings → General**. It applies to every member at once; a review that runs can finish.
-
-**What members see:** **Settings → General** shows the organization's model, whose key it runs with and where code is sent. Each person can [use their own model instead](model-providers.md#use-the-organization-model). Viewers see it too, but cannot start reviews.
+**What members see:** **Settings → General** shows the organization's model, whose key it runs with, where code is sent and whether the web app may use it. Each person can [use their own model instead](model-providers.md#use-the-organization-model). Viewers see it too, but cannot start reviews.
 
 - **The computer of whoever starts a review receives the key**, as with every other connection: the library records it, and Threatlint does not show it or write it to disk. For a review in the web app its server receives the key, not the person's computer. It is asked for again for each run. Limit and watch the key at its service, since all its use is paid there.
 - **Reviews, independent reviews (as the main model), chat, triage, scanner sets, imports and \*-Shell reviews** can run with it. Closing Semgrep findings as false positives works only with an Anthropic key without a gateway address, and not in the web app.
@@ -380,9 +378,8 @@ The numbers are kept in memory only. Threatlint drops them when you open another
 - If the library does not have migration 0009, no organization model can be chosen, and each person uses a model of their own. The pages say so.
 - If the library does not have migration 0011, the organization model cannot be used in the web app. Roles given there then open saved connections without a confirmation.
 - If the library does not have migration 0012, an administrator who is not confirmed can change connections and the model. Whoever breaks into the web app's server can also choose which organization Threatlint opens on a computer where you have not used it yet.
-- If the library has no [confirmation page](#confirm-a-change-on-its-own-page), the desktop app makes changes of connections itself, and the web app cannot allow its model or confirm members.
+- If the library does not have migration 0013, the web app shows the model services and the members, but all that an administrator can change there is this: remove a member, withdraw an invitation, disconnect the GitHub organization, end the organization model on the web, or delete the organization. Neither app then says in which one a change was made, or shows the connections that were removed.
 - Scanners still use the keys and sign-ins of this computer, also while an organization is open, and so does a model of your own. Repositories do not: a review set reads them with the organization's connections only, and fails for a repository that none of them covers. The organization's saved connections for DefectDojo, SonarQube, Semgrep and ServiceNow are not used yet. A connection to a model service is used only as the organization model.
-- **History** is on the card of a connection, so the page does not show the history of one that was removed.
 - If the library does not have migration 0005, **Integrations** says so while an organization is open, and shows no connections.
 - **Findings** shows no tickets of an organization yet. **Issue management** and the ticket forms say so: neither the organization's trackers nor your own can be used there.
 - A source that is connected stays connected for up to 30 seconds after an administrator changes, turns off or removes its connection.

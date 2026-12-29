@@ -19,7 +19,8 @@
  *                                       project does not take it, 503 sign_in_unavailable when it
  *                                       could not be checked
  *   POST /api/shared-library/github-access/role        { organization, role }: what who joins from now
- *                                       on gets. 400 invalid_role, 404 not_found (no link any more)
+ *                                       on gets. 400 invalid_role, 404 not_found (no link any more). On
+ *                                       the web refused without a sign-in as in shared-members.cjs
  *   POST /api/shared-library/github-access/disconnect  { organization }: ends the link, and with it the
  *                                       membership of everybody who is in only through it. 404 not_found
  *

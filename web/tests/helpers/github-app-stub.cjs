@@ -211,6 +211,15 @@ function createGithub({ clock = createClock() } = {}) {
 
 const refusal = (status, code, message) => ({ [REFUSAL]: { status, body: { code, message } } });
 
+/** What the database says of an organization that was connected, for either app. */
+const connected = args => ({
+  link: {
+    githubOrganization: { id: args.p_github_org, login: args.p_login },
+    defaultRole: args.p_role,
+  },
+  mayChange: true,
+});
+
 function createGithubDatabase({ clock = createClock() } = {}) {
   const database = { links: [], rpc: {}, calls: [], tokens: new Map(), tickets: new Map() };
   const answers = {
@@ -237,13 +246,8 @@ function createGithubDatabase({ clock = createClock() } = {}) {
       return { joined: numbers(true), ended: numbers(false), refused: [] };
     },
     threatlint_svc_github_scanned: () => null,
-    threatlint_svc_github_connect: args => ({
-      link: {
-        githubOrganization: { id: args.p_github_org, login: args.p_login },
-        defaultRole: args.p_role,
-      },
-      mayChange: true,
-    }),
+    threatlint_svc_github_connect: connected,
+    threatlint_svc_web_github_connect: connected,
   };
   database.argsOf = name =>
     database.calls.filter(call => call.name === `threatlint_${name}`).map(({ args }) => args);

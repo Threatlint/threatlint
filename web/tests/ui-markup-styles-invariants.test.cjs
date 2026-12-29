@@ -155,6 +155,7 @@ describe('Feature: scripts and stylesheets load in a fixed order', () => {
         '/desktop-start.js',
         '/launch-secret.js',
         '/auth0-client.js',
+        '/sign-in-again.js',
         '/web-profile.js',
         '/role-controls.js',
         '/vendor/marked.js',
@@ -167,8 +168,6 @@ describe('Feature: scripts and stylesheets load in a fixed order', () => {
         '/poller-pager.js',
         '/platform-controls.js',
         '/organization-decisions.js',
-        '/confirmation-words.js',
-        '/confirmation.js',
         '/model-settings.js',
         '/workbench-integration-settings.js',
         '/workbench-false-positives.js',
@@ -438,8 +437,8 @@ describe('Feature: only the default view is visible when the page loads', () => 
   it('Scenario: Given every dialog when read then none is open', () => {
     const dialogs = INDEX.elements.filter(element => element.name === 'dialog');
     // 19 with the desktop's login page, the GitHub sign-in's welcome, waiting and confirmation
-    // dialogs, the one of the organizations, the history of an organization's connection and the one
-    // that waits for the confirmation page.
+    // dialogs, the one of the organizations, the history of an organization's connection and the sign-in
+    // that a change asks for.
     assert.equal(dialogs.length, 19);
     for (const dialog of dialogs) assert.equal(has(dialog, 'open'), false, attr(dialog, 'id'));
   });

@@ -76,7 +76,6 @@ function registerOrganizationIntegrationRoutes(
   addConnectionRoutes(routes, {
     step,
     openId: req => req.openOrganization.id,
-    listsModels: true,
     async shown({ organization, ...rest }) {
       const local = await localConnections().catch(() => null);
       return { organization: { ...organization, localConnections: local }, ...rest };
