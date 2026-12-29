@@ -209,7 +209,7 @@ describe('Feature: an administrator changes an organization in the web app', () 
         .filter(file => file.isFile())
         .map(file => fs.readFileSync(path.join(file.parentPath, file.name), 'utf8'));
       const elsewhere = [body, logs, stub.calls, workers.requests, [...workers.handed], files];
-      for (const secret of [token, 'typed-key', SAVED])
+      for (const secret of [token, 'test-typed-key', SAVED])
         assert.equal(JSON.stringify(elsewhere).includes(secret), false, `${what}: ${secret}`);
     }
   });

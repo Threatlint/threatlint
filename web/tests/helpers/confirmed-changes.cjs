@@ -55,7 +55,7 @@ const CHANGES = Object.freeze([
     'the organization’s model gets another address, and its key for that',
     ({ chosen }) => [
       ...['POST', '/connect'],
-      { ...MODEL, id: chosen, revision: 1, baseUrl: MOVED, apiKey: 'typed-key' },
+      { ...MODEL, id: chosen, revision: 1, baseUrl: MOVED, apiKey: 'test-typed-key' },
     ],
   ],
   [
@@ -63,7 +63,7 @@ const CHANGES = Object.freeze([
     ({ choice }) => [
       ...['POST', '/connect'],
       {
-        ...{ ...MODEL, name: 'New', apiKey: 'typed-key' },
+        ...{ ...MODEL, name: 'New', apiKey: 'test-typed-key' },
         ...{ useForOrganization: true, organizationModelFrom: choice },
       },
     ],

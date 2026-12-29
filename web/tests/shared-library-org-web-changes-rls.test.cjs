@@ -712,7 +712,7 @@ describe('Feature: an administrator’s changes in the web app', { skip: SKIP },
       action: 'seal',
       integration: id,
       ...place,
-      secrets: { apiKey: 'typed-text' },
+      secrets: { apiKey: 'test-typed-key' },
     };
     const { secrets } = (await ask(sealing)).body;
     const values = {
@@ -722,7 +722,7 @@ describe('Feature: an administrator’s changes in the web app', { skip: SKIP },
     assert.equal((await ask(change)).body.revision, 1);
     const used = await open(db, BOB, acme, id);
     const binding = { organization: acme, integration: id, ...place, name: 'apiKey' };
-    assert.equal(codec.open(used.secrets.apiKey, sealBinding(binding)), 'typed-text');
+    assert.equal(codec.open(used.secrets.apiKey, sealBinding(binding)), 'test-typed-key');
     const raising = { p_github_id: CAROL.githubId, p_role: 'analyst' };
     const raised = await ask({ action: 'change', change: 'set_role', values: raising });
     assert.deepEqual(raised, { status: 200, body: null });
