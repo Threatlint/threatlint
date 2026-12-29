@@ -8,8 +8,17 @@
  * reads the workflows and runs their shell over a release in a folder.
  */
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { describe, it } = require('node:test');
-const { FILES, describeRelease, lookForMac } = require('../../.github/scripts/desktop-release.cjs');
+const {
+  FILES,
+  describeRelease,
+  lookForMac,
+  main,
+  startAgain,
+} = require('../../.github/scripts/desktop-release.cjs');
 const { prepareReleaseUpdate, MANIFEST } = require('../desktop/release-update.cjs');
 
 const [A, B, C] = ['a', 'b', 'c'].map(letter => letter.repeat(40));
@@ -159,38 +168,71 @@ describe('Feature: the manifest lists only files of the commit it names', () => 
 });
 
 describe('Feature: a Mac is asked for only while the release lacks its macOS files', () => {
-  const release = { head_sha: B, event: 'push' };
-  const noMac = [
-    { name: 'installers / build (macos-latest)', runner_id: 0, conclusion: 'failure' },
-  ];
-  const broken = [{ ...noMac[0], runner_id: 7 }];
-  const stopped = [{ ...broken[0], conclusion: 'cancelled' }];
-  const nothingToDo = [{ name: 'look', runner_id: 7, conclusion: 'success' }];
+  const job = (name, conclusion, runner_id = 7) => ({ name, conclusion, runner_id });
+  const build = 'installers / build (macos-latest)';
+  const noMac = [job('look', 'success'), job(build, 'cancelled', 0)];
+  const broken = [job(build, 'failure')];
+  const stopped = [job(build, 'cancelled')];
+  const nothingToDo = [job('look', 'success')];
+  /** A Desktop release run while its last job starts the Mac workflow: it has no conclusion yet. */
+  const release = (gate = 'success', published = 'success') => ({
+    head_sha: B,
+    event: 'push',
+    conclusion: null,
+    jobs: [
+      job('gate / Security gate', gate),
+      job('installers / publish', published),
+      job('start-mac', null),
+    ],
+  });
 
   /**
-   * What the look answers, and the routes it read. earlier: the jobs of each earlier run of the workflow,
-   * the newest first; a run ends as its last job does, and GitHub answers at most 100 of them.
+   * GitHub, the routes that were read and the starts that were asked for. earlier: the jobs of each
+   * earlier run of the workflow, the newest first; a run ends as its last job does, and GitHub answers
+   * at most 100 of them. starts: how many workflow_dispatch runs it counts since the release.
    */
-  function look({ manifest, released = [release], earlier = [], byHand = false }) {
+  function github({ manifest, released = [release()], earlier = [], starts = 1 }) {
     const routes = [];
+    const started = [];
+    const all = {
+      'desktop-release.yml': released.map((run, index) => ({ ...run, id: `release-${index}` })),
+      'desktop-release-mac.yml': earlier.map((jobs, id) => ({
+        id: String(id),
+        conclusion: jobs.at(-1).conclusion,
+        jobs,
+      })),
+    };
     const gh = (...args) => {
+      if (args.includes('POST')) {
+        started.push(args);
+        return '';
+      }
       const route = args.at(-1).replace('repos/example/threatlint/', '');
       routes.push(route);
-      const job = /^actions\/runs\/(\d+)\/jobs$/.exec(route);
-      if (job) return JSON.stringify({ jobs: earlier[job[1]] });
       if (route === 'releases/tags/desktop-latest')
         return JSON.stringify({
           assets: manifest ? [{ name: MANIFEST, url: 'manifest-asset' }] : [],
         });
       if (route === 'manifest-asset') return JSON.stringify(manifest);
-      const status = new URL(route, 'https://api.example').searchParams.get('status');
-      const runs = route.startsWith('actions/workflows/desktop-release.yml/')
-        ? released
-        : earlier
-            .map((jobs, id) => ({ id, conclusion: jobs.at(-1).conclusion }))
-            .filter(({ conclusion }) => !status || conclusion === status);
+      const id = /^actions\/runs\/([^/]+)\/jobs$/.exec(route)?.[1];
+      if (id)
+        return JSON.stringify(
+          Object.values(all)
+            .flat()
+            .find(run => run.id === id),
+        );
+      const { pathname, searchParams } = new URL(route, 'https://api.example');
+      if (searchParams.get('event')) return JSON.stringify({ total_count: starts });
+      const status = searchParams.get('status');
+      const runs = all[pathname.split('/')[3]].filter(
+        ({ conclusion }) => !status || conclusion === status,
+      );
       return JSON.stringify({ workflow_runs: runs.slice(0, 100) });
     };
+    return { gh, routes, started };
+  }
+  function look({ byHand = false, ...options }) {
+    const { gh, routes } = github(options);
     return { ...lookForMac({ gh, repository: 'example/threatlint', byHand }), routes };
   }
   const { manifest } = publish(together(A), B, FIRST);
@@ -204,7 +246,8 @@ describe('Feature: a Mac is asked for only while the release lacks its macOS fil
     const { commit, routes } = look({ manifest });
     assert.equal(commit, B);
     assert.deepEqual(routes.slice(2), [
-      `actions/workflows/desktop-release.yml/runs?per_page=100&status=success&branch=main&head_sha=${B}`,
+      `actions/workflows/desktop-release.yml/runs?per_page=100&branch=main&head_sha=${B}`,
+      'actions/runs/release-0/jobs',
       ...['failure', 'cancelled', 'timed_out'].map(
         status =>
           `actions/workflows/desktop-release-mac.yml/runs?per_page=100&status=${status}&created=%3E%3D2026-12-28T10%3A00%3A00Z`,
@@ -212,13 +255,25 @@ describe('Feature: a Mac is asked for only while the release lacks its macOS fil
     ]);
   });
 
-  it('Scenario: Given no successful release run of main for the commit, when it is looked at, then nothing is built, also by hand', () => {
+  it('Scenario: Given no release run of main whose gate and publishing succeeded for the commit, when it is looked at, then nothing is built, also by hand', () => {
     for (const released of [
       [],
-      [{ ...release, event: 'pull_request' }],
-      [{ ...release, head_sha: A }],
+      [{ ...release(), event: 'pull_request' }],
+      [{ ...release(), head_sha: A }],
+      [{ ...release(), jobs: [job('installers / publish', 'success')] }],
+      ...['failure', 'skipped', 'cancelled', null].flatMap(conclusion => [
+        [release(conclusion)],
+        [release('success', conclusion)],
+      ]),
+      // The gate of one run is no proof for the files of another.
+      [release('failure'), release('success', 'failure')],
     ])
       assert.equal(look({ manifest, released, byHand: true }).commit, '');
+  });
+
+  it('Scenario: Given a release run that failed only to start the Mac workflow, when it is looked at, then its commit is built', () => {
+    const released = [release('failure'), { ...release(), conclusion: 'failure' }];
+    assert.equal(look({ manifest, released }).commit, B);
   });
 
   for (const [what, options, expected] of [
@@ -231,9 +286,10 @@ describe('Feature: a Mac is asked for only while the release lacks its macOS fil
       '',
     ],
     ['three and a start by hand', { earlier: [broken, broken, broken], byHand: true }, B],
+    ['three looks that failed themselves', { earlier: Array(3).fill([job('look', 'failure')]) }, B],
     [
-      'three looks that failed themselves',
-      { earlier: Array(3).fill([{ name: 'look', runner_id: 7, conclusion: 'failure' }]) },
+      'three runs that found no Mac and could not start the next',
+      { earlier: Array(3).fill([...noMac, job('again', 'failure')]) },
       B,
     ],
   ])
@@ -255,4 +311,130 @@ describe('Feature: a Mac is asked for only while the release lacks its macOS fil
     };
     assert.throws(() => lookForMac({ gh, repository: 'example/threatlint' }), /gh failed/);
   });
+
+  for (const [what, options, expected] of [
+    ['found no Mac', {}, true],
+    ['found no Mac, before the last start', { starts: 47 }, true],
+    ['found no Mac, after the last start', { starts: 48 }, false],
+    ['found no Mac, without a count from GitHub', { starts: null }, false],
+    ['failed on a Mac', { earlier: [broken] }, false],
+    ['was stopped on a Mac', { earlier: [stopped] }, false],
+    [
+      'failed to publish what a Mac built',
+      { earlier: [[job(build, 'success'), job('installers / publish', 'failure')]] },
+      false,
+    ],
+  ])
+    it(`Scenario: Given a run that ${what}, when it ends, then ${expected ? 'it starts the next one, marked as automatic' : 'it starts none'}`, () => {
+      const { gh, routes, started } = github({ manifest, earlier: [noMac], ...options });
+      startAgain({ gh, repository: 'example/threatlint', run: '0' });
+
+      const workflow = 'actions/workflows/desktop-release-mac.yml';
+      const start = `repos/example/threatlint/${workflow}/dispatches`;
+      assert.deepEqual(
+        started,
+        expected
+          ? [['api', '--method', 'POST', start, '-f', 'ref=main', '-f', 'inputs[automatic]=true']]
+          : [],
+      );
+      // The count covers this release only, so a newer one has all its starts.
+      if (expected)
+        assert.equal(
+          routes.at(-1),
+          `${workflow}/runs?per_page=1&event=workflow_dispatch&created=%3E%3D2026-12-28T10%3A00%3A00Z`,
+        );
+    });
+
+  it('Scenario: Given a release that lost its manifest, when a run found no Mac, then it fails and starts none', () => {
+    const { gh, started } = github({ manifest: null, earlier: [noMac] });
+    assert.throws(
+      () => startAgain({ gh, repository: 'example/threatlint', run: '0' }),
+      /start Desktop release again/,
+    );
+    assert.deepEqual(started, []);
+  });
+
+  it('Scenario: Given GitHub does not count the starts, when a run found no Mac, then it fails and starts none', () => {
+    const { gh, started } = github({ manifest, earlier: [noMac] });
+    const failing = (...args) => {
+      if (args.at(-1).includes('event=workflow_dispatch')) throw new Error('gh failed');
+      return gh(...args);
+    };
+    assert.throws(
+      () => startAgain({ gh: failing, repository: 'example/threatlint', run: '0' }),
+      /gh failed/,
+    );
+    assert.deepEqual(started, []);
+  });
+
+  /** Runs a command as a job of the workflow does, and answers the commit it gives to the next job. */
+  function command(name, gh, env, pause = () => {}) {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-release-'));
+    const GITHUB_OUTPUT = path.join(folder, 'output');
+    try {
+      fs.writeFileSync(GITHUB_OUTPUT, '');
+      main([name], {
+        env: { GITHUB_REPOSITORY: 'example/threatlint', GITHUB_OUTPUT, ...env },
+        gh,
+        pause,
+      });
+      return /^commit=(.*)$/m.exec(fs.readFileSync(GITHUB_OUTPUT, 'utf8'))?.[1];
+    } finally {
+      fs.rmSync(folder, { recursive: true });
+    }
+  }
+  const failsWith = stderr => Object.assign(new Error('gh failed'), { stderr });
+
+  for (const [who, BY_HAND, commit] of [
+    ['a person', 'true', B],
+    ['a workflow', 'false', ''],
+  ])
+    it(`Scenario: Given three builds that failed on a Mac and a run that ${who} started, when it finds no Mac, then the next run is started the same way`, () => {
+      // The run itself is the newest one. The other numbers of a run must not be taken for its ID.
+      const { gh, started } = github({ manifest, earlier: [noMac, broken, broken, broken] });
+      const env = { BY_HAND, GITHUB_RUN_ID: '0', GITHUB_RUN_NUMBER: '1' };
+
+      assert.equal(command('look', gh, env), commit);
+      command('again', gh, env);
+
+      assert.deepEqual(
+        started.map(args => args.at(-1)),
+        [`inputs[automatic]=${BY_HAND !== 'true'}`],
+      );
+    });
+
+  it('Scenario: Given a read that GitHub fails twice, when the release is looked at, then it is asked again after a pause', () => {
+    const { gh } = github({ manifest });
+    let failures = 2;
+    let pauses = 0;
+    const failing = (...args) => {
+      if (failures-- > 0) throw failsWith('gh: Bad Gateway (HTTP 502)');
+      return gh(...args);
+    };
+
+    assert.equal(
+      command('look', failing, {}, () => (pauses += 1)),
+      B,
+    );
+    assert.equal(pauses, 2);
+  });
+
+  for (const [what, name, fails, stderr, calls] of [
+    ['a read that keeps failing', 'look', () => true, 'gh: Bad Gateway (HTTP 502)', 3],
+    ['a read that GitHub refuses', 'look', () => true, 'gh: Forbidden (HTTP 403)', 1],
+    // It may have been taken all the same.
+    ['a start', 'again', args => args.includes('POST'), 'gh: Bad Gateway (HTTP 502)', 1],
+  ])
+    it(`Scenario: Given ${what}, when it fails, then it is asked for ${calls === 1 ? 'once' : `${calls} times`} and the run fails`, () => {
+      const { gh } = github({ manifest, earlier: [noMac] });
+      let failed = 0;
+      const failing = (...args) => {
+        if (!fails(args)) return gh(...args);
+        failed += 1;
+        throw failsWith(stderr);
+      };
+
+      assert.throws(() => command(name, failing, { GITHUB_RUN_ID: '0' }), /gh failed/);
+      assert.equal(failed, calls);
+    });
 });
