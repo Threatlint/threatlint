@@ -198,6 +198,8 @@
     session: null,
     targets: [],
     initialized: false,
+    // Why the page could not start with the Workbench, or ''.
+    notStarted: '',
     repositoryAdd: false,
     attachment: null,
     running: false,
@@ -552,6 +554,7 @@
     if (profile?.permissions?.review === false)
       summary =
         'Viewer access · browse saved findings and reports. Ask an administrator to enable reviews.';
+    if (state.notStarted) summary = state.notStarted;
     $('run-summary').textContent = summary;
     $('run-status-dot').classList.toggle('waiting', !state.session);
     state.fpPending?.refresh(); // kept reviews act only while connected
@@ -2246,8 +2249,10 @@
       void refreshLibrary();
       connectSocket();
     } catch (error) {
-      toast(`Workbench could not initialize: ${error.message}`, true);
+      state.notStarted = `Workbench could not initialize: ${error.message}`;
+      toast(state.notStarted, true);
       $('connection-status').textContent = 'Unavailable';
+      updateRunControls();
     }
     showView(location.hash.slice(1) || 'workbench');
   }

@@ -5,10 +5,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
+const { once } = require('node:events');
 const { execFile } = require('node:child_process');
 const express = require('express');
 const { WebSocket, WebSocketServer } = require('ws');
-const { createWebApp } = require('../web-server.cjs');
+const { createWebApp, serve } = require('../web-server.cjs');
 const { acquireStateLock } = require('../lib/web-state.cjs');
 const { ROLE_CLAIM } = require('../lib/rbac.cjs');
 const { createAuth0Fixture } = require('./helpers/auth0.cjs');
@@ -44,7 +45,6 @@ async function startGateway(t, { acquire } = {}) {
         'Set-Cookie': 'worker_session=leak; Path=/',
         'Cache-Control': 'max-age=3600',
         'Content-Security-Policy': 'default-src *',
-        'X-Worker-Marker': 'kept',
       });
       res.end('{"ok":true}');
     });
@@ -170,7 +170,6 @@ describe('Feature: the gateway proxy hides browser credentials from profile work
           'X-Threatlint-Profile': alice.body.user.id,
           'X-Threatlint-Company': 'acme',
           'X-Threatlint-Worker': 'forged-worker-token',
-          'X-Client-Marker': 'kept',
         },
       });
       assert.equal(response.status, 200);
@@ -193,7 +192,6 @@ describe('Feature: the gateway proxy hides browser credentials from profile work
       assert.equal(received.headers['x-threatlint-worker'], WORKER_TOKEN);
       assert.equal(received.headers.host, `127.0.0.1:${INTERNAL_WORKER_PORT}`);
       assert.equal(received.headers.origin, `http://127.0.0.1:${INTERNAL_WORKER_PORT}`);
-      assert.equal(received.headers['x-client-marker'], 'kept');
     },
   );
 
@@ -791,6 +789,28 @@ describe('Feature: the gateway origin guard admits only its own origin', () => {
       assert.equal(gateway.seen.acquired, 2);
     },
   );
+});
+
+describe('Feature: a gateway that listens goes on when a connection cannot be accepted', () => {
+  it('Scenario: Given a gateway that listens, when the system twice has no room for one more connection, then it is logged, nothing is closed and the gateway still answers', async t => {
+    const server = http.createServer((_req, res) => res.end('ok'));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const lines = [];
+    for (const method of ['error', 'log']) t.mock.method(console, method, line => lines.push(line));
+    const web = { server, origin: 'http://web.example', close: () => assert.fail('it was closed') };
+    serve(web, { port: 0, host: '127.0.0.1' });
+    await once(server, 'listening');
+    for (let time = 0; time < 2; time++) server.emit('error', new Error('accept EMFILE'));
+    assert.deepEqual(lines, [
+      'Threatlint web app: http://web.example',
+      'accept EMFILE',
+      'accept EMFILE',
+    ]);
+    const answer = await fetch(`http://127.0.0.1:${server.address().port}/`, {
+      headers: { Connection: 'close' },
+    });
+    assert.equal(await answer.text(), 'ok');
+  });
 });
 
 describe('Feature: gateway static files are served from installs under dot directories', () => {

@@ -176,7 +176,10 @@ function createOrganizationModels({
     const running = new Set();
     while (!signal.aborted && worker.alive()) {
       const options = { timeoutMs: pollMs, maxBytes: MAX_QUESTION_BYTES, signal };
-      const question = await workerJson(worker, QUESTION, options).then(questionOf, () => null);
+      // Also what questionOf() makes of a worker's JSON may fail, and nobody waits for serve().
+      const question = await workerJson(worker, QUESTION, options)
+        .then(questionOf)
+        .catch(() => null);
       if (!question) {
         await pause(restMs, undefined, { signal }).catch(() => {});
         continue;
