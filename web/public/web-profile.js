@@ -14,7 +14,8 @@
       manageSettings: true,
       manageMembers: true,
     },
-    // Why the person may only view, in the server's words, or ''.
+    // Why the person may only view or, on the web, why nothing starts in a suspended organization: in the
+    // server's words, or ''. Who may only view has no permission to review.
     explanation: '',
     // What the person can do in this app, by name (lib/capabilities.cjs), in the server's answer. A page
     // offers only what is true here: nothing, until there is an answer and when there is none.
@@ -196,7 +197,7 @@
       location.reload();
       return false;
     }
-    // A suspended member keeps the role and loses the rights.
+    // A suspension changes neither the role nor its permissions.
     if (profile.sharedOrganizations && (current.explanation || '') !== profile.explanation) {
       location.reload();
       return false;
@@ -208,6 +209,12 @@
     }
     return true;
   };
+  /**
+   * Why this page has no connection to the Workbench and tries none: the person may only view, or nothing
+   * starts in their suspended organization. '' when it has one, or gets it again.
+   */
+  profile.noConnection = () =>
+    profile.permissions.review === false ? 'Viewer access' : profile.explanation;
   /**
    * After a step with a shared organization on the web: loads the page of the session when the step
    * brought another one, and tells the other tabs. Whether another page loads now. Never rejects:

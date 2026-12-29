@@ -98,7 +98,7 @@ const STEPS = {
 /**
  * The differences of today: { part, what, only, step, why }. what has the names, only the app that has them,
  * and step the one that ends them (STEPS). A function that differs only for some roles has them behind its
- * name. In a suspended organization the functions of one permission count as one.
+ * name.
  */
 const EXCEPTIONS = [
   {
@@ -146,11 +146,9 @@ const EXCEPTIONS = [
     why: 'The web app wants a sign-in that is minutes old first, and the desktop app a yes in its dialog.',
   },
   {
-    ...{ part: 'functions', only: 'desktop', step: 6 },
-    what: ['review', 'manageSettings'].map(
-      permission => `${permission} in a suspended organization`,
-    ),
-    why: 'On the desktop the role keeps its permissions and only starting work is refused. On the web everybody has those of a viewer.',
+    ...{ part: 'functions', only: 'desktop', step: 11 },
+    what: ['tune-scanner (suspended)'],
+    why: 'The tuning of some scanners writes only files of the computer, which the desktop app lets go on. The gateway does not read which scanner it is.',
   },
   {
     ...{ part: 'functions', only: 'desktop', step: 15 },
@@ -191,7 +189,7 @@ const EXCEPTIONS = [
   },
 ];
 /** How many names EXCEPTIONS may have. A step lowers it; a change that raises it needs a reason. */
-const AT_MOST = 70;
+const AT_MOST = 69;
 
 /** Who asks. Alice is there twice: at last the owner of the library has suspended the organization. */
 const STATES = {
@@ -272,10 +270,11 @@ async function markedRecords({ project, acme, corp }) {
 /** What the page shows when there is no such route, or a worker that has nothing behind it. */
 const NO_ROUTE = ['Not found', 'Unknown API route', 'Unknown report library request'];
 const NOT_FOR_THE_ROLE = 'not for the role';
+const SUSPENDED = 'refused 409: suspended';
 /** How the classes begin, from the least to the most. */
 const CLASSES = [
   ...['no route', 'without the record', 'available: false', 'not available', NOT_FOR_THE_ROLE],
-  ...['refused 5', 'refused 403', 'refused 404', 'refused', 'works'],
+  ...[SUSPENDED, 'refused 5', 'refused 403', 'refused 404', 'refused', 'works'],
 ];
 /**
  * The class of an answer. A refusal keeps its status and what it says, because a function with nothing behind
@@ -421,17 +420,16 @@ const inOneOnly = (desktop, web) => [
   ...web.filter(what => !desktop.includes(what)).map(what => ({ what, only: 'web' })),
 ];
 
-/** What each app lets the person of a state do. The web app has only viewers in a suspended organization. */
-const ROLES = {
-  desktop: { ...{ analyst: 'analyst', viewer: 'viewer' }, suspended: 'administrator' },
-  web: { ...{ analyst: 'analyst', viewer: 'viewer' }, suspended: 'viewer' },
-};
+/** The role of the person of a state; a suspension takes none away. */
+const ROLES = { analyst: 'analyst', viewer: 'viewer', suspended: 'administrator' };
 /**
  * The differences of one function, by its name. When the administrator's answers differ, those of another
  * state are explained by it as long as each app answers as it answers the administrator, or refuses a role
- * that may not do this. Any other state is a difference of its own.
+ * that may not do this, or the web app refuses it for the suspension. A function that is
+ * refusedWhileSuspended is refused so too, while the desktop app answers what is wrong with this request.
+ * Any other state is a difference of its own.
  */
-function differencesOf({ name, whose, ...addresses }, { desktop, web }) {
+function differencesOf({ name, whose, isRefusedWhileSuspended, ...addresses }, { desktop, web }) {
   const [method, route] = (addresses.desktop ?? addresses.web).split(' ');
   const permission = requiredPermission(method, route);
   const pairs = Object.keys(STATES).map(state => ({
@@ -440,28 +438,21 @@ function differencesOf({ name, whose, ...addresses }, { desktop, web }) {
   const differs = pair => pair.desktop !== pair.web;
   const [first, ...others] = pairs;
   const isExplained = pair =>
-    differs(first) &&
+    (differs(first) || (isRefusedWhileSuspended && pair.state === 'suspended')) &&
     ['desktop', 'web'].every(
       app =>
         pair[app] === first[app] ||
-        (pair[app] === NOT_FOR_THE_ROLE && !PERMISSIONS[ROLES[app][pair.state]][permission]),
+        (pair[app] === NOT_FOR_THE_ROLE && !PERMISSIONS[ROLES[pair.state]][permission]) ||
+        (app === 'web' && pair.state === 'suspended' && pair.web === SUSPENDED),
     );
-  /** The desktop has the function in a suspended organization, and the web app has no role for it. */
-  const isSuspendedRule = pair =>
-    pair.state === 'suspended' &&
-    pair.web === NOT_FOR_THE_ROLE &&
-    rankOf(pair.desktop) > rankOf(NOT_FOR_THE_ROLE);
   const told = (what, pair) => ({
     ...{ what, only: appWithMore(pair) },
     seen: `${name} (${whose}), ${pair.state}: ${pair.desktop} on the desktop, ${pair.web} on the web`,
   });
 
-  const left = others.filter(pair => differs(pair) && !isSuspendedRule(pair) && !isExplained(pair));
+  const left = others.filter(pair => differs(pair) && !isExplained(pair));
   return [
     ...(differs(first) ? [told(name, first)] : []),
-    ...pairs
-      .filter(isSuspendedRule)
-      .map(pair => told(`${permission} in a suspended organization`, pair)),
     ...Object.values(Object.groupBy(left, appWithMore)).map(group =>
       told(`${name} (${group.map(({ state }) => state).join(', ')})`, group[0]),
     ),
@@ -545,7 +536,14 @@ describe('Feature: the desktop and the web app do the same', () => {
   });
 
   it('Scenario: Given the same organization open in both apps, when an administrator, an analyst, a viewer and the administrator of a suspended one ask for every function, then only the listed ones answer differently', async t => {
-    compare('functions', differentFunctions(await bothApps(t)));
+    const apps = await bothApps(t);
+    compare('functions', differentFunctions(apps));
+    const marked = APP_FUNCTIONS.filter(each => each.isRefusedWhileSuspended);
+    for (const { name } of marked) {
+      const [desktop, web] = [apps.desktop, apps.web].map(({ answers }) => answers.suspended[name]);
+      assert.equal(web, SUSPENDED, name);
+      assert.notEqual(desktop, SUSPENDED, `${name} needs no refusedWhileSuspended`);
+    }
   });
 
   it('Scenario: Given what each app gives to the route modules of an organization, when compared, then only the listed services are missing in one', async t => {

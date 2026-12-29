@@ -192,6 +192,32 @@ describe('Feature: the names of the Azure DevOps organizations, for Sidekick', (
       assert.deepEqual(handed, commands);
       assert.deepEqual([here.served, here.receivers(azure), here.services], [[], [], []]);
     });
+
+  it('Scenario: Given a source connection of Acme, when Acme is suspended, then the commands that read a repository at once are refused, and nothing runs or is opened', async t => {
+    const ran = [];
+    const sidekickCli = async args => {
+      ran.push(args);
+      return { code: 0, json: {} };
+    };
+    const here = await connected(t, { integrations: { sidekickCli } });
+    const place = { repository: 'shop', project: 'octo' };
+    const ask = async () => [
+      await here.api(`/api/sidekick/owner?${new URLSearchParams(place)}`),
+      await here.api('/api/sidekick/branches', place),
+    ];
+    assert.deepEqual(
+      (await ask()).map(({ status }) => status),
+      [200, 200],
+    );
+    here.project.suspend(here.acme, true);
+    await here.harness.api('/api/shared-library/organizations/refresh', { now: true });
+    [ran, here.services].forEach(list => (list.length = 0));
+    for (const { status, body } of await ask()) {
+      assert.deepEqual([status, body.code], [409, 'suspended'], JSON.stringify(body));
+      assert.match(body.error, /^Acme is suspended by the library owner\./);
+    }
+    assert.deepEqual([ran, here.services], [[], []]);
+  });
 });
 
 describe('Feature: a review set reads repositories with the organization’s connections only', () => {

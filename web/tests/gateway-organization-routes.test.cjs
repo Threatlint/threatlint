@@ -16,7 +16,12 @@ const path = require('node:path');
 const { createWebApp } = require('../web-server.cjs');
 const { PROFILE_WORKER } = require('../lib/capabilities.cjs');
 const trackers = require('../lib/issue-trackers.cjs');
-const { PERMISSIONS } = require('../lib/permissions.cjs');
+const {
+  PERMISSIONS,
+  roleRefusal,
+  suspendedConnectionsText,
+  suspendedText,
+} = require('../lib/permissions.cjs');
 const { ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
 const { callName, BOB_GITHUB, CAROL_GITHUB } = require('./helpers/supabase-orgs-fake.cjs');
 const { until } = require('./helpers/organization-library.cjs');
@@ -528,23 +533,156 @@ describe('Feature: what a member may do is the project’s to say', () => {
       ['viewer', false],
       ['administrator', false],
       ['administrator', true],
+      ['analyst', true],
+      ['viewer', true],
     ]) {
       project.member(acme, BOB_GITHUB, role);
       project.suspend(acme, isSuspended);
       advance(4000);
       const { body } = await bob.get('/auth/session');
-      const allowed = PERMISSIONS[isSuspended ? 'viewer' : role];
-      assert.deepEqual([body.role, body.permissions], [role, { ...allowed }]);
-      assert.equal(/suspended/.test(body.explanation ?? ''), isSuspended);
+      const { review } = PERMISSIONS[role];
+      const isStopped = isSuspended && review;
+      assert.equal(/suspended/.test(body.explanation ?? ''), isStopped);
+      assert.equal(/You are a viewer in Acme/.test(body.explanation ?? ''), !review);
       const writes = await bob.post('/api/scans', {});
-      assert.equal(writes.status, allowed.review ? 200 : 403, role);
-      assert.equal((await bob.socket()).status, allowed.review ? 101 : 403);
+      assert.equal(writes.status, isStopped ? 409 : review ? 200 : 403, role);
+      assert.equal((await bob.socket()).status, review && !isStopped ? 101 : 403);
       const own = await bob.get('/api/access');
       assert.deepEqual([own.status, own.body.role, own.body.members], [200, role, []]);
-      for (const answered of [body, own.body])
+      for (const answered of [body, own.body]) {
         assert.deepEqual(answered.capabilities, PROFILE_WORKER.capabilities);
+        assert.deepEqual(answered.permissions, { ...PERMISSIONS[role] });
+        assert.equal('suspended' in answered, false);
+      }
     }
   });
+
+  for (const role of ['administrator', 'analyst', 'viewer'])
+    it(`Scenario: Given ${role === 'viewer' ? 'a viewer' : `an ${role}`} whose worker has what a tracker and a source need, when Acme is suspended, then ${role === 'viewer' ? 'they are refused for the role as before' : 'the worker ends, what the desktop lets go on goes on, and nothing starts'}, and no worker gets a secret`, async t => {
+      const { project, acme, enter, workers, web, advance } = await acmeAndBeta(t);
+      const alice = await enter(ALICE_GITHUB, acme);
+      const connections = '/api/management/connections';
+      const token = crypto.randomBytes(20).toString('hex');
+      const save = async row => {
+        const { status, body } = await alice.post(connections, { ...row, token });
+        assert.equal(status, 200, JSON.stringify(body));
+        return body.connection.id;
+      };
+      const source = await save({
+        ...{ name: 'Source', kind: 'scm', provider: 'github', organization: 'acme' },
+      });
+      const tracker = await save({
+        ...{ name: 'Issues', kind: 'tracker', provider: 'github-issues' },
+        repository: 'acme/app',
+      });
+      project.member(acme, BOB_GITHUB, role);
+      const bob = await enter(BOB_GITHUB, acme);
+      const { id } = (await bob.get('/auth/session')).body.user;
+      const mayReview = role !== 'viewer';
+      const hasSecret = () => workers.requests.some(({ text }) => text.includes(token));
+      for (const route of ['/api/trackers', '/api/sidekick/loadouts'])
+        assert.equal((await bob.get(route)).status, 200, route);
+      assert.equal(hasSecret(), mayReview);
+
+      project.suspend(acme, true);
+      advance(4000);
+      [workers.requests, workers.stopped].forEach(list => (list.length = 0));
+      assert.equal((await bob.get('/api/trackers')).status, 200);
+      assert.deepEqual(workers.stopped, mayReview ? [id] : []);
+      const named = { id: tracker, provider: 'github-issues', name: 'Issues', isDefault: false };
+      const handed = workers.requests.find(({ url }) => url === '/internal/management/trackers');
+      assert.deepEqual(JSON.parse(handed.text), { connections: [], choices: [named] });
+
+      const goesOn = { status: 200 };
+      const forRole = { status: 403, body: roleRefusal(role) };
+      const refused = textOf => ({
+        ...{ status: 409, body: { error: textOf('Acme'), code: 'suspended' } },
+      });
+      const [stopped, unchanged] = [suspendedText, suspendedConnectionsText].map(refused);
+      const work = mayReview ? { goesOn, stopped, unchanged } : null;
+      const settings = role === 'administrator' ? { goesOn, unchanged } : null;
+      for (const [method, route, expected] of [
+        ['POST', '/api/scan-import/x/cancel', work?.goesOn],
+        ['DELETE', '/api/scm/connections/x', work?.goesOn],
+        ['GET', '/api/scm/connections', work?.goesOn],
+        ['POST', '/api/session/clone', work?.goesOn],
+        ['POST', '/api/models', work?.goesOn],
+        ['POST', '/api/design-inputs', work?.goesOn],
+        ['POST', '/api/sidekick/avit/search', work?.goesOn],
+        ['POST', '/api/Semgrep/Settings/', settings?.goesOn],
+        ['POST', '/api/scan-import', work?.stopped],
+        ['POST', '/api/security-scanner/scans', work?.stopped],
+        ['POST', '/api/issue-trackers/github/triage', work?.stopped],
+        ['POST', '/api/servicenow/attach-review', work?.stopped],
+        ['POST', '/api/intelligence/findings/resolve', work?.stopped],
+        ['GET', '/api/sidekick/owner', work?.stopped],
+        ['POST', '/api/sidekick/branches', work?.stopped],
+        ['POST', '/api/management/findings/pull', work?.stopped],
+        ['POST', '/api/mcp', work?.stopped],
+        ['POST', `${connections}/${source}/activate`, work?.unchanged],
+        ['POST', connections, settings?.unchanged],
+        ['POST', `${connections}/${source}/test`, settings?.unchanged],
+        ['POST', `${connections}/${source}/default`, settings?.unchanged],
+        ['DELETE', `${connections}/${source}`, settings?.goesOn],
+      ]) {
+        const { status, body } = expected ?? forRole;
+        workers.acquired.length = 0;
+        const answer = await bob.get(route, { method, ...(method === 'GET' ? {} : { json: {} }) });
+        const what = `${method} ${route}: ${JSON.stringify(answer.body)}`;
+        assert.equal(answer.status, status, what);
+        if (body) assert.deepEqual([answer.body, workers.acquired], [body, []], what);
+      }
+      // Any report, as the role may: this one is not there.
+      const { mock: remove } = t.mock.method(web.library, 'remove');
+      const removed = await bob.get('/api/library/reports/x', { method: 'DELETE' });
+      assert.equal(removed.status, mayReview ? 404 : 403, JSON.stringify(removed.body));
+      const removers = remove.calls.map(call => call.arguments[2]);
+      assert.deepEqual(removers, mayReview ? [{ id, manageFindings: true }] : []);
+      assert.equal(hasSecret(), false);
+      assert.deepEqual(workers.stopped, mayReview ? [id] : [], 'the later worker goes on');
+    });
+
+  for (const [what, routeOf, textOf] of [
+    [...['a source', id => `/api/management/connections/${id}/activate`], suspendedConnectionsText],
+    ['a job that reaches repositories', () => '/api/sidekick/jobs', suspendedText],
+    ['a triage of tickets', () => '/api/issue-trackers/github/triage', suspendedText],
+  ])
+    it(`Scenario: Given ${what} that was let through before the suspension, when the worker runs after it, then nothing starts there and it gets no secret`, async t => {
+      const { project, acme, enter, workers, web, advance } = await acmeAndBeta(t);
+      const alice = await enter(ALICE_GITHUB, acme);
+      const token = crypto.randomBytes(20).toString('hex');
+      const ids = [];
+      for (const row of [
+        { name: 'Source', kind: 'scm', provider: 'github', organization: 'acme' },
+        { name: 'Issues', kind: 'tracker', provider: 'github-issues', repository: 'acme/app' },
+      ]) {
+        const { body } = await alice.post('/api/management/connections', { ...row, token });
+        ids.push(body.connection.id);
+      }
+      const bob = await enter(BOB_GITHUB, acme);
+      await bob.get('/api/scans');
+      const { id } = (await bob.get('/auth/session')).body.user;
+      const { acquire } = web.workers;
+      const [asked, gate] = [Promise.withResolvers(), Promise.withResolvers()];
+      t.mock.method(web.workers, 'acquire', async user => {
+        asked.resolve();
+        await gate.promise;
+        return acquire(user);
+      });
+      workers.requests.length = 0;
+      const waiting = bob.post(routeOf(ids[0]), {});
+      await asked.promise;
+      project.suspend(acme, true);
+      advance(4000);
+      assert.equal((await bob.get('/auth/session')).status, 200);
+      assert.deepEqual(workers.stopped, [id]);
+      gate.resolve();
+      const { status, body } = await waiting;
+      assert.deepEqual([status, body.error], [409, textOf('Acme')]);
+      const isPrivate = ({ url }) => url.startsWith('/internal/management/');
+      assert.ok(workers.requests.every(isPrivate), 'the request itself never gets there');
+      assert.ok(!workers.requests.some(({ text }) => text.includes(token)));
+    });
 
   it('Scenario: Given an analyst and a viewer, when they send a change of the connections, the members or the GitHub organization, then they are refused for the role before the form is read or a sign-in is asked for, and the status read next has that role', async t => {
     const { project, acme, enter, advance, opened } = await acmeAndBeta(t);

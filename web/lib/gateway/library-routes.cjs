@@ -8,6 +8,7 @@ const {
   formatOf,
   FORMAT_NAMES,
 } = require('../data/library-model.cjs');
+const { PERMISSIONS } = require('../permissions.cjs');
 
 const UNAVAILABLE =
   'The report library is unavailable right now. Try again shortly; if it keeps failing, ask the administrator to check the library database.';
@@ -140,10 +141,11 @@ function registerLibraryRoutes(
     route(async (req, res) => {
       const id = reportIdOf(req.params.id);
       const { user, scope } = viewer(req);
-      const { permissions } = access.permissionsFor(user);
+      // What the role may do: removing goes on in a suspended organization.
+      const { role } = access.permissionsFor(user);
       const removed = await library.remove(scope, id, {
         id: user.id,
-        manageFindings: permissions.manageFindings === true,
+        manageFindings: PERMISSIONS[role].manageFindings,
       });
       if (!removed) return res.status(404).json({ error: 'Report not found in the library' });
       // The owner's own worker copy goes too (best effort, only when that worker is running).

@@ -7,14 +7,22 @@
  *
  *   takeScm(rows)                 source-control rows for the CLI runs, already resolved: a minted token, never
  *                                 a password or private key. Answers how many were kept
- *   takeTrackers(rows, choices)   the tracker rows of ticket triage and Metrics, and the connections that
- *                                 triage may name, without a token. Answers how many rows were kept
+ *   takeTrackers(rows, choices)   the tracker rows of ticket triage and Metrics, none for a person who may not
+ *                                 review now, and the connections that triage may name, without a token.
+ *                                 Answers how many rows were kept
  *   scm()                         the source-control rows that a run started now may use (scm-handoff.cjs
  *                                 heldRows: no expired token, nothing older than HELD_MS)
- *   trackers(), choices()         the tracker rows and choices of the last hand-off
+ *   trackers(), choices()         the tracker rows and choices of the last hand-off. A choice without a row is
+ *                                 among the rows too, without its secret: it says that the tracker is
+ *                                 connected, as the desktop's rows do, and its open() is refused
  */
+const { HttpError } = require('./http.cjs');
 const { acceptHandoff, heldRows } = require('./scm-handoff.cjs');
 const { handoffRows, acceptChoices } = require('./ticket-ingestion.cjs');
+
+const notHanded = async () => {
+  throw new HttpError('You cannot use this connection now. Reload this page.', 403);
+};
 
 function createGatewayRows() {
   let scm = { rows: [], at: 0 },
@@ -31,7 +39,12 @@ function createGatewayRows() {
       return trackers.length;
     },
     scm: () => heldRows(scm),
-    trackers: () => trackers,
+    trackers: () => [
+      ...trackers,
+      ...choices
+        .filter(({ id }) => !trackers.some(row => row.id === id))
+        .map(choice => ({ ...choice, kind: 'tracker', open: notHanded })),
+    ],
     choices: () => choices,
   };
 }

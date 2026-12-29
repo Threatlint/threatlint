@@ -21,6 +21,8 @@ const {
   OCTOCAT,
   ALICE_GITHUB,
 } = require('./helpers/organizations-computer.cjs');
+const { APP_FUNCTIONS } = require('./helpers/app-functions.cjs');
+const { verifiedEvidence } = require('./helpers/intelligence-ledger.cjs');
 const { callMcp } = require('./helpers/mcp-call.cjs');
 const { startWorkbench } = require('./helpers/workbench.cjs');
 const onePager = require('../lib/one-pager.cjs');
@@ -778,6 +780,74 @@ describe('Feature: a post to a tracker stops with the role', () => {
         route,
       );
     assert.deepEqual(c.requests, []);
+  });
+
+  it('Scenario: Given Acme is suspended, when each function that the web app refuses for it is asked with everything it needs, then this app refuses it too, and nothing is sent', async t => {
+    const asked = [];
+    const target = { repo: 'octo/shop', path: 'src/api.js', rule: 'rule.x', line: 1 };
+    const c = await inAcme(t, {
+      runProvider: async () => FALSE_POSITIVE.replace('DOJO-1;', 'AVIT0012345;'),
+      integrations: {
+        semgrepToken: async () => 'synthetic',
+        sidekickCli: async args => {
+          asked.push(args[0]);
+          return { code: 0, json: {} };
+        },
+        fetchImpl: async url => {
+          asked.push(String(url));
+          return Response.json({ deployments: [{ slug: 'acme' }], findings: [] });
+        },
+      },
+    });
+    fakeSummaries(t);
+    const { sessionId } = c;
+    const { id: reportId } = await reviewed(c);
+    const delivered = await c.harness.api(`/api/library/reports/${reportId}`);
+    assert.equal(delivered.status, 200, JSON.stringify(delivered.body));
+    await c.harness.api('/api/intelligence/sync', { sessionId });
+    const overview = await c.harness.api(`/api/intelligence/overview?sessionId=${sessionId}`);
+    const [finding] = overview.body.findings;
+    const fix = {
+      reason: 'The query is parameterized in the release.',
+      newEvidence: [verifiedEvidence('db.query(text, [id])', { kind: 'remediation' })],
+      basis: [{ claim: 'The fix is in place.', evidenceIds: [0] }],
+      from: { [finding.id]: null },
+    };
+    c.project.suspend(c.acme);
+    await c.refresh();
+    asked.length = 0;
+    const servicenow = SERVICENOW;
+    const saved = { reportId, findingId: 'FR-001', confirm: true };
+    /** By function: its form, and what stands in its address. */
+    const FORMS = {
+      'import-report': [{ filename: 'invicti.json', content: INVICTI, ...c.named }],
+      'triage-tickets': [{ ...MODEL, references: 'SEC-7', ...c.named }, 'jira'],
+      'post-scanner-review': [{ reference: 'DOJO-1', reportId, confirm: true }, 'dojo'],
+      'attach-review': [{ number: 'AVIT0012345', servicenow, reportId, confirm: true }],
+      'close-false-positive': [{ ...saved, servicenow }],
+      'ignore-semgrep-matches': [{ ...saved, target, issueIds: [1] }],
+      'review-finding': [{ sessionId, ...fix, disposition: 'REMEDIATED' }, finding.id],
+      'resolve-findings': [{ sessionId, findingIds: [finding.id], review: fix, confirm: true }],
+      'start-sidekick-job': [{ kind: 'find', names: 'app', ...c.named }],
+    };
+    // These want a connection of Acme: organization-connections-use.test.cjs.
+    const elsewhere = ['owner', 'stale-branches'];
+    const marked = APP_FUNCTIONS.filter(each => each.isRefusedWhileSuspended);
+    assert.deepEqual(
+      marked.map(({ name }) => name).toSorted(),
+      [...Object.keys(FORMS), ...elsewhere].toSorted(),
+      'each function that is marked has its proof',
+    );
+    for (const { name, desktop } of marked.filter(each => !elsewhere.includes(each.name))) {
+      const [form, named] = FORMS[name];
+      const address = desktop.replace('POST ', '').replace(/:\w+/, named);
+      const { status, body } = await c.harness.api(address, form);
+      // A write to a tracker or scanner says that the work was stopped.
+      const isWrite = body.error === ACCESS_ENDED;
+      assert.equal(status, isWrite ? 403 : 409, `${name}: ${JSON.stringify(body)}`);
+      if (!isWrite) assert.match(body.error, /^Acme is suspended by the library owner\./, name);
+    }
+    assert.deepEqual(asked, []);
   });
 });
 

@@ -90,6 +90,7 @@ const {
   checkedConnection,
 } = require('./integration-providers.cjs');
 const { MODEL_FIELDS } = require('./model-services.cjs');
+const { suspendedConnectionsText } = require('../permissions.cjs');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CHANGED_BY = /^(@[a-z0-9][a-z0-9_-]{0,60}) changed th(?:is|e) /;
@@ -155,11 +156,7 @@ function toldAs(error, { name }) {
         'unreadable',
       );
     case 'suspended':
-      return refusal(
-        `${name} is suspended by the library owner. Its connections can be read and removed.`,
-        409,
-        'suspended',
-      );
+      return refusal(suspendedConnectionsText(name), 409, 'suspended');
     case 'invalid':
       return refusal(
         'The team library did not accept this. Nothing was saved. Check what you entered and try again.',

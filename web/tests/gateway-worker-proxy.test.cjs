@@ -13,6 +13,7 @@ const http = require('node:http');
 const { Duplex, PassThrough } = require('node:stream');
 const { pausedAccess, unknownAccess } = require('../lib/gateway/membership.cjs');
 const { createWorkerProxy, relayedHeaders } = require('../lib/gateway/worker-proxy.cjs');
+const { PERMISSIONS, suspendedText } = require('../lib/permissions.cjs');
 
 const ORIGIN = new URL('http://127.0.0.1:4100');
 
@@ -311,6 +312,36 @@ describe('Feature: the worker proxy checks the session again after the lease', (
     assert.equal(res.statusCode, 403);
     assert.deepEqual([calls.acquired, calls.released, sent], [1, 1, []]);
   });
+
+  const CHANGED = { error: 'Your role changed. Reload this page.', code: 'role_forbidden' };
+  const inSuspended = role => ({
+    ...{ role, permissions: PERMISSIONS.viewer, suspended: { name: 'Acme' } },
+  });
+  for (const [what, current, [method, route], refused] of [
+    [
+      ...['a suspension', inSuspended('analyst'), ['POST', '/api/scan-import']],
+      { status: 409, body: { error: suspendedText('Acme'), code: 'suspended' } },
+    ],
+    ['a suspension', inSuspended('analyst'), ['POST', '/api/scan-import/x/cancel'], null],
+    [
+      ...['a suspension', inSuspended('analyst'), ['POST', '/api/semgrep/settings']],
+      { status: 403, body: CHANGED },
+    ],
+    [
+      ...['a role of a viewer', { role: 'viewer', permissions: PERMISSIONS.viewer }],
+      ...[['POST', '/api/scan-import/x/cancel'], { status: 403, body: CHANGED }],
+    ],
+  ])
+    it(`Scenario: Given ${method} ${route} that the gate let through, when ${what} comes while the worker is leased, then it is ${refused ? `refused with ${refused.status}` : 'sent on'}`, async t => {
+      const sent = requestsSent(t);
+      const { calls, deps: options } = deps({ access: { permissionsFor: () => current } });
+      const res = response();
+      const req = request(route, { method });
+      await createWorkerProxy(options).forward(req, res, error => assert.fail(error));
+      assert.deepEqual(sent, refused ? [] : [route]);
+      assert.deepEqual([res.statusCode, res.body], [refused?.status, refused?.body]);
+      assert.deepEqual([calls.acquired, calls.released], [1, refused ? 1 : 0]);
+    });
 
   for (const during of ['the lease', 'the second look at the session'])
     it(`Scenario: Given a request whose client leaves during ${during}, when it is forwarded, then the lease is released, nothing is answered and no request reaches the worker`, async t => {

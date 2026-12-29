@@ -290,7 +290,7 @@ describe('Feature: the organization card in the web app', () => {
       },
     ],
     [
-      'an administrator of a suspended organization, who has the rights of a viewer',
+      'a viewer who was an administrator when the status was read',
       { status: allowed, review: false },
       { name: 'Claude Opus 5.6', controls: ['organization-model-stop'] },
     ],
@@ -460,11 +460,15 @@ describe('Feature: the organization card in the web app', () => {
       ...[NOT_YET, [CHANGE, 'organization-model-own', 'organization-model-allow']],
     ],
     [
-      ...['a suspended organization whose library cannot be reached', 503, allowed],
+      ...[
+        'a viewer who was an administrator when the status was read, and a library that cannot be reached',
+        503,
+        allowed,
+      ],
       ...['Claude Opus 5.6', ['organization-model-stop'], false],
     ],
   ])
-    it(`Scenario: Given ${what}, when an administrator stops it, then the reason shows and the card says what counts now`, async () => {
+    it(`Scenario: Given ${what}, when the use on the web is stopped, then the reason shows and the card says what counts now`, async () => {
       let status = allowed;
       const f = await general({
         ...{ web: true, confirm: true, review },

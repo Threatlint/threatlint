@@ -8,8 +8,11 @@
  *   createMembership({ link, auth, issuer, now, limits }) -> {
  *     ask(userId, organizationId, { fresh })   the answer, below. An answer younger than askAgainMs is
  *         given again, unless fresh. Rejects only with unknownAccess()
- *     permissionsFor(user)   { role, permissions, explanation? } for rbac.cjs, at once. It throws
- *         unknownAccess() without an answer that still counts, pausedAccess(), or 403
+ *     permissionsFor(user)   { role, permissions } for rbac.cjs, at once. An administrator or analyst of a
+ *         suspended organization has the permissions of a viewer, so whatever nobody thought of stays
+ *         closed, with explanation, and suspended: { name } for requestRefusal() (permissions.cjs),
+ *         which is for the gateway alone. It throws unknownAccess() without an answer that still counts,
+ *         pausedAccess(), or 403
  *     companyOf(user)        the user's organization, with the name and address it has now
  *     isOverdue(userId, organizationId)   no answer that the person is a member for graceMs
  *     changed(organizationId)             something changed there: each person is asked about again, and
@@ -33,10 +36,9 @@
  */
 const { performance } = require('node:perf_hooks');
 const { HttpError } = require('../http.cjs');
-const { PERMISSIONS, ROLES } = require('../permissions.cjs');
+const { PERMISSIONS, ROLES, suspendedText } = require('../permissions.cjs');
 const { validSlug } = require('../companies.cjs');
 const { ORG_ID } = require('../shared-library/organization-state.cjs');
-const { suspendedText } = require('../shared-library/organizations.cjs');
 const { githubNumberOf } = require('../web-organizations/github-number.cjs');
 
 const LIMITS = Object.freeze({
@@ -183,9 +185,11 @@ function createMembership({ link, auth, issuer, now = () => performance.now(), l
     if (answer.access !== 'member')
       throw new HttpError('Your access to this organization ended.', 403);
     const { role, suspended } = answer;
-    return suspended
-      ? { role, permissions: PERMISSIONS.viewer, explanation: suspendedText(answer.name) }
-      : { role, permissions: PERMISSIONS[role] };
+    if (!suspended || role === 'viewer') return { role, permissions: PERMISSIONS[role] };
+    return {
+      ...{ role, permissions: PERMISSIONS.viewer, explanation: suspendedText(answer.name) },
+      suspended: { name: answer.name },
+    };
   }
 
   function companyOf(user) {

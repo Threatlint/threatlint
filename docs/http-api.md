@@ -5703,11 +5703,13 @@ Tells which role you have and what it allows.
 
 Call it to find out whether a change would be refused.
 
+`permissions` are those of the role, also in a suspended organization. There the hosted web app answers 409 with the code `suspended` to whatever would start work, write to a service, record a decision or change a connection, whatever the request says.
+
 On the desktop `members` is always empty and `manageMembers` always false: use GET /api/shared-library/members. On the hosted web app a company administrator gets the member list, checked with the sign-in provider.
 
 | Status | Answer |
 | --- | --- |
-| 200 | `role`, `permissions` (`read`, `review`, `manageFindings`, `manageSettings`, `manageMembers`), `roles`, `members` and `capabilities` (`terminal`, `loopbackModels`, `manualBrowser`, `parameterStore`). The desktop adds `explanation` (why you may only view, or null) and `local`: true. |
+| 200 | `role`, `permissions` (`read`, `review`, `manageFindings`, `manageSettings`, `manageMembers`), `roles`, `members` and `capabilities` (`terminal`, `loopbackModels`, `manualBrowser`, `parameterStore`). The desktop adds `explanation` (why you may only view, or null) and `local`: true. The hosted web app adds `explanation` for an administrator or analyst whose organization is suspended. |
 | 401 | Hosted web app only: nobody is signed in, or you are no longer a member of the company. |
 | 409 | Hosted web app only: with organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. |
 | 503 | Hosted web app only: `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. |
@@ -6038,7 +6040,7 @@ Tells who is signed in with the session cookie, and what they may do.
 
 | Status | Answer |
 | --- | --- |
-| 200 | `user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role`, `permissions` and `capabilities` (as in GET /api/access); also `explanation` for a viewer, or when the organization is suspended, and `organizations`: `supabase` with organizations in Supabase. |
+| 200 | `user` (`id`, `email`, `displayName`, and `company` in a company workspace), `web`: true, `role`, `permissions` and `capabilities` (as in GET /api/access); also `explanation` (why a viewer may only view, or why nothing can start in a suspended organization), and `organizations`: `supabase` with organizations in Supabase. |
 | 401 | Nobody is signed in. With organizations in Supabase, `access_ended`: your access to the organization of this session ended in the last ten minutes, and `error` names it. |
 | 409 | With organizations in Supabase, `paused`: GitHub does not confirm now that you are a member of the open one. `user` has your `id`. |
 | 503 | `organization_management_unavailable`: the sign-in provider cannot be asked now. `access_unknown`: your access to the open organization cannot be checked now. `user` has your `id` then. |

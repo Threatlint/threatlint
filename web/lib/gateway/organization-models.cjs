@@ -27,12 +27,12 @@
  */
 const { setTimeout: pause } = require('node:timers/promises');
 const { HttpError } = require('../http.cjs');
-const { viewerText } = require('../permissions.cjs');
+const { suspendedText, viewerText } = require('../permissions.cjs');
 const { createOrganizationModel } = require('../organization-model.cjs');
 const { createOrganizationIntegrations } = require('../organization-data/integrations.cjs');
 const { SupabaseError } = require('../shared-library/client.cjs');
 const { createOrganizationConnections } = require('../shared-library/organization-connections.cjs');
-const { organizationFailure, suspendedText } = require('../shared-library/organizations.cjs');
+const { organizationFailure } = require('../shared-library/organizations.cjs');
 const { workerJson } = require('./worker-fetch.cjs');
 
 const QUESTION = '/internal/organization-model/question';

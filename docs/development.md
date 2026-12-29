@@ -158,6 +158,12 @@ and the functions of the database. When it fails:
   `EXCEPTIONS` with the step and the reason, and raise `AT_MOST`. The reviewer
   of the pull request has to agree to that. A refusal in other words is a
   difference too: let both apps say the same.
+- **Only the suspended organization differs.** A route that the desktop app does
+  not refuse there goes into `WHILE_SUSPENDED` in `web/lib/permissions.cjs`, and
+  gets a `+` in `web/tests/permission-routes.test.cjs`. When both apps refuse it
+  and the desktop app only finds this request wrong first, mark the line with
+  `refusedWhileSuspended` and prove it with a request that is right, in
+  `web/tests/work-scope-surfaces.test.cjs`.
 - **A database function has no twin on the web.** Add it to `FUNCTIONS` of
   `web/lib/web-organizations/project-link.cjs` when the gateway's login may call
   it, or to `CHANGES` there when it needs the person's own sign-in.

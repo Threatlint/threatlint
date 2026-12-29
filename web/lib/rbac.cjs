@@ -250,10 +250,13 @@ function createAccessControl({
     const current = role(user);
     return { role: current, permissions: PERMISSIONS[current] };
   }
+  /** What a page is told: the permissions of the role, with the explanation when nothing starts there now. */
   function access(user) {
     const current = permissionsFor(user);
+    const { role: name, explanation } = current;
     return {
-      ...current,
+      ...{ role: name, permissions: PERMISSIONS[name] },
+      ...(explanation ? { explanation } : {}),
       roles: ROLES,
       members:
         current.role === 'administrator' && user.company && !membership
