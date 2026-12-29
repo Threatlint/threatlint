@@ -124,7 +124,7 @@ Reviews a list of ServiceNow records and writes each verdict back to ServiceNow.
 
 **Returns:** `avit_run_created` with `requestId` and `runId`. Then the events of the set: `fp_run_start`, `avit_batch_start`, `avit_item` (`avit`, `stage`, `detail`; `done` and `result` at the end), `sctask_item`, and `avit_batch_complete` or `avit_batch_error`. `avit_batch_complete` has `cancelled`.
 
-**Errors:** `avit_batch_error` with the `requestId` when it cannot start: an invalid number, code `set_limit` when the most sets already run (4 by default, 2 on the hosted web app), or `organization_changed`. A set that has started ends with code `setup_incomplete` when settings are missing. A viewer gets code `role_forbidden`.
+**Errors:** `avit_batch_error` with the `requestId` when it cannot start: an invalid number, code `set_limit` when the most sets already run (4 by default), or `organization_changed`. A set that has started ends with code `setup_incomplete` when settings are missing. A viewer gets code `role_forbidden`.
 
 **Note:** Writes to ServiceNow without a further confirmation: it attaches reports, adds notes, closes false positives, and closes an SCTASK when all its AVITs are decided. An ISST is never closed. It can also open pull requests. Sends source code to the model provider.
 

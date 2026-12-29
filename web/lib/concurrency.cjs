@@ -13,12 +13,12 @@ function positiveLimit(value, fallback, maximum = 16) {
 }
 
 /** A limit from the environment (`env`, normally process.env): unset is `fallback`; a value out of range throws, naming it. */
-function environmentLimit(name, fallback, maximum = 16, env = process.env) {
+function environmentLimit(name, fallback, maximum = 16, env = process.env, minimum = 1) {
   const value = env[name];
   if (value === undefined) return fallback;
   const limit = Number(value);
-  if (!Number.isInteger(limit) || limit < 1 || limit > maximum)
-    throw new Error(`${name} must be an integer from 1 to ${maximum}`);
+  if (!Number.isInteger(limit) || limit < minimum || limit > maximum)
+    throw new Error(`${name} must be an integer from ${minimum} to ${maximum}`);
   return limit;
 }
 

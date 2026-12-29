@@ -245,9 +245,8 @@ it('uses named home volumes, separate networks, loopback ports and restricted co
   assert.ok(args.includes('--read-only'));
   assert.ok(args.includes('--cap-drop=ALL'));
   assert.equal(value('--security-opt'), 'no-new-privileges');
-  assert.equal(value('--pids-limit'), '256');
+  assert.equal(value('--pids-limit'), '512');
   assert.ok(Number(value('--cpus')) > 0);
-  assert.match(value('--memory'), /^\d+[mg]$/);
   assert.match(value('--tmpfs'), /^\/tmp:.*nosuid.*nodev/);
   assert.equal(args.includes('--privileged'), false);
   assert.equal(args.includes('--volume'), false);
@@ -265,6 +264,75 @@ it('uses named home volumes, separate networks, loopback ports and restricted co
   assert.notEqual(value('--network'), other[other.indexOf('--network') + 1]);
   assert.notEqual(value('--mount'), other[other.indexOf('--mount') + 1]);
 });
+
+const MEMORY = 'THREATLINT_PROFILE_MEMORY_GB';
+/** Sets variables of the gateway's environment for one test; undefined removes one. */
+function gatewayEnvironment(t, values) {
+  for (const [key, value] of Object.entries(values)) {
+    const before = process.env[key];
+    t.after(() => {
+      if (before === undefined) delete process.env[key];
+      else process.env[key] = before;
+    });
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+
+for (const [value, expected] of [
+  [undefined, '2g'],
+  ['', '2g'],
+  ['2', '2g'],
+  [' 4 ', '4g'],
+  ['16', '16g'],
+  ['1', null],
+  ['17', null],
+  ['0', null],
+  ['-4', null],
+  ['2.5', null],
+  ['4g', null],
+])
+  it(`Given ${MEMORY} is ${JSON.stringify(value)}, when the gateway starts, then ${expected ? `a container gets ${expected} and no swap` : 'it refuses, naming the setting'}`, async t => {
+    gatewayEnvironment(t, { [MEMORY]: value });
+    const gateway = () =>
+      createProfileWorkers({ directory: '/unused', mode: 'docker', sweepIntervalMs: 0 });
+    const container = () => containerArguments({ image: 'i' });
+    if (expected) {
+      await gateway().close();
+      const args = container();
+      for (const option of ['--memory', '--memory-swap'])
+        assert.equal(args[args.indexOf(option) + 1], expected, option);
+      assert.equal(args.join(' ').includes(MEMORY), false, 'a worker is not told');
+    } else {
+      const named = { message: `${MEMORY} must be an integer from 2 to 16` };
+      assert.throws(gateway, named);
+      assert.throws(container, named);
+    }
+  });
+
+for (const [name, { mode = 'docker', maxWorkers, memory, gib }, numbers] of [
+  ['3 profiles of 2 GB on 8 GB, of which the system reports 7.6', { maxWorkers: 3, gib: 7.6 }],
+  ['4 profiles of 2 GB on 8 GB', { maxWorkers: 4, gib: 7.6 }, ['(4)', '(2 GB)', '10 GB', '8 GB']],
+  [
+    '3 profiles of 4 GB on 8 GB',
+    { maxWorkers: 3, memory: '4', gib: 8 },
+    ['(3)', '(4 GB)', '14 GB', '8 GB'],
+  ],
+  ['process mode, which has no containers', { mode: 'process', maxWorkers: 100, gib: 8 }],
+])
+  it(`Given ${name}, when the gateway starts, then it ${numbers ? 'warns once with both settings and the numbers' : 'says nothing'}`, async t => {
+    gatewayEnvironment(t, { [MEMORY]: memory });
+    const lines = [];
+    const manager = createProfileWorkers({
+      ...{ directory: '/unused', mode, maxWorkers, sweepIntervalMs: 0 },
+      totalMemory: gib * 1024 ** 3,
+      log: line => lines.push(line),
+    });
+    await manager.close();
+    assert.equal(lines.length, numbers ? 1 : 0);
+    for (const part of numbers ? ['THREATLINT_MAX_PROFILES', MEMORY, ...numbers] : [])
+      assert.ok(lines[0].includes(part), `${part} in: ${lines[0]}`);
+  });
 
 it('builds the profile image with an unprivileged runtime user and no gateway entry point', () => {
   const dockerfile = fs.readFileSync(path.join(__dirname, '../../Dockerfile.web'), 'utf8');

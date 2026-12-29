@@ -213,8 +213,8 @@ invalid limits, and cycles are rejected before provider or integration work star
 | `THREATLINT_MODEL_CONCURRENCY` | 4 | 1–16 | Whole model runs admitted across Workbench review/chat/import/batch callers in one Node process |
 | `THREATLINT_TOOL_CONCURRENCY` | 4 | 1–16 | Independent same-turn inspection calls in Threatlint-owned Node/Python API loops |
 | `THREATLINT_BATCH_CONCURRENCY` | 3 | 1–8 | Workbench scan-import batch work, and the default `execution.maxConcurrency` of each review set: **Parallel reviews** for AVIT sets, **Parallel reviewers** for DefectDojo and SonarQube sets |
-| `THREATLINT_REVIEW_SETS` | 4; 2 in a hosted per-user worker | 1–8 | ServiceNow, DefectDojo, and SonarQube review sets active at once in one Workbench, counted together; a further start is refused |
-| `THREATLINT_REVIEW_SLOTS` | 8; 4 in a hosted per-user worker | 1–16 | AVIT and DefectDojo/SonarQube finding reviews in progress across all review sets in one Workbench; each set also stays within its own `execution.maxConcurrency` |
+| `THREATLINT_REVIEW_SETS` | 4 | 1–8 | ServiceNow, DefectDojo, and SonarQube review sets active at once in one Workbench, counted together; a further start is refused |
+| `THREATLINT_REVIEW_SLOTS` | 8; 4 in a hosted per-user worker until its memory use is measured | 1–16 | AVIT and DefectDojo/SonarQube finding reviews in progress across all review sets in one Workbench; each set also stays within its own `execution.maxConcurrency` |
 | Clones and checkouts | 2 | Fixed | Typed addresses and source checkouts running at once in one Workbench; a third is refused (`clone_limit`) |
 | Free disk space | 2 GB, or 5 % of the disk when that is less | Fixed | Every clone and checkout, those of reviews included, and the copy a sandbox runtime scan makes; refused, or stopped while it runs (`disk_full`) |
 | `THREATLINT_PROFILE_DISK_GB` | 10 | 1–1000 | Hosted per-user worker only: the disk space of one profile. A clone, checkout or such a copy beyond it is refused or stopped (`storage_full`) |
