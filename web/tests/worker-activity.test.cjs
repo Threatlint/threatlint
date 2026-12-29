@@ -302,9 +302,9 @@ it('preserves detached AVIT work after the starting connection closes', async t 
   await eventually(async () => !(await f.call('/internal/activity')).body.busy);
 });
 
-it('stays busy while any review set is active, and a hosted worker runs two at once', async t => {
-  const setups = [deferred(), deferred()],
-    entered = [deferred(), deferred()];
+it('stays busy while any review set is active, and a hosted worker runs four at once', async t => {
+  const setups = Array.from({ length: 4 }, deferred),
+    entered = Array.from({ length: 4 }, deferred);
   let started = 0;
   const f = await fixture(t, {
     integrations: {
@@ -336,36 +336,35 @@ it('stays busy while any review set is active, and a hosted worker runs two at o
     );
   start('AVIT000000000000001', 'first');
   start('AVIT000000000000002', 'second');
-  await Promise.all(entered.map(entry => entry.promise));
   start('AVIT000000000000003', 'third');
-  await eventually(() => replies.some(reply => reply.requestId === 'third'));
+  start('AVIT000000000000004', 'fourth');
+  await Promise.all(entered.map(entry => entry.promise));
+  start('AVIT000000000000005', 'fifth');
+  await eventually(() => replies.some(reply => reply.requestId === 'fifth'));
   assert.deepEqual(
     replies
       .filter(reply => reply.type === 'avit_batch_error')
       .map(reply => [reply.requestId, reply.code, reply.message]),
     [
       [
-        'third',
+        'fifth',
         'set_limit',
-        '2 review sets are already running, the most this Workbench runs at once. Stop one or wait for one to finish.',
+        '4 review sets are already running, the most this Workbench runs at once. Stop one or wait for one to finish.',
       ],
     ],
   );
   const closed = new Promise(resolve => ws.once('close', resolve));
   ws.terminate();
   await closed;
-  assert.equal(f.workbench.reviewSets.activeCount, 2);
-  setups[0].resolve();
+  assert.equal(f.workbench.reviewSets.activeCount, 4);
+  for (const setup of setups.slice(0, 3)) setup.resolve();
   await eventually(() => f.workbench.reviewSets.activeCount === 1);
   assert.deepEqual((await f.call('/internal/activity')).body, { busy: true, working: true });
-  setups[1].resolve();
+  setups[3].resolve();
   await eventually(async () => !(await f.call('/internal/activity')).body.busy);
   assert.deepEqual(
     f.workbench.reviewSets.list().map(summary => [summary.name, summary.status]),
-    [
-      ['Set 2', 'complete'],
-      ['Set 1', 'complete'],
-    ],
+    ['Set 4', 'Set 3', 'Set 2', 'Set 1'].map(name => [name, 'complete']),
   );
 });
 

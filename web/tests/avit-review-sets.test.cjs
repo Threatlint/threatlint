@@ -590,7 +590,7 @@ describe('Feature: the review-set registry', () => {
     assert.throws(() => runs.start({ avits: avit(6) }), { status: 503 });
   });
 
-  it('Scenario: Given the environment, when the registry and runner are created, then the set and slot limits follow it, lower in a hosted worker', () => {
+  it('Scenario: Given the environment, when the registry and runner are created, then the set and slot limits follow it, with fewer slots in a hosted worker', () => {
     const read = environment => {
       Object.assign(process.env, environment);
       try {
@@ -604,7 +604,7 @@ describe('Feature: the review-set registry', () => {
       }
     };
     assert.deepEqual(read({}), { sets: 4, slots: 8 });
-    assert.deepEqual(read({ THREATLINT_PROFILE_WORKER: '1' }), { sets: 2, slots: 4 });
+    assert.deepEqual(read({ THREATLINT_PROFILE_WORKER: '1' }), { sets: 4, slots: 4 });
     assert.deepEqual(read({ THREATLINT_REVIEW_SETS: '8', THREATLINT_REVIEW_SLOTS: '16' }), {
       sets: 8,
       slots: 16,

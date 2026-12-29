@@ -457,10 +457,10 @@ Each start creates a **review set** and returns its `runId`. Sets are numbered `
 together with the Workbench's DefectDojo and SonarQube sets; an optional `label` names the set
 `Set N · label`. It is cleaned as a page's is (one line, characters that show as nothing
 removed) and keeps its first 80 visible characters. Several sets can run at once in one Workbench, up to
-`THREATLINT_REVIEW_SETS` (default 4, or 2 in a hosted per-user worker), counting ServiceNow,
+`THREATLINT_REVIEW_SETS` (default 4), counting ServiceNow,
 DefectDojo, and SonarQube sets together; a start beyond that returns an error naming how
 many sets are running, until one finishes or is stopped. All sets share the Workbench's
-review slots (`THREATLINT_REVIEW_SLOTS`, default 8, or 4 hosted) with DefectDojo and
+review slots (`THREATLINT_REVIEW_SLOTS`, default 8, or for now 4 hosted) with DefectDojo and
 SonarQube reviews, and ServiceNow sets share one external-update lane. A record already
 held by another running set is reviewed and updated once: this set's final event for it
 repeats that result, with `sharedFrom` naming the set that produced it. See

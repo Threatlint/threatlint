@@ -217,7 +217,7 @@ def test_deferring_an_extra_fixture_match_cannot_make_a_proposal_pass(
 ):
     def validate(args):
         assert "--validate" in args
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout="")
 
     monkeypatch.setattr(sp, "_semgrep", validate)
     fixtures = (
@@ -269,6 +269,77 @@ def test_partial_fixture_result_does_not_trigger_model_repair(tmp_path, errors, 
     assert not repairable_rule_error(failure.value) and "private diagnostic" not in str(
         failure.value
     )
+
+
+def _engine_error(step, text):
+    """What Semgrep prints, by step, when it goes on after the end of its engine: an error or a traceback."""
+    if step == "--test":
+        trace = f"Traceback (most recent call last):\nsemgrep.error.SemgrepError: {text}"
+        return json.dumps({"config_with_errors": [{"error": trace}], "results": {}})
+    return json.dumps({"errors": [{"type": "SemgrepError", "message": text}], "results": []})
+
+
+@pytest.mark.parametrize(
+    ("status", "engine_error", "cause"),
+    [
+        (-9, None, "exit status -9"),
+        (137, None, "exit status 137"),
+        (
+            2,
+            "Error while running rules: \n    You are seeing this because the engine was killed.\n",
+            "its engine was killed",
+        ),
+        (
+            2,
+            "Error while matching: \n    Semgrep exceeded system resources. This may be caused by\n",
+            "its engine was killed",
+        ),
+    ],
+)
+@pytest.mark.parametrize("step", ["--validate", "--test", "scan"])
+def test_given_semgrep_was_killed_when_a_rule_is_checked_then_the_rule_is_not_sent_for_repair(
+    monkeypatch, tmp_path, step, status, engine_error, cause
+):
+    from threatlint.avit_tuning import repairable_rule_error
+
+    def killed(args):
+        if step not in args:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        stdout = _engine_error(step, engine_error + "private diagnostic") if engine_error else ""
+        # semgrep --test ends with 0 when a rule file could not be run at all.
+        code = 0 if engine_error and step == "--test" else status
+        return SimpleNamespace(returncode=code, stdout=stdout, stderr="private diagnostic")
+
+    monkeypatch.setattr(sp, "_pro_flags", lambda: [])
+    monkeypatch.setattr(sp, "_semgrep", killed)
+    fixtures = "# ruleid: r.tuned\nsample(1)\n# ok: r.tuned\npreview(1)\n"
+    with pytest.raises(sp.SemgrepError, match=rf"^Semgrep was stopped .*\({cause}\)") as failure:
+        if step == "scan":
+            sp._matches("synthetic.yaml", "synthetic.py", 1)
+        else:
+            sp.validate_tuned_rule(
+                "rules:\n  - id: r.tuned\n", "r", "fixture.py", 1, fixtures, work=tmp_path
+            )
+    assert not repairable_rule_error(failure.value)
+    assert "private diagnostic" not in str(failure.value)
+
+
+def test_given_a_wrong_rule_that_quotes_the_text_of_a_killed_engine_then_it_is_still_repaired(
+    monkeypatch, tmp_path
+):
+    from threatlint.avit_tuning import repairable_rule_error
+
+    quoted = "Rule parse error in rule r: You are seeing this because the engine was killed."
+    monkeypatch.setattr(
+        sp,
+        "_semgrep",
+        lambda _args: SimpleNamespace(
+            returncode=2, stdout=_engine_error("--validate", quoted), stderr=""
+        ),
+    )
+    with pytest.raises(sp.SemgrepError, match="^Tuned rule is not valid:") as failure:
+        sp.validate_tuned_rule("rules:\n  - id: r\n", "r", "fixture.py", 1, work=tmp_path)
+    assert repairable_rule_error(failure.value)
 
 
 def test_tuned_match_blocks_even_when_the_original_misses_the_flagged_line(tmp_path):
