@@ -361,7 +361,7 @@ describe('Feature: a page reads and ends the organization model on the web', () 
     const [alice, bob] = [await here.in(ALICE_GITHUB, acme), await here.in(BOB_GITHUB, acme)];
     const personal = await here.in(ALICE_GITHUB, null);
     for (const [browser, organization, status, code] of [
-      [bob.browser, acme.id, 403, 'forbidden'],
+      [bob.browser, acme.id, 403, 'role_forbidden'],
       [alice.browser, beta.id, 409, 'organization_changed'],
       [alice.browser, undefined, 409, 'organization_changed'],
       [personal.browser, acme.id, 409, 'organization_changed'],

@@ -125,4 +125,17 @@ function allowedSignedOut(method, pathname) {
 const viewerText = name =>
   `You are a viewer in ${name}: you can look at everything, but not start or change anything. Ask an administrator of ${name} if you need to.`;
 
-module.exports = { ROLES, PERMISSIONS, requiredPermission, allowedSignedOut, viewerText };
+/** What the web gateway answers, with 403, a member whose role does not allow a request. */
+const roleRefusal = role => ({
+  error: `Your ${role} role cannot perform this action`,
+  code: 'role_forbidden',
+});
+
+module.exports = {
+  ROLES,
+  PERMISSIONS,
+  requiredPermission,
+  allowedSignedOut,
+  viewerText,
+  roleRefusal,
+};

@@ -34284,7 +34284,7 @@
             "description": "Nobody is signed in."
           },
           "403": {
-            "description": "`forbidden`: you are not an administrator of the organization."
+            "description": "`forbidden`: the team library says that you are not an administrator."
           },
           "409": {
             "description": "`organization_changed`: another organization is open in this session, or none. `paused`: GitHub does not confirm now that you are a member. `library_outdated`: the team library is too old for this."
@@ -34919,7 +34919,7 @@
             "description": "Nobody is signed in."
           },
           "403": {
-            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "404": {
             "description": "`not_found`: the connection is no longer there."
@@ -35307,7 +35307,7 @@
             "description": "Nobody is signed in."
           },
           "403": {
-            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "404": {
             "description": "`not_found`: the connection is no longer there."
@@ -35448,7 +35448,7 @@
             "description": "Nobody is signed in."
           },
           "403": {
-            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "404": {
             "description": "`not_found`: the connection is no longer there."
@@ -35754,7 +35754,7 @@
             "description": "Nobody is signed in."
           },
           "403": {
-            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "404": {
             "description": "`not_found`: the connection is no longer there."
@@ -36055,7 +36055,7 @@
             "description": "Nobody is signed in."
           },
           "403": {
-            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "404": {
             "description": "`not_found`: the connection is no longer there."
@@ -36433,7 +36433,7 @@
             "description": "Nobody is signed in."
           },
           "403": {
-            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "404": {
             "description": "`not_found`: the connection is no longer there."
@@ -36713,7 +36713,7 @@
             "description": "Nobody is signed in."
           },
           "403": {
-            "description": "`forbidden`: you are not an administrator of the organization. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
+            "description": "`forbidden`: the team library says that you are not an administrator. `not_confirmed`: another administrator has to confirm your role first. `not_member`: you have no access to this organization. `sign_in_again`: nothing has changed; send it again with the access token of a new sign-in, as the description says."
           },
           "404": {
             "description": "`not_found`: the connection is no longer there."
