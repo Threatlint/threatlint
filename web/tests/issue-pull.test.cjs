@@ -521,11 +521,11 @@ test('the actual desktop server pulls ServiceNow using its existing isolated Set
         assert.equal(new URL(url).origin, 'https://qa.service-now.com');
         if (url.endsWith('/oauth_token.do')) {
           assert.match(String(options.body), /fixture-desktop-client/);
-          return Response.json({ access_token: 'fixture-service-now-access-token' });
+          return Response.json({ access_token: 'test-service-now-access-token' });
         }
         if (url.includes('/sys_documentation?')) return Response.json({ result: [] });
         assert.ok(url.includes('/sn_vul_app_vulnerable_item?'));
-        assert.equal(options.headers.Authorization, 'Bearer fixture-service-now-access-token');
+        assert.equal(options.headers.Authorization, 'Bearer test-service-now-access-token');
         if (holdPage) {
           notifyHeldPage();
           await holdPage;
