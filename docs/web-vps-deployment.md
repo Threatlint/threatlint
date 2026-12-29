@@ -107,6 +107,8 @@ curl --fail --header 'Host: app.threatlint.dev' http://127.0.0.1:3000/healthz
 
 With a database configured, `/healthz` answers `{"status":"ok","database":"ok","documents":"ok"}`; a 503 with `"database":"unavailable"` means the gateway cannot reach PostgreSQL. The unit runs the gateway on the host with Docker CLI access, and with `LimitCORE=0`: a crash writes no memory, which can hold keys, to the disk. `TasksMax=infinity` is there because each running profile has a Docker client in the unit. The application runs each user's Workbench in its own restricted container. Gateway state is stored in `/var/lib/threatlint-web`; profile data remains in named Docker volumes. Logs are available through `journalctl -u threatlint-web`.
 
+Then install the units of the [server cleanup](#server-cleanup-every-other-day), which removes old images and unused build cache.
+
 ## Configure DNS and HTTPS
 
 In Spaceship Advanced DNS, add an **A** record with host **`app`** and the chosen VPS's public IPv4 address. Add an AAAA record only if that server's public IPv6 connectivity is configured and tested. Preserve apex, `www`, mail and other existing records. An existing conflicting `app` record must be reviewed before replacement. [Spaceship DNS record guide](https://www.spaceship.com/knowledgebase/dns-records-types/).
@@ -284,14 +286,14 @@ npm 12 runs dependency install scripts only for packages on its `allow-scripts` 
 
 ### Update to a release
 
-The reviewed script `scripts/update-app-server.sh` does all of this in one run, including the Node.js and npm upgrade, and rolls the app back to the previous release, dependencies and profile image if the new one fails its health check. It builds the profile image as `threatlint-profile:<commit>`, points `THREATLINT_PROFILE_IMAGE` in `web.env` at it (keeping a timestamped `web.env.bak-*`), and after a successful update removes older `threatlint-profile` images, keeping the new one and one version back for a revert, and the Docker build cache that no build used for a week. Run it as root with the release's full commit SHA:
+The reviewed script `scripts/update-app-server.sh` does all of this in one run, including the Node.js and npm upgrade, and rolls the app back to the previous release, dependencies and profile image if the new one fails its health check. It builds the profile image as `threatlint-profile:<commit>`, points `THREATLINT_PROFILE_IMAGE` in `web.env` at it (keeping a timestamped `web.env.bak-*`), and after a successful update runs the [server cleanup](#server-cleanup-every-other-day) and installs its timer. If the cleanup or its timer fails, the script says so and the new release stays. Run it as root with the release's full commit SHA:
 
 ```sh
 sudo git -C /opt/threatlint/current fetch origin main
 sudo bash -c 'bash <(git -C /opt/threatlint/current show <commit>:scripts/update-app-server.sh) <commit>'
 ```
 
-When a release changes `deploy/threatlint-web.service`, the script installs it before the start, keeps the unit from before as `threatlint-web.service.bak-*` beside it, and puts that back when it rolls the app back. Your own settings belong in a drop-in (`sudo systemctl edit threatlint-web`), which stays; a change made in the unit file itself is replaced.
+When a release changes `deploy/threatlint-web.service`, the script installs it before the start, keeps the unit from before as `threatlint-web.service.bak-*` beside it, and puts that back when it rolls the app back. Your own settings belong in a drop-in (`sudo systemctl edit threatlint-web`), which stays; a change made in the unit file itself is replaced. Every update also replaces the two units of the cleanup and switches its timer on.
 
 Without the script, the steps by hand are:
 
@@ -308,9 +310,39 @@ sudo systemctl start threatlint-web
 curl --fail --header 'Host: app.threatlint.dev' http://127.0.0.1:3000/healthz
 ```
 
+Then install the units of the [server cleanup](#server-cleanup-every-other-day) as well.
+
 A restart drops the sign-ins that [changes by an administrator](web-app.md#changes-by-an-administrator) need: each administrator is asked once to sign in again. The project gets [migration 0013 and its functions](../deploy/supabase/README.md#an-administrators-changes-in-the-web-app-migration-0013) only after the server runs a release that has them. To go back to a release from before 0013, first apply migration 0012 again as that section says, then update the server.
 
 Back up `/var/lib/threatlint-web`, `/etc/threatlint-web`, the PostgreSQL database (`pg_dump`, see [`deploy/postgres/README.md`](../deploy/postgres/README.md#back-up-and-restore)) and all profile volumes together while the service is stopped. The database's integration settings need the key files in `/var/lib/threatlint-web`: restore both from the same backup. A state directory restored alone from an older backup is refused at the next start for every record file that differs from the imported one, whether or not the copy kept its file times. Schema migrations run when the new release starts and only add tables, columns and indexes, so the update script's rollback to a previous release with PostgreSQL support needs no database change. A rollback to a release without PostgreSQL support (the first update that adds `THREATLINT_DATABASE_URL`) runs from the files in `/var/lib/threatlint-web` as they were at the import and keeps its changes there; when the database release is deployed again, it refuses to start and names the records whose files changed. If their database copies did not change, its message gives a code: write it into `/var/lib/threatlint-web/documents-reimport` to confirm that the gateway ran from those files, and the next start imports them again. Otherwise choose a copy of each record ([files changed after the import](../deploy/postgres/README.md#files-changed-after-the-import)). Preserve `THREATLINT_PROFILE_NAMESPACE`, identity-to-profile mappings and organization IDs when restoring. Do not prune profile volumes as deployment cleanup. Restore to the same public origin and repeat the live sign-in and persistence checks before reopening access.
+
+### Server cleanup every other day
+
+`threatlint-cleanup.timer` runs `scripts/clean-app-server.sh` 30 minutes after each start of the server and then two days after each run, so a server that was switched off catches up. It has no fixed hour. The cleanup removes:
+
+- `threatlint-profile` images, except the one `web.env` names and one version back for a revert. An image that a container still uses stays. If Docker does not list the current image under the name in `web.env` (`threatlint-profile:<tag>`), no image is removed and the run fails.
+- The Docker build cache that no build used for a week. Docker does not record whose cache it is, so on a server where other software builds images, their unused cache goes too; the next build makes it again.
+
+It never touches containers, volumes, networks or the images of other software, and it stops nothing, so the Workbench stays available. An update stops a running cleanup, and a cleanup that starts during an update does nothing.
+
+The update script installs both units, so a server gets the timer with its first update to a release that has it. On a new server, or after an update by hand, install them yourself:
+
+```sh
+sudo install -o root -g root -m 0644 /opt/threatlint/current/deploy/threatlint-cleanup.service /opt/threatlint/current/deploy/threatlint-cleanup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable threatlint-cleanup.timer
+sudo systemctl restart threatlint-cleanup.timer
+```
+
+To see when it runs next, whether the last run failed, and what it removed:
+
+```sh
+systemctl list-timers threatlint-cleanup.timer
+systemctl --failed
+sudo journalctl -u threatlint-cleanup
+```
+
+Before you go back to a release that does not have the cleanup, switch the timer off with `sudo systemctl disable --now threatlint-cleanup.timer`: the update script of that release does not know the cleanup, so the two could run at the same time. Once that release is there, a timer that was left on skips its runs. The next update to a release with the cleanup switches it on again.
 
 ### Back up the secrets keys
 

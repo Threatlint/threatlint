@@ -3,11 +3,12 @@
 scripts/check-org-references.sh and the .githooks that call it keep organisation terms out of
 tracked files, staged changes, commit messages and CI ranges. The post-* hooks rebuild the desktop
 app only when asked to; their four copies stay identical, and they are run only in throwaway
-folders with a fake node, never in a real checkout. scripts/update-app-server.sh, the nginx and systemd files and
-.dockerignore carry the production deploy's safety checks. The organisation check runs the real
-script with Git Bash or a POSIX bash against a throwaway Git repository with a synthetic
-blocklist; the deploy files are only read, never run, except the update script's two functions for
-the systemd unit, which run on throwaway files.
+folders with a fake node, never in a real checkout. scripts/update-app-server.sh,
+scripts/clean-app-server.sh, the nginx and systemd files and .dockerignore carry the production
+deploy's safety checks. The organisation check runs the real script with Git Bash or a POSIX bash
+against a throwaway Git repository with a synthetic blocklist; the deploy files are only read, never
+run, except the cleanup script and the update script's parts for the lock, the units and the
+cleanup, which run on throwaway files with stand-ins for docker, systemctl, flock and install.
 """
 
 import base64
@@ -26,8 +27,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK = ROOT / "scripts" / "check-org-references.sh"
 HOOKS = ROOT / ".githooks"
 UPDATE = ROOT / "scripts" / "update-app-server.sh"
+CLEAN = ROOT / "scripts" / "clean-app-server.sh"
 NGINX = ROOT / "deploy" / "nginx"
 SERVICE = ROOT / "deploy" / "threatlint-web.service"
+CLEANUP_SERVICE = ROOT / "deploy" / "threatlint-cleanup.service"
+CLEANUP_TIMER = ROOT / "deploy" / "threatlint-cleanup.timer"
 TERM = "acme-widgets"
 OTHER = "globex"
 SYNC_HOOKS = ["post-checkout", "post-commit", "post-merge", "post-rewrite"]
@@ -464,7 +468,7 @@ def test_given_a_folder_outside_any_repository_when_a_post_hook_runs_then_it_exi
 @pytest.mark.skipif(GIT is None, reason="needs git to read the index modes")
 def test_given_the_hooks_and_scripts_when_indexed_then_they_are_executable_with_lf_endings():
     names = [f".githooks/{hook}" for hook in ["commit-msg", "pre-commit", *SYNC_HOOKS]]
-    names += ["scripts/check-org-references.sh", "scripts/update-app-server.sh"]
+    names += [f"scripts/{path.name}" for path in (CHECK, UPDATE, CLEAN)]
     listed = subprocess.run(
         [GIT, "-C", str(ROOT), "ls-files", "-s", "--", *names],
         capture_output=True,
@@ -570,6 +574,21 @@ def _function(lines, name):
     return lines[start : lines.index("}", start) + 1]
 
 
+# Git Bash cannot give a folder a mode.
+MAKES_THE_LOCK_FOLDER = 'install() { [ "$*" = "-d -m 0700 run" ] && mkdir -p run; }'
+
+
+def _run_script(lines, cwd, *args):
+    return subprocess.run(
+        [BASH, "-c", "\n".join(lines), "script", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env=_env(cwd),
+        timeout=60,
+    )
+
+
 @NEEDS_SHELL
 @pytest.mark.parametrize("changed", [True, False])
 def test_given_a_release_when_its_unit_is_installed_then_only_a_changed_one_and_a_rollback_undoes_it(
@@ -596,14 +615,7 @@ def test_given_a_release_when_its_unit_is_installed_then_only_a_changed_one_and_
         "restore_unit",
     ]
 
-    result = subprocess.run(
-        [BASH, "-c", "\n".join(script)],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        env=_env(tmp_path),
-        timeout=60,
-    )
+    result = _run_script(script, tmp_path)
 
     assert result.returncode == 0, result.stderr
     assert new in result.stdout
@@ -637,24 +649,229 @@ def test_given_the_update_script_when_preflight_runs_then_root_and_clean_tree_co
     lines = _update_lines()
 
     root = lines.index('[ "$(id -u)" -eq 0 ] || die "run as root (sudo -i)"')
+    lock = _index_of(lines, "flock -w 60 9 || die")
     clean = _index_of(lines, '[ -z "$(git -C "$APP" status --porcelain --untracked-files=no)" ]')
     fetch = lines.index('git -C "$APP" fetch --quiet origin main')
     first_change = _index_of(lines, "git config --global --add safe.directory")
 
     assert "|| die" in lines[clean]
-    assert root < first_change < clean < fetch
+    assert root < lock < first_change < clean < fetch
 
 
-def test_given_the_update_script_when_the_release_runs_then_only_old_build_cache_is_pruned():
+@NEEDS_SHELL
+@pytest.mark.parametrize("free", [True, False])
+def test_given_a_cleanup_when_an_update_starts_then_it_is_stopped_and_the_lock_must_be_free(
+    tmp_path, free
+):
     lines = _update_lines()
+    start = _index_of(lines, 'systemctl stop "$CLEANUP.service"')
+    script = [
+        "set -Eeuo pipefail",
+        "CLEANUP=threatlint-cleanup LOCK_DIR=run",
+        *[line for line in lines if line.startswith("die() ")],
+        # Before the first update that installs it, there is no such service to stop.
+        'systemctl() { echo "systemctl $*"; return 5; }',
+        MAKES_THE_LOCK_FOLDER,
+        f'flock() {{ echo "flock $*"; {"true" if free else "false"}; }}',
+        *lines[start : _index_of(lines, "flock -w 60 9") + 1],
+        "echo updating",
+    ]
 
-    healthy = _index_of(lines, 'healthy || { echo "Health check failed for $RELEASE"; rollback; }')
-    disarmed = len(lines) - 1 - lines[::-1].index("trap - ERR")
-    pruned = _index_of(lines, "prune_build_cache || echo")
-    prunes = [line.strip() for line in lines if re.search(r"docker.* prune", line)]
+    result = _run_script(script, tmp_path)
 
-    assert healthy < disarmed < pruned
-    assert prunes == ["docker builder prune --all --force --filter until=168h | tail -n1"]
+    expected = ["systemctl stop threatlint-cleanup.service", "flock -w 60 9"]
+    assert result.stdout.split("\n")[:2] == expected
+    assert ("updating" in result.stdout) is free
+    assert result.returncode == (0 if free else 1), result.stderr
+
+
+CLEANUP_STEPS = ["cleanup", "install", "daemon-reload", "enable", "restart"]
+
+
+@NEEDS_SHELL
+@pytest.mark.parametrize(
+    ("failing", "previous"),
+    [("", ""), *[(step, "threatlint-profile:before") for step in ["", *CLEANUP_STEPS]]],
+)
+def test_given_a_deployed_release_when_its_cleanup_or_timer_fails_then_the_release_stays(
+    tmp_path, failing, previous
+):
+    lines = _update_lines()
+    after = len(lines) - 1 - lines[::-1].index("trap - ERR")
+    _write(
+        tmp_path / "app" / "scripts" / "clean-app-server.sh",
+        f'#!/usr/bin/env bash\necho "cleanup $*"\n[ "{failing}" != cleanup ]\n',
+    )
+    (tmp_path / "app" / "scripts" / "clean-app-server.sh").chmod(0o755)
+    script = [
+        "set -Eeuo pipefail",
+        f"APP=app CLEANUP=threatlint-cleanup PREVIOUS_IMAGE={previous} FAILING={failing}",
+        "exec 9>lock",
+        'rollback() { echo "rolled back"; exit 1; }',
+        "trap rollback ERR",
+        'log() { echo "$*"; }',
+        'install() { echo "install $*"; [ "$FAILING" != install ]; }',
+        # The timer starts the cleanup at once, and that finds the lock of this update.
+        'systemctl() { echo "systemctl $*"; [ "$1" != restart ] || ! { : >&9; } 2>/dev/null ||',
+        '  echo "still locked"; [ "$1" != "$FAILING" ]; }',
+        *_function(lines, "install_cleanup"),
+        *lines[after : lines.index('log "Done"') + 1],
+    ]
+
+    result = _run_script(script, tmp_path)
+
+    commands = [
+        f"cleanup --after-update {previous or 'threatlint-profile:local'}",
+        "install -o root -g root -m 0644 app/deploy/threatlint-cleanup.service "
+        "app/deploy/threatlint-cleanup.timer /etc/systemd/system/",
+        "systemctl daemon-reload",
+        "systemctl enable threatlint-cleanup.timer",
+        "systemctl restart threatlint-cleanup.timer",
+    ]
+    # The timer is installed after a failed cleanup too; its own failed step ends the installation.
+    done = CLEANUP_STEPS.index(failing) + 1 if failing not in ("", "cleanup") else len(commands)
+    printed = result.stdout.splitlines()
+    assert result.returncode == 0, result.stderr
+    assert printed[-1] == "Done"
+    ran = [line for line in printed if line.startswith(("cleanup ", "install ", "systemctl "))]
+    assert ran == commands[:done]
+    assert "still locked" not in printed
+    assert sum("the release is deployed" in line for line in printed) == (1 if failing else 0)
+
+
+def _clean(tmp_path, *args, web_env="", images=(), lists=True, free=True):
+    """Runs the real cleanup script; images are (name, id) pairs, the newest first as Docker lists them."""
+    _write(tmp_path / "web.env", web_env)
+    _write(tmp_path / "images", "".join(f"{name} {image}\n" for name, image in images))
+    _write(tmp_path / "calls", "")
+    text = CLEAN.read_text(encoding="utf-8")
+    for real, throwaway in {
+        "ENV_FILE=/etc/threatlint-web/web.env": "ENV_FILE=web.env",
+        "LOCK_DIR=/run/threatlint-cleanup": "LOCK_DIR=run",
+    }.items():
+        assert text.count(f"\n{real}\n") == 1
+        text = text.replace(real, throwaway)
+    script = [
+        "id() { echo 0; }",
+        MAKES_THE_LOCK_FOLDER,
+        f"flock() {{ {'true' if free else 'false'}; }}",
+        "docker() {",
+        '  echo "$*" >>calls',
+        '  case "$1 $2" in',
+        f'    "images threatlint-profile") cat images; {"true" if lists else "false"} ;;',
+        '    "image rm") ;;',
+        '    *) echo "Total reclaimed space: 0B" ;;',
+        "  esac",
+        "}",
+        text,
+    ]
+    result = _run_script(script, tmp_path, *args)
+    calls = (tmp_path / "calls").read_text(encoding="utf-8").splitlines()
+    removed = [call.removeprefix("image rm ") for call in calls if call.startswith("image rm ")]
+    others = [call for call in calls if not call.startswith(("image rm ", "images "))]
+    return result, removed, others
+
+
+CACHE = "builder prune --all --force --filter until=168h"
+UNNAMED = "image prune --force --filter label=dev.threatlint.release"
+
+
+def _named(*tags):
+    return [(f"threatlint-profile:{tag}", f"sha256:{tag}") for tag in tags]
+
+
+@NEEDS_SHELL
+@pytest.mark.parametrize(
+    ("current", "args", "images", "removed"),
+    [
+        pytest.param("b", [], _named("b", "a", "z"), ["z"], id="one-version-back"),
+        pytest.param("b", [], _named("failed", "b", "a", "z"), ["failed", "z"], id="failed-build"),
+        pytest.param("a", [], _named("c", "b", "a"), ["b"], id="current-is-the-oldest"),
+        pytest.param("b", [], _named("b"), [], id="nothing-old"),
+        pytest.param(
+            "b",
+            [],
+            [("threatlint-profile:b", "sha256:b"), ("threatlint-profile:again", "sha256:b")]
+            + _named("a"),
+            [],
+            id="two-names-for-one-image",
+        ),
+        pytest.param(
+            "b",
+            [],
+            _named("b", "a") + [("threatlint-profile:<none>", "sha256:z")],
+            ["sha256:z"],
+            id="without-a-tag",
+        ),
+        pytest.param("", [], _named("new", "local", "a", "z"), ["new", "z"], id="image-not-set"),
+        pytest.param(
+            "c",
+            ["--after-update", "threatlint-profile:a"],
+            _named("c", "failed", "a"),
+            ["failed"],
+            id="after-an-update",
+        ),
+        pytest.param(
+            "c",
+            ["--after-update", "threatlint-profile:c"],
+            _named("c", "b", "a"),
+            ["a"],
+            id="after-the-same-release-again",
+        ),
+    ],
+)
+def test_given_old_images_when_the_server_is_cleaned_then_the_current_and_one_back_stay(
+    tmp_path, current, args, images, removed
+):
+    web_env = f'THREATLINT_PROFILE_IMAGE="threatlint-profile:{current}"\n' if current else ""
+
+    # An update holds the lock itself, so only a run of its own needs it free.
+    result, gone, others = _clean(tmp_path, *args, web_env=web_env, images=images, free=not args)
+
+    assert result.returncode == 0, result.stderr
+    assert gone == [name if ":" in name else f"threatlint-profile:{name}" for name in removed]
+    # No second question about an image: its error or another form of the ID would remove one to keep.
+    assert others == [UNNAMED, CACHE]
+
+
+@NEEDS_SHELL
+@pytest.mark.parametrize(
+    ("current", "images", "lists"),
+    [
+        pytest.param("missing", _named("b", "a", "z"), True, id="not-listed"),
+        pytest.param("b", [("threatlint-profile:b", ""), *_named("a", "z")], True, id="no-id"),
+        pytest.param("b", _named("b", "a", "z"), False, id="list-failed"),
+    ],
+)
+def test_given_an_unknown_current_image_when_the_server_is_cleaned_then_no_image_goes(
+    tmp_path, current, images, lists
+):
+    web_env = f"THREATLINT_PROFILE_IMAGE=threatlint-profile:{current}\n"
+
+    result, gone, others = _clean(tmp_path, web_env=web_env, images=images, lists=lists)
+
+    # The run fails, so systemctl --failed shows it; the build cache is cleaned all the same.
+    assert result.returncode == 1
+    assert gone == []
+    assert others == [CACHE]
+
+
+@NEEDS_SHELL
+@pytest.mark.parametrize(
+    ("web_env", "free", "said"),
+    [("THREATLINT_PROFILE_MODE=process\n", True, "'process'"), ("", False, "is running")],
+    ids=["no-docker-profiles", "update-running"],
+)
+def test_given_nothing_to_clean_or_an_update_when_the_cleanup_runs_then_it_leaves_docker_alone(
+    tmp_path, web_env, free, said
+):
+    result, gone, others = _clean(
+        tmp_path, web_env=web_env, images=_named("local", "b", "a"), free=free
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert said in result.stdout
+    assert gone == others == []
 
 
 def test_given_the_update_script_when_it_checks_the_release_then_the_workbench_still_matches():
@@ -683,13 +900,13 @@ def test_given_the_service_unit_when_it_starts_then_it_runs_the_web_server_the_u
     )
 
 
-def _service_settings():
+def _unit_settings(path, wanted):
     settings = {}
     section = None
-    for line in SERVICE.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith("["):
             section = line.strip("[]")
-        elif "=" in line and section == "Service":
+        elif "=" in line and section == wanted and not line.startswith("#"):
             key, value = line.split("=", 1)
             settings.setdefault(key, []).append(value)
     return settings
@@ -714,7 +931,36 @@ def _service_settings():
 def test_given_the_systemd_unit_when_parsed_then_the_service_is_sandboxed_and_not_limited_in_people(
     key, value
 ):
-    assert _service_settings()[key] == [value]
+    assert _unit_settings(SERVICE, "Service")[key] == [value]
+
+
+def test_given_the_cleanup_units_when_parsed_then_it_runs_every_other_day_and_after_each_start():
+    timer = _unit_settings(CLEANUP_TIMER, "Timer")
+
+    assert timer["OnBootSec"] == ["30min"]
+    assert timer["OnUnitActiveSec"] == ["2d"]
+    assert _unit_settings(CLEANUP_TIMER, "Install") == {"WantedBy": ["timers.target"]}
+    assert CLEANUP_TIMER.stem == CLEANUP_SERVICE.stem
+
+
+def test_given_the_cleanup_service_when_parsed_then_it_is_sandboxed_and_shares_the_update_lock():
+    service = _unit_settings(CLEANUP_SERVICE, "Service")
+    script = f"/opt/threatlint/current/{CLEAN.relative_to(ROOT).as_posix()}"
+    lock = f"LOCK_DIR=/run/{CLEANUP_SERVICE.stem}"
+
+    assert service["Type"] == ["oneshot"]
+    assert service["ExecStart"] == [script]
+    # A release from before the script skips the run instead of failing it.
+    assert service["ExecCondition"] == [f"/usr/bin/test -x {script}"]
+    for key in ("NoNewPrivileges", "PrivateTmp", "ProtectHome"):
+        assert service[key] == ["true"], key
+    assert service["ProtectSystem"] == ["strict"]
+    # Without the folder of the lock an update and a cleanup could run at the same time.
+    assert service["RuntimeDirectory"] == [CLEANUP_SERVICE.stem]
+    assert service["RuntimeDirectoryMode"] == ["0700"]
+    assert service["RuntimeDirectoryPreserve"] == ["yes"]
+    for path in (UPDATE, CLEAN):
+        assert lock in path.read_text(encoding="utf-8").splitlines(), path.name
 
 
 def _log_format(text):

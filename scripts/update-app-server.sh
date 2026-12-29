@@ -20,9 +20,11 @@
 #      that the image's Workbench page contains the release's *-Shell exposure entry.
 #   5. On failure after step 4 starts: restores the previous commit, dependencies, web.env and unit,
 #      removes profile containers again and restarts.
-#   6. After success: removes old threatlint-profile images, keeping the new release image and one version
-#      back (the previous web.env image) so a revert stays possible, and the Docker build cache that no build
-#      used for a week.
+#   6. After success: runs the release's scripts/clean-app-server.sh (old threatlint-profile images, keeping the
+#      new release image and the previous web.env image so a revert stays possible, and the Docker build cache
+#      that no build used for a week), and installs and starts the timer that repeats it every other day. If
+#      this fails, the release stays deployed.
+# No cleanup runs during an update: a running one is stopped first, and both take the same lock.
 # Only THREATLINT_PROFILE_IMAGE in web.env is changed. Gateway state, Docker volumes, nginx and certificates
 # are not touched.
 set -Eeuo pipefail
@@ -32,6 +34,8 @@ APP=/opt/threatlint/current
 SERVICE=threatlint-web
 ENV_FILE=/etc/threatlint-web/web.env
 UNIT_FILE=/etc/systemd/system/threatlint-web.service
+CLEANUP=threatlint-cleanup
+LOCK_DIR=/run/threatlint-cleanup
 NODE_MIN=22.23.4
 NPM_VERSION=12.2.3
 HEALTH_URL=http://127.0.0.1:3000/healthz
@@ -47,6 +51,10 @@ log "Preflight"
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo -i)"
 [[ "$RELEASE" =~ ^[0-9a-f]{40}$ ]] || die "pass the full 40-character release commit"
 [ -r "$ENV_FILE" ] || die "$ENV_FILE not found"
+systemctl stop "$CLEANUP.service" 2>/dev/null || true # not there before the first update that installs it
+install -d -m 0700 "$LOCK_DIR"
+exec 9>"$LOCK_DIR/lock"
+flock -w 60 9 || die "another update or a cleanup is running; try again when it has ended"
 git -C "$APP" rev-parse --git-dir >/dev/null || die "$APP is not a git checkout"
 git config --global --get-all safe.directory | grep -qx "$APP" || git config --global --add safe.directory "$APP"
 [ -z "$(git -C "$APP" status --porcelain --untracked-files=no)" ] || die "$APP has local changes; inspect them first"
@@ -147,28 +155,13 @@ deploy() {
   set_profile_image "$NEW_IMAGE"
   install_unit
 }
-# Keep the new release image and one version back (the previous web.env image, the rollback target);
-# remove every other threatlint-profile image. Images still used by a container are skipped.
-prune_old_images() {
-  local new_id prev_id ref id
-  new_id="$(docker image inspect --format '{{.Id}}' "$NEW_IMAGE")"
-  prev_id="$(docker image inspect --format '{{.Id}}' "${PREVIOUS_IMAGE:-none}" 2>/dev/null || true)"
-  if [ -z "$prev_id" ] || [ "$prev_id" = "$new_id" ]; then
-    # No usable previous image: keep the newest other build instead (docker lists newest first).
-    prev_id="$(docker images threatlint-profile --no-trunc --format '{{.ID}}' | grep -vx "$new_id" | head -n1 || true)"
-  fi
-  log "Removing old profile images (keeping ${NEW_IMAGE##*:} and one version back)"
-  docker images threatlint-profile --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' | while read -r ref id; do
-    if [ "$id" = "$new_id" ] || [ "$id" = "$prev_id" ]; then continue; fi
-    case "$ref" in *:'<none>') ref="$id" ;; esac
-    if docker image rm "$ref" >/dev/null 2>&1; then echo "removed $ref"; else echo "kept $ref (in use or shared)"; fi
-  done
-  docker images threatlint-profile --format 'kept: {{.Repository}}:{{.Tag}} ({{.CreatedSince}})'
-}
-# Every release's image build leaves its cache behind. This removes only build cache, never an image, container or volume.
-prune_build_cache() {
-  log "Removing Docker build cache unused for a week"
-  docker builder prune --all --force --filter until=168h | tail -n1
+# The timer can start the cleanup at once, so the lock is given back before.
+install_cleanup() {
+  install -o root -g root -m 0644 "$APP/deploy/$CLEANUP.service" "$APP/deploy/$CLEANUP.timer" /etc/systemd/system/ &&
+    systemctl daemon-reload &&
+    systemctl enable "$CLEANUP.timer" || return 1
+  exec 9>&-
+  systemctl restart "$CLEANUP.timer"
 }
 healthy() {
   local i
@@ -206,8 +199,10 @@ healthy || { echo "Health check failed for $RELEASE"; rollback; }
 UI_CHECK="$(docker run --rm --entrypoint grep "$NEW_IMAGE" -c 'data-view="twoshell"' /app/web/public/index.html || true)"
 [ "${UI_CHECK:-0}" -ge 1 ] || { echo "The Workbench page in $NEW_IMAGE has no *-Shell exposure entry"; rollback; }
 trap - ERR
-prune_old_images || echo "Image cleanup did not complete; the release is deployed. Re-run cleanup later."
-prune_build_cache || echo "Build cache cleanup did not complete; the release is deployed."
+log "Cleaning up"
+"$APP/scripts/clean-app-server.sh" --after-update "${PREVIOUS_IMAGE:-threatlint-profile:local}" ||
+  echo "The cleanup did not complete; the release is deployed."
+install_cleanup || echo "The cleanup every other day was not set up; the release is deployed."
 
 log "Done"
 echo "release: $(git -C "$APP" rev-parse --short HEAD) (was ${PREVIOUS:0:7})"
