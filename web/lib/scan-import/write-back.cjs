@@ -24,6 +24,7 @@ const path = require('node:path');
 const { providerRequest } = require('../pipeline.cjs');
 const { usesOrganizationModel, NO_ORGANIZATION_MODEL } = require('../organization-model.cjs');
 const { ANTHROPIC_API } = require('../model-catalog.cjs');
+const { FP_KEY_VARIABLES, validModelName, withoutKey } = require('../cli-model.cjs');
 const { HttpError } = require('../http.cjs');
 const servicenow = require('../servicenow.cjs');
 const { summaryRenderFailure } = require('../servicenow-client.cjs');
@@ -221,16 +222,6 @@ function requireClosable({ disposition, findings }, { job, report }) {
   if (!decision.allowed) throw new HttpError(decision.message, 409);
 }
 
-/** The environment variable the Python CLI reads each provider's key from, for the Semgrep FP bridge. */
-const FP_KEY_VARIABLES = Object.freeze(
-  Object.assign(Object.create(null), {
-    claude: 'ANTHROPIC_API_KEY',
-    // A `claude setup-token` token typed for the session; the Python runner passes it on to the claude CLI.
-    'claude-code': 'CLAUDE_CODE_OAUTH_TOKEN',
-    copilot: 'COPILOT_GITHUB_TOKEN',
-  }),
-);
-
 /**
  * The model of the Semgrep bridge: { provider, settings }. A job that ran with the organization's model says so, and
  * without another choice in body it is asked for again, for the organization of the job. Its key goes to the Python CLI,
@@ -335,8 +326,7 @@ async function reviewSemgrepAvit(
     '--yes',
   ];
   if (settings.model) {
-    if (!/^[A-Za-z0-9._:/@][A-Za-z0-9._:/@-]{0,119}$/.test(settings.model))
-      fail('Invalid model name');
+    if (!validModelName(settings.model)) fail('Invalid model name');
     args.push('--model', settings.model);
   }
   if (body.awsProfile) {
@@ -344,8 +334,7 @@ async function reviewSemgrepAvit(
     args.push('--aws-profile', body.awsProfile);
   }
   const printed = await runWithinDisk(integrations.threatlintCli || runCli, args, env, diskLimits);
-  const clean = text =>
-    settings.key ? String(text ?? '').replaceAll(settings.key, '[REDACTED]') : text;
+  const clean = withoutKey(settings.key);
   const result = { ...printed, stdout: clean(printed.stdout), stderr: clean(printed.stderr) };
   let summary;
   try {

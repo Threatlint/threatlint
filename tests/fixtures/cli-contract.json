@@ -6835,11 +6835,177 @@
      "nargs": 0,
      "required": false,
      "type": null
+    },
+    {
+     "choices": null,
+     "default": false,
+     "dest": "model_scan",
+     "flags": [
+      "--model-scan"
+     ],
+     "help": "With scan, also run the model code scan (`threatlint code-scan`) and merge its non-deterministic findings and its engine card into the result",
+     "hidden": false,
+     "kind": "StoreTrueAction",
+     "metavar": null,
+     "nargs": 0,
+     "required": false,
+     "type": null
+    },
+    {
+     "choices": null,
+     "default": null,
+     "dest": "model",
+     "flags": [
+      "--model"
+     ],
+     "help": "Model ID (default: auto-detect for lmstudio; gpt-5.6 for openai; gemini-3.8-flash for gemini; grok-4.7 for grok; claude-opus-5-5 for claude, or THREATLINT_SCAN_MODEL; exact Bedrock ID, required, for bedrock and bedrock-models; deployment name, required, for foundry and foundry-claude; gpt-6-sol for daybreak; fixed Bedrock Daybreak Blue ID for daybreak-bedrock)",
+     "hidden": false,
+     "kind": "StoreAction",
+     "metavar": "MODEL",
+     "nargs": null,
+     "required": false,
+     "type": null
+    },
+    {
+     "choices": [
+      "bedrock",
+      "bedrock-models",
+      "claude",
+      "claude-code",
+      "codex",
+      "copilot",
+      "daybreak",
+      "daybreak-bedrock",
+      "foundry",
+      "foundry-claude",
+      "gemini",
+      "grok",
+      "lmstudio",
+      "openai"
+     ],
+     "default": "lmstudio",
+     "dest": "provider",
+     "flags": [
+      "--provider"
+     ],
+     "help": "LLM provider: lmstudio (default), openai, gemini (Google AI Studio key), grok (xAI API key), claude, claude-code, codex, copilot (signed-in CLI), bedrock (Claude), bedrock-models (Bedrock's other models), foundry-claude (Claude in Microsoft Foundry), foundry (other Microsoft Foundry models), daybreak (OpenAI API), or daybreak-bedrock (Amazon Bedrock)",
+     "hidden": false,
+     "kind": "StoreAction",
+     "metavar": "PROVIDER",
+     "nargs": null,
+     "required": false,
+     "type": null
+    },
+    {
+     "choices": null,
+     "default": false,
+     "dest": "daybreak_blue",
+     "flags": [
+      "--daybreak-blue"
+     ],
+     "help": "Enable approved Daybreak Blue access for --provider codex (uses gpt-6-sol unless --model is set)",
+     "hidden": false,
+     "kind": "StoreTrueAction",
+     "metavar": null,
+     "nargs": 0,
+     "required": false,
+     "type": null
+    },
+    {
+     "choices": null,
+     "default": null,
+     "dest": "api_key",
+     "flags": [
+      "--api-key"
+     ],
+     "help": "API key for the provider (or set OPENAI_API_KEY / GEMINI_API_KEY / XAI_API_KEY / ANTHROPIC_API_KEY / AWS_BEARER_TOKEN_BEDROCK / BEDROCK_API_KEY / AZURE_FOUNDRY_API_KEY; foundry-claude also reads ANTHROPIC_FOUNDRY_API_KEY)",
+     "hidden": false,
+     "kind": "StoreAction",
+     "metavar": "KEY",
+     "nargs": null,
+     "required": false,
+     "type": null
+    },
+    {
+     "choices": null,
+     "default": null,
+     "dest": "bedrock_region",
+     "flags": [
+      "--bedrock-region"
+     ],
+     "help": "Bedrock AWS region (default: AWS_REGION / AWS_DEFAULT_REGION, then ~/.claude/settings.json env, then us-east-1)",
+     "hidden": false,
+     "kind": "StoreAction",
+     "metavar": "REGION",
+     "nargs": null,
+     "required": false,
+     "type": null
+    },
+    {
+     "choices": null,
+     "default": null,
+     "dest": "foundry_resource",
+     "flags": [
+      "--foundry-resource"
+     ],
+     "help": "Microsoft Foundry resource name for foundry and foundry-claude, such as my-foundry (default: AZURE_FOUNDRY_RESOURCE, then ANTHROPIC_FOUNDRY_RESOURCE)",
+     "hidden": false,
+     "kind": "StoreAction",
+     "metavar": "RESOURCE",
+     "nargs": null,
+     "required": false,
+     "type": null
+    },
+    {
+     "choices": null,
+     "default": "http://localhost:1234/v1",
+     "dest": "base_url",
+     "flags": [
+      "--base-url"
+     ],
+     "help": "LM Studio API base URL (default: http://localhost:1234/v1)",
+     "hidden": false,
+     "kind": "StoreAction",
+     "metavar": "URL",
+     "nargs": null,
+     "required": false,
+     "type": null
+    },
+    {
+     "choices": null,
+     "default": null,
+     "dest": "passes",
+     "flags": [
+      "--passes"
+     ],
+     "help": "With --model-scan, independent model passes over the same snapshot (1 to 5, default 1)",
+     "hidden": false,
+     "kind": "StoreAction",
+     "metavar": null,
+     "nargs": null,
+     "required": false,
+     "type": "int"
+    },
+    {
+     "choices": null,
+     "default": [],
+     "dest": "check",
+     "flags": [
+      "--check"
+     ],
+     "help": "With --model-scan, examine only this check; repeat for more (default: every check, see `threatlint code-scan --list-checks`)",
+     "hidden": false,
+     "kind": "AppendAction",
+     "metavar": "ID",
+     "nargs": null,
+     "required": false,
+     "type": null
     }
    ],
    "commands": {},
    "defaults": {
-    "integration_handler": "<callable>"
+    "integration_handler": "<callable>",
+    "model_connection": "<callable>"
    },
    "description": null,
    "epilog": null,

@@ -193,7 +193,7 @@ Split by responsibility—not by an arbitrary line-count target.
 | Model provider rows (labels, key variables, hosts, protocols)                             | `model_providers.py`                                              |
 | Source-control adapters (SCM Tool aliases, targets, credentials, Git header hosts, hints) | `scm/` (listed in `scm/registry.py`)                              |
 | Scanner engine registry (`security-scanner --engine`)                                     | `ENGINES` in `security_scanner/engines.py`                        |
-| Model-driven code scan (prompt, quote checks, pass agreement, merge, SARIF)               | `code_scan.py` (the provider is resolved in `cli._cmd_code_scan`) |
+| Model-driven code scan (prompt, quote checks, pass agreement, merge, SARIF)               | `code_scan.py` (the provider is resolved in `cli._model_connection`) |
 | Checks a code scan examines (one row per class: CWEs and the model's guidance)            | `code_scan_checks.py`                                             |
 | Report naming/export                                                                      | `report_output.py`                                                |
 | Bundle installation/removal                                                               | `installation.py`                                                 |

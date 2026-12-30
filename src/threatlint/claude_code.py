@@ -115,6 +115,8 @@ def login_status(claude: str | None = None) -> LoginStatus:
             [claude, "auth", "status"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=STATUS_TIMEOUT_S,
             check=False,
             env=child_env(),
@@ -222,6 +224,8 @@ def run_agent(
             cwd=repo_root,
             env=child_env(),
             text=True,
+            encoding="utf-8",
+            errors="replace",
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=errors,
@@ -272,8 +276,15 @@ def run_agent(
         except subprocess.TimeoutExpired:
             process.kill()
             expired["why"] = expired["why"] or "timeout"
+        except BaseException:
+            # A cancelled or failed read: the log must not block the temporary folder's removal.
+            errors.close()
+            raise
         finally:
             done.set()
+            if process.poll() is None:
+                process.kill()
+                process.wait()
         errors.seek(0)
         stderr = errors.read()
         errors.close()

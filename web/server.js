@@ -251,6 +251,9 @@ function createWorkbench(options = {}) {
     organizationModel,
     copies,
   });
+  // Every review set, whatever its kind, every MCP scanner job and every model code scan take one pool of review
+  // slots: the Workbench never runs more reviews than its slots.
+  const reviewSlots = createReviewSlots();
   securityScanner = createSecurityScanner({
     store,
     scannerPolicies,
@@ -260,6 +263,8 @@ function createWorkbench(options = {}) {
       intelligence.ledgerOf(scan.organization).ingest(ingestionFromScan(scan, session)),
     work,
     copies,
+    organizationModel,
+    reviewSlots,
   });
   const conversations = createConversations({
     store: shownStore,
@@ -270,11 +275,10 @@ function createWorkbench(options = {}) {
     organizationModel,
     copies,
   });
-  // Every review set, whatever its kind, and every MCP scanner job take one pool of review slots and one set of
-  // record claims: the Workbench never runs more reviews than its slots, and a record is reviewed once. Every
-  // ServiceNow, Semgrep, fix-PR, DefectDojo and SonarQube write, from a set or from a person, takes one update lane;
-  // a person's write (manualWrites) is also refused while a set holds its record.
-  const reviewSlots = createReviewSlots();
+  // Every review set, whatever its kind, and every MCP scanner job take the review slots above and one set of
+  // record claims: a record is reviewed once. Every ServiceNow, Semgrep, fix-PR, DefectDojo and SonarQube write,
+  // from a set or from a person, takes one update lane; a person's write (manualWrites) is also refused while a
+  // set holds its record.
   const claims = options.claims || createClaims();
   const updateLane = options.updateLane || createUpdateLane();
   const manualWrites = createManualWrites({
@@ -491,8 +495,8 @@ function createWorkbench(options = {}) {
     integrations: secretIntegrations,
     terminal: host.capabilities.terminal,
   });
-  // A sign-in signs Codex out, so it waits for every review, review set and agent job in this
-  // worker, not only a Codex child running now. Read at request time: some are registered below.
+  // A sign-in signs Codex out, so it waits for every review, review set, agent job and model code scan in
+  // this worker, not only a Codex child running now. Read at request time: some are registered below.
   const codexLogin = require('./lib/codex-login.cjs').registerCodexLoginRoutes(app, {
     ...options.integrations?.codexLogin,
     terminal: host.capabilities.terminal,
@@ -501,6 +505,7 @@ function createWorkbench(options = {}) {
       socketOperations > 0 ||
       mcpActivity.active > 0 ||
       sidekick.active ||
+      securityScanner.modelScans > 0 ||
       runtime.active === true,
   });
   registerModelPreferenceRoutes(app, { store });

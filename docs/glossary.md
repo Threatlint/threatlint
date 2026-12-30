@@ -61,7 +61,7 @@ Short, plain explanations of terms used in these docs. If a page uses a word you
 
 **Baseline**: Threatlint's built-in checks, which run with no extra tools installed.
 
-**Engine**: one scanner inside Threatlint's security scanner (baseline, Semgrep, Trivy, MobSF).
+**Engine**: one scanner inside Threatlint's security scanner (baseline, Semgrep, Trivy, MobSF). The optional model code scan adds its own engine card, `ai-code-scan`.
 
 **SARIF**: Static Analysis Results Interchange Format, a standard JSON file format many scanners use to export findings. If a tool can export SARIF, Threatlint can import it.
 

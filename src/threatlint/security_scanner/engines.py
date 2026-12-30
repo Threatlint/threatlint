@@ -21,7 +21,7 @@ from types import MappingProxyType
 from threatlint.assurance.sast import _severity
 
 from .normalize import finding, MAX_FINDINGS
-from .snapshot import ScannerError
+from .snapshot import ScannerError, without_model_keys
 from threatlint.kernel.program_search import find_program
 
 
@@ -59,7 +59,8 @@ class EngineSpec:
     # count is already in the provenance (reviewedExceptions) when the engine applied any.
     finish: Callable[[dict, dict | None], dict] | None = None
     # The credentials of this engine. engine_env() removes them from every other engine's
-    # environment; any other exported variable still reaches every engine.
+    # environment, and the model providers' keys from every engine's; any other exported variable
+    # still reaches every engine.
     credential_env: tuple[str, ...] = ()
     # Database records that engine_provenance keeps from that JSON (non-secret fields only).
     databases: tuple[str, ...] = ()
@@ -237,10 +238,10 @@ def normalize_trivy(payload: dict, root: str, files: dict) -> list[dict]:
 
 
 def engine_env(engine: str) -> dict[str, str]:
-    """tool_env() without the credentials of the other engines."""
+    """tool_env() without the credentials of the other engines and without the model providers' keys."""
     from threatlint.tls import tool_env
 
-    environment = tool_env()
+    environment = without_model_keys(tool_env())
     for spec in ENGINES.values():
         if spec.id != engine:
             for name in spec.credential_env:
@@ -311,7 +312,6 @@ def _run(args: list[str], root: str, env: dict):
 def _run_semgrep(root: str, profile: dict | None = None):
     """Semgrep adapter: adds the resolved token and Semgrep settings to its own environment."""
     from threatlint import semgrep_engine, semgrep_platform
-    from threatlint.tls import tool_env
 
     environment = engine_env("semgrep")
     token = None
@@ -320,7 +320,8 @@ def _run_semgrep(root: str, profile: dict | None = None):
         environment["SEMGREP_APP_TOKEN"] = token
     except semgrep_platform.SemgrepError:
         pass
-    selected = semgrep_engine.scanner_status(environment=tool_env, token=token)
+    # The status probes start Semgrep too: they get the engine's environment, without the model keys.
+    selected = semgrep_engine.scanner_status(environment=lambda: engine_env("semgrep"), token=token)
     if not selected.get("cli_version"):
         raise EngineUnavailable("Semgrep CLI is unavailable; detection coverage was not evaluated")
     flags = ["--pro"] if selected["engine"] == "pro" else ["--oss-only"]

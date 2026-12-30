@@ -343,7 +343,7 @@ def _add_install_parser(sub) -> None:
 
 
 def _add_model_arguments(parser) -> None:
-    """The model-provider flags `run` and `code-scan` share, in this order: --model, --provider, --daybreak-blue,
+    """The model-provider flags `run`, `code-scan` and `security-scanner` share, in this order: --model, --provider, --daybreak-blue,
     --api-key, --bedrock-region, --foundry-resource and --base-url (run_context._resolve_provider reads them)."""
     parser.add_argument(
         "--model",
@@ -641,7 +641,9 @@ def _add_assure_parser(sub) -> None:
 def _add_security_scanner_parser(sub) -> None:
     from threatlint.security_scanner.cli import add_security_scanner_parser  # noqa: PLC0415
 
-    add_security_scanner_parser(sub)
+    add_security_scanner_parser(
+        sub, model_arguments=_add_model_arguments, connect=_model_connection
+    )
 
 
 def _add_code_scan_parser(sub) -> None:
@@ -912,43 +914,45 @@ def _cmd_redteam(args: argparse.Namespace) -> int:
     return cmd_redteam(args)
 
 
+def _model_connection(args: argparse.Namespace):
+    """The provider and model chosen as `run` chooses them, for `code-scan` and `security-scanner --model-scan`:
+    (run_pass, provenance), or None after printing why the provider is unusable. _resolve_provider and _run_model
+    are looked up at call time, so patches apply."""
+    resolved = _resolve_provider(args)
+    if resolved is None:
+        return None
+    provider, base_url, api_key = resolved
+    spec = model_providers.find(provider)
+    if spec is None:
+        print(_red("ERROR: Unknown model provider."))
+        return None
+    model = _default_run_model(provider, getattr(args, "model", ""))
+    daybreak_blue = getattr(args, "daybreak_blue", False)
+    if provider == "codex" and daybreak_blue and not model:
+        model = model_providers.DAYBREAK_OPENAI_MODEL
+    repo_root = str(Path(args.repo).resolve())
+
+    def run_pass(system_prompt: str, message: str) -> str:
+        return _run_model(
+            spec,
+            base_url,
+            model,
+            system_prompt,
+            message,
+            repo_root,
+            api_key,
+            (),
+            daybreak_blue=daybreak_blue,
+        )
+
+    label = spec.label or f"LM Studio ({base_url})"
+    return run_pass, {"provider": label, "model": model or "provider default"}
+
+
 def _cmd_code_scan(args: argparse.Namespace) -> int:
     from threatlint.code_scan import cmd_code_scan
 
-    def connect():
-        """The provider and model chosen as `run` chooses them: (run_pass, provenance), or None after printing why
-        the provider is unusable. _resolve_provider and _run_model are looked up at call time, so patches apply."""
-        resolved = _resolve_provider(args)
-        if resolved is None:
-            return None
-        provider, base_url, api_key = resolved
-        spec = model_providers.find(provider)
-        if spec is None:
-            print(_red("ERROR: Unknown model provider."))
-            return None
-        model = _default_run_model(provider, getattr(args, "model", ""))
-        daybreak_blue = getattr(args, "daybreak_blue", False)
-        if provider == "codex" and daybreak_blue and not model:
-            model = model_providers.DAYBREAK_OPENAI_MODEL
-        repo_root = str(Path(args.repo).resolve())
-
-        def run_pass(system_prompt: str, message: str) -> str:
-            return _run_model(
-                spec,
-                base_url,
-                model,
-                system_prompt,
-                message,
-                repo_root,
-                api_key,
-                (),
-                daybreak_blue=daybreak_blue,
-            )
-
-        label = spec.label or f"LM Studio ({base_url})"
-        return run_pass, {"provider": label, "model": model or "provider default"}
-
-    return cmd_code_scan(args, connect)
+    return cmd_code_scan(args, lambda: _model_connection(args))
 
 
 def _cmd_orchestrator(args: argparse.Namespace) -> int:

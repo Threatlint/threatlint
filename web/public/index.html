@@ -890,8 +890,10 @@
               <h2>Scan this workspace</h2>
               <p class="small subtle">
                 The local baseline runs without a model. Installed Semgrep, Trivy and MobSF
-                (mobsfscan) engines extend coverage; MobSF runs only for Android and iOS apps.
-                Unavailable engines remain visible; an incomplete scan is never reported as clean.
+                (mobsfscan) engines extend coverage, also without a model; MobSF runs only for
+                Android and iOS apps. The model code scan is optional and off by default: it is not
+                deterministic and sends this code to the provider chosen in Settings. Unavailable
+                engines remain visible; an incomplete scan is never reported as clean.
               </p>
             </div>
             <form id="security-scan-form">
@@ -909,6 +911,10 @@
                   ><input id="security-mobsf" type="checkbox" checked /><span
                     >MobSF · Android and iOS apps (runs only when this workspace is a mobile
                     app)</span
+                  ></label
+                ><label class="checkbox-label"
+                  ><input id="security-model-scan" type="checkbox" /><span
+                    >Model code scan · 18 checks; sends this code to your chosen model</span
                   ></label
                 >
                 <details class="advanced-only">

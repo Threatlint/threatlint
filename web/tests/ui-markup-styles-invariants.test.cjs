@@ -319,6 +319,7 @@ describe('Feature: credential fields are masked and say how long they are kept',
 describe('Feature: risky options ship off and consent ships unchecked', () => {
   const UNCHECKED = [
     'security-auto-fix',
+    'security-model-scan',
     'runtime-authorized',
     'runtime-allow-private',
     'ensemble-enabled',

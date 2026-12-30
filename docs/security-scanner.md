@@ -18,11 +18,11 @@ Open an authorized repository in the [Workbench](workbench.md). Install Semgrep,
 ## Run the scan
 
 1. Open **Review code → Run scanners**.
-2. Leave optional engines unchecked for a baseline scan, or select the installed **Semgrep**, **Trivy** and **MobSF** engines you want. MobSF only runs when the workspace is an Android or iOS app; see [Scan mobile apps with MobSF](mobsf.md).
+2. Leave optional engines unchecked for a baseline scan, or select the installed **Semgrep**, **Trivy** and **MobSF** engines you want. MobSF only runs when the workspace is an Android or iOS app; see [Scan mobile apps with MobSF](mobsf.md). **Model code scan** is off unless you tick it; see [Add the model code scan](#add-the-model-code-scan).
 3. Choose **Scan my code** and wait for the terminal result.
 4. Read each engine card before reviewing the findings.
 
-Optional engines can download public rules or vulnerability databases. Scanner jobs do not use model credentials, install project packages, run build hooks, validate discovered credentials, or execute the scanned application. They inspect a bounded text snapshot.
+Optional engines can download public rules or vulnerability databases. Scanner jobs do not install project packages, run build hooks, validate discovered credentials, or execute the scanned application. They inspect a bounded text snapshot. They use no model and no model credentials unless you select the model code scan.
 
 For CLI use:
 
@@ -57,16 +57,35 @@ Overall coverage remains **partial**, even when the selected engines complete. S
 
 Zero findings means no matches in the checks that ran. It is not a security certification.
 
-## Add model-driven findings
+## Add the model code scan
 
-Every engine on this page is deterministic: the same code gives the same matches. To add findings that no rule describes, such as missing authorization or multi-step data flows, merge a non-deterministic model scan into this result:
+The baseline, Semgrep, Trivy and MobSF are deterministic: the same code gives the same matches. The model code scan adds findings that no rule describes, such as missing authorization or multi-step data flows. It is optional, off by default and not deterministic, and it sends the code it reads to the model provider you chose.
+
+In the app:
+
+1. Choose a model in **Settings**. The scan runs with your own Claude, Claude Code, Codex or Copilot model. Other providers are refused with a message that says so. The organization's model works in the desktop app when it is a Claude model at Anthropic's own address; the web app refuses it, because its key is given to no other program.
+2. Tick **Model code scan** under **Checks to include** and choose **Scan my code**.
+3. Read the **Model code scan** card. It names the provider and model, the completed passes, and for each of the [18 checks](code-scanning.md#what-a-scan-examines) whether the model said it examined it, found it not applicable, or did not examine it. That is the model's own statement, not proof. A check that no pass examined makes the card `partial`.
+
+Model findings carry their check, the model's confidence and how many passes reported them. They have no automatic fix. After you apply a fix to another finding, the scan that follows does not repeat the model scan, so that result holds no model findings; scan again to get them.
+
+A model scan takes a review slot, like a review, and a model pass may run for up to 60 minutes. While it waits for a free slot the page says so; it still counts as one of the three scans that may run at once. If every model pass fails, or the model scan cannot run on the snapshot, the deterministic result is kept and the card says `failed`. The model's key is given to the model run alone: Semgrep, Trivy, MobSF and git are started without the model key variables.
+
+For CLI use, one command runs both:
+
+```bash
+threatlint security-scanner scan --repo . --engine semgrep --model-scan --provider claude-code
+threatlint security-scanner scan --repo . --model-scan --provider claude-code --check ssrf --check xss --passes 2
+```
+
+The JSON result is still the only thing on standard output; the model's progress goes to standard error. `--check` and `--passes` need `--model-scan`, and `--model-scan` runs with `scan` only. You can also merge a separate model scan into a saved result:
 
 ```bash
 threatlint security-scanner scan --repo . --engine semgrep > ../scan.json
 threatlint code-scan --repo . --provider claude-code --merge ../scan.json --output ../combined.json
 ```
 
-The merged result adds an `ai-code-scan` engine card and marks which model findings another engine also reported. See [Scan code with a model](code-scanning.md).
+Either way the result gains an `ai-code-scan` engine card and marks which model findings another engine also reported. See [Scan code with a model](code-scanning.md).
 
 ## Semgrep on Windows desktop
 

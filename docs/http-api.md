@@ -1349,12 +1349,19 @@ Starts a scan of an open workspace for code, dependency, secret and infrastructu
 
 The built-in baseline always runs; poll the scan by id for the result.
 
-Runs on this computer. The extra engines may download rules or vulnerability databases.
+The baseline and the extra engines run on this computer. The extra engines may download rules or vulnerability databases. With `modelScan`, the model code scan also sends code of the workspace to the chosen model provider; its findings are model-reported and not deterministic, and its result is the engine `ai-code-scan`. The scan after a fix never runs it.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
 | `sessionId` | body | string | **Yes** | Workspace id. |
 | `engines` | body | array of string | No | Extra engines to run. Default none. Values: `semgrep`, `trivy`, `mobsf`. Limits: at most 3 entries. |
+| `modelScan` | body | boolean | No | `true` also runs the model code scan with the model fields below. It takes a review slot and each model pass up to an hour; while no slot is free the scan says `waiting`. Default: `false`. |
+| `checks` | body | array of string | No | Ids of the checks the model code scan runs, only with `modelScan`. Default all. Limits: at most 18 entries. |
+| `provider` | body | string | No | Model provider of the model code scan, only with `modelScan`. `organization` runs the model of the open organization: send no model or key with it. It runs only on the desktop, as Claude with an Anthropic key and no gateway address, and is refused while no organization is open. Values: `claude`, `claude-code`, `codex`, `copilot`, `organization`. Default: `claude`. |
+| `model` | body | string | No | Model id. `copilot` needs one; the other providers here have a default. Limits: at most 120 characters. |
+| `apiKey` | body | string | No | Session credential: Anthropic API key, for `claude`. Leave it out when the server has its own. A gateway address or token for Claude is refused. |
+| `claudeCodeToken` | body | string | No | Session credential: token from `claude setup-token`, for `claude-code`. Leave it out when the server has its own. |
+| `copilotToken` | body | string | No | Session credential: GitHub token with Copilot access, for `copilot`. Leave it out when the server has its own. |
 | `organization` | body | string | No | Id of the organization open in the Workbench, or `none` when none is open. Required once this computer is signed in to a team library that has organizations; otherwise leave it out. |
 
 ```json
@@ -1367,10 +1374,11 @@ Runs on this computer. The extra engines may download rules or vulnerability dat
 | Status | Answer |
 | --- | --- |
 | 202 | 202 with `id`. |
-| 400 | An engine is not supported. |
+| 400 | An engine or a check is not supported, `checks` came without `modelScan`, or a model field is not valid. |
 | 404 | The workspace is not found. |
 | 409 | The repository already has a scan, fix or review running. `no_repository`: the workspace has no source code. `organization_changed`: `organization` is missing or is not the one that is open. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended, so nothing new can start there. |
-| 429 | Three scans are running. |
+| 412 | The model code scan cannot use the chosen model: only `claude`, `claude-code`, `codex` and `copilot` run it, Claude only with an Anthropic key and no gateway address, and the organization model not in the web app. |
+| 429 | Three scans are running. A model code scan that waits for a review slot is one of them. |
 | 503 | The Workbench is closing. |
 
 ### `GET /api/security-scanner/scans/{id}`

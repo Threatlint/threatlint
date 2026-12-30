@@ -11,9 +11,20 @@
     generation: 0,
     activeScan: null,
     cancelling: false,
+    model: {},
   };
   const rank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4, UNSPECIFIED: 5 };
   const autoRules = ['TL-DEBUG-ENABLED', 'TL-PY-YAML', 'TL-TLS-VERIFY-OFF'];
+  const modelEngine = 'ai-code-scan';
+  const modelSource = 'threatlint-ai';
+  const SCANNING =
+    'Scanning the selected workspace. Coverage and engine status will appear with the results…';
+  const WAITING = 'Waiting for a free review slot...';
+  const checkStates = {
+    examined: 'examined',
+    notApplicable: 'not applicable',
+    notExamined: 'not examined',
+  };
   function node(tag, text, className) {
     const element = document.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -68,6 +79,63 @@
   function notifyEvidence() {
     document.dispatchEvent(new CustomEvent('threatlint:intelligence-updated'));
   }
+  /** A fix rescan never runs the model, so its result holds no model findings. */
+  function notRepeated(scan) {
+    return scan?.modelScan
+      ? ' The model code scan was not repeated; this result holds no model findings.'
+      : '';
+  }
+  /** The model scan's card: who answered, how many passes ran, and what each check says it covered. */
+  function modelCoverage(card, engine) {
+    card.append(
+      node(
+        'p',
+        `${engine.provenance?.provider || 'unrecorded'} · ${engine.provenance?.model || 'unrecorded'}`,
+        'micro subtle',
+      ),
+    );
+    if (engine.passes)
+      card.append(
+        node(
+          'p',
+          `Passes: ${engine.passes.completed ?? 'unknown'} of ${engine.passes.requested ?? 'unknown'} completed`,
+          'micro subtle',
+        ),
+      );
+    const checks = Array.isArray(engine.checks) ? engine.checks : [];
+    if (!checks.length) return;
+    // An unknown status is never read as covered.
+    const stated = check =>
+      Object.hasOwn(checkStates, check.status) ? check.status : 'notExamined';
+    const count = status => checks.filter(check => stated(check) === status).length;
+    card.append(
+      node(
+        'p',
+        `${count('examined')} examined, ${count('notApplicable')} not applicable, ${count('notExamined')} not examined (the model's own statement, not proof)`,
+        'micro subtle',
+      ),
+    );
+    const list = node('ul');
+    for (const check of checks) {
+      const item = node(
+        'li',
+        `${check.id} · ${checkStates[stated(check)]} · ${Number(check.findings) || 0} findings`,
+      );
+      item.dataset.status = stated(check);
+      list.append(item);
+    }
+    const coverage = node('details', undefined, 'platform-checks');
+    coverage.append(node('summary', `Coverage by check (${checks.length})`), list);
+    card.append(coverage);
+  }
+  /** What the model said about its own finding; empty for every other source. */
+  function modelMeta(finding) {
+    if (finding.source !== modelSource) return '';
+    const agreement = finding.agreement
+      ? ` · reported by ${finding.agreement.passes} of ${finding.agreement.of} passes`
+      : '';
+    return ` · check ${finding.check || 'unstated'} · model confidence ${finding.modelConfidence || 'UNSTATED'}${agreement}`;
+  }
   function render(scan) {
     state.scan = scan;
     const coverage = $('security-coverage');
@@ -77,11 +145,12 @@
       card.append(
         node(
           'strong',
-          `${engine.id}${engine.descriptor ? ` · ${engine.descriptor}` : ''} · ${engine.status}`,
+          `${engine.id === modelEngine ? 'Model code scan' : engine.id}${engine.descriptor ? ` · ${engine.descriptor}` : ''} · ${engine.status}`,
         ),
         node('p', engine.detail, 'small subtle'),
       );
-      if (engine.provenance) {
+      if (engine.id === modelEngine) modelCoverage(card, engine);
+      else if (engine.provenance) {
         card.append(
           node(
             'p',
@@ -144,7 +213,7 @@
       article.append(
         node(
           'p',
-          `${finding.path}:${finding.line} · ${finding.engine || finding.source || 'baseline'} · ${finding.category || 'analysis'}`,
+          `${finding.path}:${finding.line} · ${finding.engine || finding.source || 'baseline'} · ${finding.category || 'analysis'}${modelMeta(finding)}`,
           'micro subtle',
         ),
       );
@@ -216,6 +285,7 @@
     state.busy = true;
     controls();
     status('Checking the snapshot, applying the supported change and rescanning…');
+    const note = notRepeated(state.scan);
     try {
       const result = await request(
         `/api/security-scanner/fixes/${encodeURIComponent(plan.id)}/apply`,
@@ -225,7 +295,7 @@
       render(result.scan);
       notifyEvidence();
       status(
-        'Change applied and rescanned. Syntax validation passed; application tests have not run. Review the result before committing.',
+        `Change applied and rescanned. Syntax validation passed; application tests have not run. Review the result before committing.${note}`,
       );
       await loadHistory(generation);
       return result.scan;
@@ -245,6 +315,9 @@
       `/api/security-scanner/scans?sessionId=${encodeURIComponent(state.session.id)}`,
     );
     if (generation !== state.generation) return;
+    // A scan that still runs after a reload or a change of workspace is followed again, so that it can be cancelled.
+    const running = scans.find(scan => scan.status === 'running');
+    if (running && !state.activeScan && !state.busy) void resume(running.id, generation);
     $('security-history').replaceChildren();
     for (const scan of scans)
       $('security-history').append(
@@ -262,49 +335,82 @@
       );
   }
   async function poll(id, generation) {
+    let waiting = false;
     while (generation === state.generation) {
       const scan = await request(`/api/security-scanner/scans/${encodeURIComponent(id)}`);
       if (scan.status !== 'running') return scan;
+      if (generation === state.generation && !!scan.waiting !== waiting) {
+        waiting = !waiting;
+        if (!state.cancelling) status(waiting ? WAITING : SCANNING);
+      }
       await new Promise(resolve => setTimeout(resolve, 750));
     }
     return null;
   }
+  /** Follows a running scan to its end and shows its result; null when the workspace changed meanwhile. */
+  async function follow(id, generation) {
+    state.activeScan = id;
+    controls();
+    const scan = await poll(id, generation);
+    if (!scan || generation !== state.generation) return null;
+    state.activeScan = null;
+    state.cancelling = false;
+    controls();
+    if (['failed', 'cancelled'].includes(scan.status))
+      throw new Error(scan.error || `Scan ${scan.status}. No clean result is claimed.`);
+    render(scan);
+    notifyEvidence();
+    status(
+      `Scan finished · ${scan.findings.length} findings · ${scan.coverage?.status || 'unknown'} coverage. Start with the highest severity and check its evidence.`,
+    );
+    return scan;
+  }
+  /** follow() for a scan this page did not start now: one found running in the history. */
+  async function resume(id, generation) {
+    state.busy = true;
+    status(SCANNING);
+    try {
+      if (await follow(id, generation)) await loadHistory(generation);
+    } catch (error) {
+      if (generation === state.generation) status(error.message, true);
+    } finally {
+      if (generation === state.generation) {
+        state.busy = false;
+        state.activeScan = null;
+        state.cancelling = false;
+        controls();
+      }
+    }
+  }
   $('security-scan-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (!state.session || state.busy) return;
+    const modelScan = $('security-model-scan').checked;
+    if (modelScan && !(state.model.ready && state.model.settings?.provider)) {
+      status('Choose a model in Settings before running the model code scan.', true);
+      return;
+    }
     const generation = state.generation;
     const automatic = $('experience-mode').value === 'advanced' && $('security-auto-fix').checked;
     $('security-auto-fix').checked = false;
     state.busy = true;
     controls();
-    status(
-      'Scanning the selected workspace. Coverage and engine status will appear with the results…',
-    );
+    status(SCANNING);
     try {
       const engines = ['semgrep', 'trivy', 'mobsf'].filter(id => $(`security-${id}`)?.checked);
       const started = await request('/api/security-scanner/scans', {
         ...window.ThreatlintProfile?.startsFor?.(),
+        ...(modelScan ? { ...state.model.settings, modelScan: true } : {}),
         sessionId: state.session.id,
         engines,
       });
       if (generation !== state.generation) return;
-      state.activeScan = started.id;
-      controls();
-      let scan = await poll(started.id, generation);
-      if (!scan || generation !== state.generation) return;
-      state.activeScan = null;
-      state.cancelling = false;
-      controls();
-      if (['failed', 'cancelled'].includes(scan.status))
-        throw new Error(scan.error || `Scan ${scan.status}. No clean result is claimed.`);
-      render(scan);
-      notifyEvidence();
-      status(
-        `Scan finished · ${scan.findings.length} findings · ${scan.coverage?.status || 'unknown'} coverage. Start with the highest severity and check its evidence.`,
-      );
+      let scan = await follow(started.id, generation);
+      if (!scan) return;
       if (automatic && scan.policy?.localApplySupported === false)
         status(scan.policy.localApplyReason);
       if (automatic && scan.policy?.localApplySupported !== false) {
+        const note = notRepeated(scan);
         let count = 0;
         while (count < 12 && generation === state.generation) {
           const eligible = scan.findings.find(
@@ -325,7 +431,7 @@
         if (generation === state.generation)
           status(
             count
-              ? `${count} supported source change(s) applied and rescanned. Application tests have not run; review before committing.${count === 12 ? ' The 12-change limit was reached.' : ''}`
+              ? `${count} supported source change(s) applied and rescanned. Application tests have not run; review before committing.${count === 12 ? ' The 12-change limit was reached.' : ''}${note}`
               : 'Scan finished. No changes qualified for the automatic fix policy.',
           );
       }
@@ -360,6 +466,11 @@
   });
   document.addEventListener('threatlint:context', event => {
     state.reviewRunning = !!event.detail.running;
+    state.model = {
+      ready: !!event.detail.ready,
+      settings: event.detail.settings,
+      models: event.detail.models,
+    };
     if (event.detail.session?.id !== state.session?.id) {
       state.generation++;
       state.session = event.detail.session;
@@ -368,6 +479,7 @@
       state.activeScan = null;
       state.cancelling = false;
       $('security-auto-fix').checked = false;
+      $('security-model-scan').checked = false;
       $('security-findings').replaceChildren(
         node('p', 'Run a scan to see findings for this workspace.', 'subtle'),
       );

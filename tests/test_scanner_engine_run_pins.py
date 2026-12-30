@@ -16,8 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from threatlint import semgrep_engine, semgrep_platform, tls
-from threatlint.security_scanner import engines, mobile
+from threatlint import bedrock, foundry, model_providers, semgrep_engine, semgrep_platform, tls
+from threatlint.security_scanner import engines, mobile, snapshot
 from threatlint.security_scanner.cli import add_security_scanner_parser
 from threatlint.security_scanner.scan import scan_repository
 from threatlint.security_scanner.snapshot import ScannerCancelled, ScannerError
@@ -71,8 +71,10 @@ def _semgrep(monkeypatch, *, engine="oss", token="synthetic-sg-token", version="
     seen = {}
     selected = {"cli_version": version, "engine": engine, "descriptor": "synthetic descriptor"}
 
-    def status(**kwargs):
-        seen.update(kwargs)
+    def status(*, environment, token):
+        # The probes start Semgrep with this environment: the engine's own, without a model key.
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-model-key")
+        seen.update(environment="ANTHROPIC_API_KEY" in environment(), token=token)
         return selected
 
     def resolve():
@@ -117,7 +119,7 @@ def test_given_semgrep_when_run_then_argv_environment_and_provenance_are_exact(
         "SEMGREP_SEND_METRICS": "off",
         "SEMGREP_ENABLE_VERSION_CHECK": "0",
     }
-    assert seen == {"environment": tls.tool_env, "token": "synthetic-sg-token"}
+    assert seen == {"environment": False, "token": "synthetic-sg-token"}
     assert json.dumps(result.provenance) == json.dumps(
         {
             "engineVersion": "1.100.0",
@@ -390,6 +392,52 @@ def test_given_semgrep_settings_when_all_engines_run_then_only_semgrep_gets_them
         held = {key: call["env"][key] for key in settings if key in call["env"]}
         expected = {"SEMGREP_SEND_METRICS": "off", "SEMGREP_ENABLE_VERSION_CHECK": "0"}
         assert held == (expected if call["name"] == "semgrep" else {})
+
+
+# With --model-scan the scan process holds the model provider's key. The list is every key variable the
+# providers' own modules name, so model_providers.KEY_VARIABLES cannot fall behind them.
+MODEL_KEYS = sorted(
+    {
+        *(name for row in model_providers.REGISTRY.values() for name in row.key_envs),
+        *bedrock.KEY_ENV_NAMES,
+        *foundry.KEY_ENV_NAMES,
+        *foundry.CLAUDE_KEY_ENV_NAMES,
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "COPILOT_GITHUB_TOKEN",
+    }
+)
+
+
+@pytest.mark.parametrize("name", MODEL_KEYS)
+def test_given_a_model_key_in_the_scan_process_when_engines_and_git_start_then_none_receives_it(
+    monkeypatch, name
+):
+    monkeypatch.setattr(tls, "ca_bundle", lambda: None)
+    monkeypatch.setenv(name, "synthetic-model-key")
+    # Not model keys: Trivy reads GITHUB_TOKEN for its database downloads, and gh uses both.
+    monkeypatch.setenv("GH_TOKEN", "synthetic-gh-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-github-token")
+    started = {}
+
+    def run(argv, **options):
+        started.update(options)
+        return SimpleNamespace(returncode=0, stdout="main\n")
+
+    monkeypatch.setattr(snapshot.subprocess, "run", run)
+    assert snapshot.git(Path("."), "branch", "--show-current") == "main"
+    for environment in (
+        started["env"],
+        *(engines.engine_env(engine) for engine in engines.ENGINES),
+    ):
+        assert name not in environment
+        assert (environment["GH_TOKEN"], environment["GITHUB_TOKEN"]) == (
+            "synthetic-gh-token",
+            "synthetic-github-token",
+        )
+    # The model runners read the key from the process environment after the engines ran.
+    assert os.environ[name] == "synthetic-model-key"
 
 
 UNKNOWN_NAMES = ["bogus", "trivyy", "Semgrep", " trivy", "trivy ", "", "MOBSF", "mobsfscan"]
