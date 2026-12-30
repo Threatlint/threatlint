@@ -8,6 +8,7 @@
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const { describe, it } = require('node:test');
 const { createSourceManagers } = require('../lib/scm.cjs');
 const { SCM_CREDENTIALS_ENV } = require('../lib/scm-handoff.cjs');
@@ -127,6 +128,30 @@ describe('Feature: source control with the organization’s connection', () => {
     });
     const refused = await repositories();
     assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.deepEqual(await listed(here), []);
+  });
+
+  it('Scenario: Given a checkout whose files were removed after a scan, when Acme scans it again, then GitHub is asked with the saved token for this one fetch, and the person reads why it failed', async t => {
+    const here = await connected(t);
+    const { workbench, api } = here.harness;
+    const named = { organization: here.acme.id };
+    const tempDir = path.join(here.harness.root, 'threatlint-Ab12Cd');
+    const provenance = {
+      ...{ provider: 'github', repository: 'acme/shop', webUrl: 'https://github.com/acme/shop' },
+      ...{ branch: 'main', commit: 'a'.repeat(40) },
+    };
+    const opened = await here.harness.createWorkspace('api');
+    const { organization } = workbench.store.sessions.get(opened.sessionId);
+    const files = [path.join(tempDir, 'repo'), true, tempDir, organization, provenance];
+    const sessionId = workbench.store.create(...files);
+    here.served.length = 0;
+    const { id } = (await api('/api/security-scanner/scans', { sessionId, ...named })).body;
+    const scan = async () => (await api(`/api/security-scanner/scans/${id}`)).body;
+    await until(async () => (await scan()).status === 'failed', 'the scan to end');
+    assert.match((await scan()).error, /^acme\/shop cannot be fetched again: its source is not/);
+    assert.deepEqual(actions(here.served), [['open', 'checkout']]);
+    assert.ok(here.services.length > 0);
+    assert.ok(here.services.every(call => call.authorization === `Bearer ${MARKER}`));
     assert.deepEqual(await listed(here), []);
   });
 });

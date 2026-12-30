@@ -20,9 +20,10 @@ const { secretFromBody } = require('../secret-source.cjs');
 const EXAMPLES = path.join(__dirname, '../../examples');
 const expandHome = value => value.replace(/^~(?=\/|$)/, os.homedir());
 
+/** copies are those that ThreatLint made of repositories (repository-copies.cjs). */
 function registerWorkspaceRoutes(
   app,
-  { store, reports, build, integrations = {}, terminal, diskLimits },
+  { store, reports, build, integrations = {}, terminal, diskLimits, copies },
 ) {
   const credentialSources = integrations.credentialSources || catalog.credentialSources;
   // A hosted profile worker refuses Parameter Store references (secret-source.cjs).
@@ -265,7 +266,14 @@ function registerWorkspaceRoutes(
     }),
   );
 
-  app.get('/api/sessions', (_req, res) => res.json(workspaces.list()));
+  app.get('/api/sessions', (_req, res) =>
+    res.json(
+      workspaces.list().map(workspace => {
+        const { files = null, reason } = copies.state(sessions.get(workspace.id)) ?? {};
+        return { ...workspace, files, ...(reason ? { filesReason: reason } : {}) };
+      }),
+    ),
+  );
 
   // The repository path is chosen by the local user on purpose: this loopback runner reviews their own folders.
   app.post(
@@ -300,6 +308,16 @@ function registerWorkspaceRoutes(
         );
       }
       return { id: report.id };
+    }),
+  );
+
+  // A person asked for it and confirmed it: also a copy with changes goes. The workspace and its reports stay.
+  app.delete(
+    '/api/session/:id/files',
+    handle(async req => {
+      const session = sessionFor(req.params.id);
+      await copies.discard(session);
+      return { id: session.id };
     }),
   );
 

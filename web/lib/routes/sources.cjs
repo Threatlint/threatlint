@@ -6,8 +6,10 @@ const { SOURCE_MANAGER_CAPABILITIES } = require('../scm.cjs');
 const { handle, HttpError } = require('../http.cjs');
 const githubAppModule = require('../github-app.cjs');
 const { githubEndpoints } = require('../github-endpoints.cjs');
-const { createSavedSourceActivator } = require('../saved-sources.cjs');
+const { DiskLimitError } = require('../disk-limits.cjs');
+const { createSavedSourceActivator, connectInput } = require('../saved-sources.cjs');
 const { activationInput, activationAuth } = require('../connection-activation.cjs');
+const { sameScope } = require('../work-scope.cjs');
 
 // A failed saved connection is retried at most this often, so a bad credential does not hit the provider on every refresh.
 const SAVED_RETRY_MS = 60_000;
@@ -104,6 +106,13 @@ const SAVED_TOKEN_COMMANDS = Object.freeze({
  * openOrganization() is the id of the open organization, or null, and organizationSources() its source
  * connections ({ id, enabled, revision }). activateShared(organization, input, { renew, revision }) connects one
  * of them; its session lasts while that organization is open and the connection is as it was then.
+ *
+ * restore(session, { work, tempDir, signal }) fetches the repository of an earlier checkout into tempDir again, for
+ * repository-copies.cjs alone, and answers false when its commit is no longer on the server. A connection serves only
+ * when it finds the repository under the same name and web address. savedInputs({ provider, work }) are the saved
+ * connections that may serve (checkoutInputs() or handedInputs()): each is connected for this one fetch, unlisted, so
+ * nobody else can use it, and dropUnused() ends it with the fetch when another scope was opened.
+ * organizationName(id) names an organization in what a person reads, or answers null.
  */
 function registerSourceRoutes(
   app,
@@ -115,6 +124,8 @@ function registerSourceRoutes(
     ownSources = () => true,
     openOrganization = () => null,
     organizationSources = async () => [],
+    savedInputs = async () => [],
+    organizationName = () => null,
   },
 ) {
   const cli = (...args) =>
@@ -381,7 +392,10 @@ function registerSourceRoutes(
     // Also when an organization was opened meanwhile.
     dropUnused();
   }
+  /** By the id of a connection that serves one restore(): the scope it was made for. */
+  const once = new Map();
   function dropUnused() {
+    for (const [id, started] of once) if (!sameScope(started, store.scope())) scm.disconnect(id);
     forgetShared((_id, { organization }) => organization !== openOrganization());
     if (ownSources()) return;
     dropAppConnection();
@@ -600,6 +614,100 @@ function registerSourceRoutes(
     handle(req => checkout(req.body), { status: 201, fallback: 'Checkout failed' }),
   );
 
+  /** What was started for one organization, or for the person's own work, is fetched only while that is open. */
+  function requireOpen(session, started) {
+    const now = store.scope();
+    if (sameScope(session.organization, started) && sameScope(started, now)) return;
+    const named = (scope, unnamed) => organizationName(scope.org) || unnamed;
+    const open = now ? `${named(now, 'another organization')} is open` : 'no organization is open';
+    const wanted = session.organization
+      ? `Open ${named(session.organization, 'its organization')}`
+      : 'Close the organization';
+    throw Object.assign(
+      new HttpError(
+        `The files of ${session.provenance.repository} cannot be fetched again while ${open}. ${wanted}, then start this again.`,
+        409,
+      ),
+      { code: 'organization_changed' },
+    );
+  }
+  async function repositoryIn(id, { repository, webUrl }, signal, page = 1) {
+    signal?.throwIfAborted();
+    const found = await scm.repositories(id, { search: repository.slice(0, 200), page });
+    const match = found.repositories.find(
+      item => item.fullName === repository && item.webUrl === webUrl,
+    );
+    if (match || !found.hasMore) return match;
+    return repositoryIn(id, { repository, webUrl }, signal, page + 1);
+  }
+  async function restore(session, { work: started, tempDir, signal }) {
+    const { provenance } = session;
+    const { provider, repository, branch, commit } = provenance;
+    const tried = new Set();
+    let failure = null;
+    /** What a connection answers, or null when it does not have the repository or cannot be used. */
+    async function from(connection) {
+      requireOpen(session, started);
+      try {
+        const id = await connection();
+        const match = await repositoryIn(id, provenance, signal);
+        if (!match) return null;
+        const asked = { repositoryId: match.id, branch, commit, tempDir, signal };
+        return { there: await scm.restore(id, asked) };
+      } catch (error) {
+        if (signal?.aborted || error instanceof DiskLimitError) throw error;
+        requireOpen(session, started);
+        failure = error;
+        return null;
+      }
+    }
+    async function live() {
+      const serving = scm.list().filter(item => item.provider === provider && !tried.has(item.id));
+      for (const { id } of serving) {
+        tried.add(id);
+        const found = await from(() => currentConnection(id));
+        if (found) return found;
+      }
+      return null;
+    }
+    async function saved() {
+      requireOpen(session, started);
+      for (const open of await savedInputs({ provider, work: started })) {
+        let id;
+        try {
+          const found = await from(async () => {
+            ({ id } = await scm.connect(connectInput(await open()), { unlisted: true }));
+            once.set(id, started);
+            requireOpen(session, started);
+            return id;
+          });
+          if (found) return found;
+        } finally {
+          once.delete(id);
+          if (id) scm.disconnect(id);
+        }
+      }
+      return null;
+    }
+    let found = await live();
+    if (!found) {
+      await list(); // connects what is saved on this computer
+      found = (await live()) ?? (await saved());
+    }
+    if (found) return found.there;
+    const explained =
+      failure?.name === 'SourceManagerError' &&
+      !['SCM_AUTHORIZATION_FAILED', 'SCM_CONNECTION_NOT_FOUND'].includes(failure.code);
+    if (explained) throw failure;
+    throw Object.assign(
+      new HttpError(
+        `${repository} cannot be fetched again: its source is not connected. Connect it again under Settings → Integrations.`,
+        412,
+      ),
+      { code: 'source_not_connected' },
+    );
+  }
+
   // Both transports share saved-source activation, credential rotation, discovery scoping,
   // and checkout provenance. Never hand MCP the raw manager and bypass these checks.
   const facade = {
@@ -615,6 +723,8 @@ function registerSourceRoutes(
   };
   // For the server's own route alone: MCP and the page name a saved connection, never its input.
   Object.defineProperty(facade, 'activateShared', { enumerable: false, value: activateShared });
+  // For repository-copies.cjs alone: no route and no MCP tool names the folder that a repository is fetched into.
+  Object.defineProperty(facade, 'restore', { enumerable: false, value: restore });
   // Host-internal and non-enumerable, so spreading or serializing the facade never carries it. It refreshes
   // saved credentials exactly like discovery, then returns the token for a local child-process environment only.
   Object.defineProperty(facade, 'credentialFor', {

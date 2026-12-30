@@ -3,6 +3,7 @@
 /**
  * Session-scoped scans and server-owned fix plans. The client never supplies source edits. A scan
  * belongs to the organization that was open when it started (work-scope.cjs) and is found only there.
+ * copies (repository-copies.cjs) gets the files of a workspace again when they are away.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -14,6 +15,7 @@ const { OWN_WORK, sameScope } = require('./work-scope.cjs');
 const { requireRepository } = require('./working-copies.cjs');
 const { discardFolder } = require('./remove-folder.cjs');
 const { folderKey } = require('./repo-store.cjs');
+const { NO_COPIES } = require('./repository-copies.cjs');
 
 const LIMIT = 25;
 const FIX_RULES = new Set(['TL-DEBUG-ENABLED', 'TL-PY-YAML', 'TL-TLS-VERIFY-OFF']);
@@ -28,6 +30,7 @@ function createSecurityScanner({
   onScanComplete = () => {},
   isSessionBusy = () => false,
   work = OWN_WORK,
+  copies = NO_COPIES,
 }) {
   const scans = new Map();
   const plans = new Map();
@@ -41,9 +44,10 @@ function createSecurityScanner({
     if (!session || !sameScope(session.organization, organization))
       throw new HttpError('Session not found', 404);
     requireRepository(session, 'scan it');
+    if (!copies.available(session))
+      throw new HttpError('The folder of this workspace does not exist', 404);
     return session;
   }
-  const repoFor = session => fs.realpathSync(session.repoPath);
   const checkIdle = session => {
     if (closed) throw new HttpError('Security scanner is closing', 503);
     if (active.has(folderKey(session.repoPath)) || isSessionBusy(session.id))
@@ -99,6 +103,32 @@ function createSecurityScanner({
     );
     return promise;
   }
+  /**
+   * Runs action(repo, signal) as the only work on the folder of the workspace, with its files there. cancel() finds
+   * the controller by its id.
+   */
+  async function onRepository(
+    session,
+    organization,
+    { id = crypto.randomUUID(), controller = new AbortController(), scan },
+    action,
+  ) {
+    const { signal } = controller;
+    const key = folderKey(session.repoPath);
+    active.add(key);
+    controllers.set(id, controller);
+    const ended = work.track(organization, () => controller.abort());
+    let release = () => {};
+    try {
+      release = await copies.use(session, { scan, signal, work: organization });
+      return await action(fs.realpathSync(session.repoPath), signal);
+    } finally {
+      ended();
+      active.delete(key);
+      controllers.delete(id);
+      release();
+    }
+  }
   /** The limit counts one scope at a time: work in one organization never pushes out another's scans. */
   function trim(organization) {
     const kept = [...scans.values()].filter(scan => sameScope(scan.organization, organization));
@@ -132,7 +162,6 @@ function createSecurityScanner({
       throw new HttpError('Three scans are already running', 429);
     const id = crypto.randomUUID();
     const controller = new AbortController();
-    const repo = repoFor(session);
     const scan = {
       id,
       sessionId: session.id,
@@ -145,33 +174,21 @@ function createSecurityScanner({
       ...(organization ? { organization } : {}),
     };
     scans.set(id, scan);
-    controllers.set(id, controller);
-    active.add(repo);
     trim(organization);
-    const ended = work.track(organization, () => controller.abort());
+    const run = async (repo, signal) => {
+      const args = ['scan', '--repo', repo, ...engineArgs(scan.requestedEngines)];
+      Object.assign(scan, await invoke(args, undefined, signal, session));
+      await completed(scan, session);
+    };
     void track(
-      (async () => {
-        try {
-          Object.assign(
-            scan,
-            await invoke(
-              ['scan', '--repo', repo, ...engineArgs(scan.requestedEngines)],
-              undefined,
-              controller.signal,
-              session,
-            ),
-          );
-          await completed(scan, session);
-        } catch (error) {
+      onRepository(session, organization, { id, controller, scan: true }, run)
+        .catch(error => {
           scan.status = controller.signal.aborted ? 'cancelled' : 'failed';
           scan.error = error.message;
-        } finally {
-          ended();
+        })
+        .finally(() => {
           scan.finishedAt = Date.now();
-          controllers.delete(id);
-          active.delete(repo);
-        }
-      })(),
+        }),
     );
     return { id };
   }
@@ -182,29 +199,19 @@ function createSecurityScanner({
     checkIdle(session);
     if (!['completed', 'partial'].includes(scan.status))
       throw new HttpError('Wait for a completed scan before proposing a fix');
-    const repo = repoFor(session);
-    if (scan.binding?.repository !== repo)
-      throw new HttpError('The session repository changed; scan again', 409);
-    active.add(repo);
-    const controller = new AbortController();
-    const operationId = crypto.randomUUID();
-    controllers.set(operationId, controller);
-    const ended = work.track(organization, () => controller.abort());
-    try {
+    return onRepository(session, organization, {}, async (repo, signal) => {
+      if (scan.binding?.repository !== repo)
+        throw new HttpError('The session repository changed; scan again', 409);
       const plan = await invoke(
         ['propose'],
         { scan: shown(scan), findingId: body.findingId },
-        controller.signal,
+        signal,
       );
       const planId = crypto.randomUUID();
       plans.set(planId, { plan, scanId: id, sessionId: session.id, createdAt: Date.now() });
       while (plans.size > 100) plans.delete(plans.keys().next().value);
       return { ...copy(plan), id: planId, scanId: id, sessionId: session.id };
-    } finally {
-      ended();
-      active.delete(repo);
-      controllers.delete(operationId);
-    }
+    });
   }
   async function apply(id, body = {}) {
     const organization = work.start();
@@ -221,9 +228,6 @@ function createSecurityScanner({
       );
     const session = sessionFor(record.sessionId, organization);
     checkIdle(session);
-    const repo = repoFor(session);
-    if (record.plan.binding.repository !== repo)
-      throw new HttpError('The session repository changed; scan again', 409);
     // Auto-apply opt-in is explicit, narrow, and recorded. No global enablement or implied permission.
     const policy = body.policy;
     const auto =
@@ -234,12 +238,10 @@ function createSecurityScanner({
       policy.rules.includes(record.plan.ruleId);
     if (body.confirm !== true && !auto)
       throw new HttpError('Review and confirm the proposed edit before applying');
-    active.add(repo);
     const controller = new AbortController();
-    const operationId = crypto.randomUUID();
-    controllers.set(operationId, controller);
-    const ended = work.track(organization, () => controller.abort());
-    try {
+    return onRepository(session, organization, { controller }, async (repo, signal) => {
+      if (record.plan.binding.repository !== repo)
+        throw new HttpError('The session repository changed; scan again', 409);
       const previous = scans.get(record.scanId);
       const result = await invoke(
         [
@@ -248,7 +250,7 @@ function createSecurityScanner({
           ...engineArgs(previous.requestedEngines || []),
         ],
         { plan: record.plan, policy: auto ? policy : undefined },
-        controller.signal,
+        signal,
         session,
       );
       const scanId = crypto.randomUUID();
@@ -267,17 +269,13 @@ function createSecurityScanner({
       trim(organization);
       await completed(scan, session);
       return { ...result, scan: shown(scan), scanId };
-    } catch (error) {
+    }).catch(error => {
       if (controller.signal.aborted)
         throw new HttpError(
           'Fix interrupted; inspect repository content and rescan before retrying. No completed validation is claimed.',
         );
       throw error;
-    } finally {
-      ended();
-      active.delete(repo);
-      controllers.delete(operationId);
-    }
+    });
   }
   return {
     start,

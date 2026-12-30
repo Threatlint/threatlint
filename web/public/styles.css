@@ -339,6 +339,12 @@
     font-size: 11px;
     color: var(--subtle);
   }
+  .session-files {
+    padding: 0 7px 9px;
+  }
+  .session-files p {
+    margin: 0;
+  }
   .sidebar-bottom {
     margin-top: auto;
     padding-top: 20px;

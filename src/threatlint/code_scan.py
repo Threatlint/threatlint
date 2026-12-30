@@ -15,6 +15,9 @@ What this module checks, and what it does not:
   the model gave; a quote that is not in the file rejects the finding. Rejections are counted, never listed.
 - `--passes N` runs N independent passes over the same snapshot, and each finding records how many passes
   reported it. Agreement is a triage signal, not proof: passes of one model can repeat one mistake.
+- The model is told which checks to examine (`code_scan_checks.CHECKS`, or the ones `--check` names) and says in
+  its reply which it examined. The engine card records that per check, and a scan with a check no pass says it
+  examined is partial. "Examined" is the model's own statement, never proof that the code has no such flaw.
 - Nothing is executed or applied, and no exploitability is claimed. A quote match proves only that the code exists.
 """
 
@@ -29,6 +32,7 @@ from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
+from threatlint.code_scan_checks import CHECKS, OTHER, Check, for_cwes, guidance, select
 from threatlint.security_scanner.normalize import MAX_FINDINGS, SEVERITIES, finding, sort_findings
 from threatlint.security_scanner.snapshot import ScannerError, git, snapshot
 
@@ -45,6 +49,7 @@ MAX_OUTPUT_CHARS = 2_000_000
 LINE_WINDOW = 3
 CATEGORIES = ("sast", "secrets", "iac", "sca")
 MODEL_CONFIDENCE = ("CONFIRMED", "PLAUSIBLE", "THEORETICAL")
+NOT_EXAMINED = "notExamined"
 FAIL_ON = ("critical", "high", "medium", "low", "none")
 DEFAULT_OUTPUT = "threatlint-code-scan.json"
 DOCS = "docs/code-scanning.md"
@@ -55,7 +60,7 @@ NO_BLOCK = (
 )
 MODEL_RUN_FAILED = "Model run failed; see the terminal output for the provider's error."
 
-SYSTEM_PROMPT = """You are Threatlint's code scanner: a senior application security engineer reading a \
+_PROMPT_HEAD = """You are Threatlint's code scanner: a senior application security engineer reading a \
 repository to find security vulnerabilities. Deterministic scanners may already run on this code. Your value \
 is what rules miss: data flows across files and functions, missing or inconsistent authorization, business-logic \
 flaws, unsafe trust in client or upstream data, injection through indirect paths, insecure defaults, and misuse of \
@@ -78,7 +83,18 @@ and the trust boundaries they cross.
 2. Follow untrusted input to sensitive sinks and check the controls on the way.
 3. Check authentication and authorization on every privileged operation, not only the first one you find.
 4. Prefer depth on reachable code over breadth on dead code, tests and examples.
+"""
 
+_PROMPT_CHECKS = """
+## Checks
+
+Examine the code for every check below. An id that starts with `broad-` is a sweep of a whole domain, including \
+weaknesses that no other check names; every other id is one weakness to trace in depth. The checks do not limit \
+what you report: report any other vulnerability you find as well, with the check `other`.
+
+"""
+
+_PROMPT_TAIL = """
 ## Output
 
 When you have finished, end your reply with exactly one fenced block labelled `threatlint-findings` holding a \
@@ -94,19 +110,36 @@ JSON object, and write nothing after it:
     "severity": "CRITICAL | HIGH | MEDIUM | LOW",
     "confidence": "CONFIRMED | PLAUSIBLE | THEORETICAL",
     "category": "sast | secrets | iac | sca",
+    "check": "the id of the check this finding belongs to, or other",
     "cwe": ["CWE-89"],
     "impact": "What an attacker gains, and how their input reaches this code",
     "recommendation": "The smallest change that removes the flaw"
   }
-]}
+],
+ "checks": {"id of a check": "examined | not-applicable | not-examined"}}
 ```
 
 `path` is relative to the repository root, with forward slashes. Copy `quote` exactly from the file: a finding \
 whose quote is not in the file is discarded. Report each distinct flaw once, at the line where the fix belongs. \
-Never print a secret in full: quote its line with the secret replaced by [redacted]. If you find nothing, end \
-with {"findings": []}."""
+When the flaw is a missing control, quote the existing line that lacks it: the route, the call, or the cookie, \
+parser or client set-up. Never print a secret in full: quote its line with the secret replaced by [redacted]. Give each finding the id \
+of the most specific check it belongs to. In `checks`, name every check listed above once: `examined` only when \
+you read the code that check concerns, `not-applicable` when the code you were asked to scan has nothing it could apply to, and \
+`not-examined` when you did not get to it. If you find nothing, the findings list is empty and `checks` is still \
+complete."""
 
-PROMPT_DIGEST = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:16]
+
+def system_prompt(checks: Sequence[Check] = CHECKS) -> str:
+    """The scanner's instructions, with one guidance entry per check to examine."""
+    return _PROMPT_HEAD + _PROMPT_CHECKS + guidance(checks) + "\n" + _PROMPT_TAIL
+
+
+def prompt_digest(prompt: str) -> str:
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16]
+
+
+SYSTEM_PROMPT = system_prompt()
+PROMPT_DIGEST = prompt_digest(SYSTEM_PROMPT)
 
 LIMITATIONS = (
     "Model-driven and non-deterministic: another run over the same code can report different findings, lines "
@@ -114,6 +147,8 @@ LIMITATIONS = (
     "Only findings that quote code found in a scanned file are kept; a quote match is not exploit proof.",
     "Agreement across passes is a triage signal, not proof; passes of one model can repeat one mistake.",
     "No findings means the model reported nothing it could quote; it is not a security approval.",
+    "A check marked examined is the model's own statement that it read the code that check concerns; it is not "
+    "proof that the code has no such flaw.",
 )
 
 _LEVEL = {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning"}
@@ -158,8 +193,9 @@ def user_message(repo_root: str, scope: Sequence[str], focus: str, number: int, 
     return "\n".join(lines)
 
 
-def parse_findings(output: str) -> list:
-    """The findings list from the last threatlint-findings block (or, failing that, a JSON block shaped like one)."""
+def parse_reply(output: str) -> tuple[list, dict]:
+    """(findings, checks) from the last threatlint-findings block (or, failing that, a JSON block shaped like
+    one). checks is what the model said about each check, as it wrote it; {} when it said nothing."""
     text = str(output or "")[-MAX_OUTPUT_CHARS:]
     blocks = _BLOCK.findall(text)
     labelled = [body for label, body in blocks if label == FENCE]
@@ -174,12 +210,18 @@ def parse_findings(output: str) -> list:
                 raise CodeScanError("The model's findings block is not valid JSON") from None
             continue
         if isinstance(payload, dict) and isinstance(payload.get("findings"), list):
-            return payload["findings"]
+            stated = payload.get("checks")
+            return payload["findings"], stated if isinstance(stated, dict) else {}
         if labelled and isinstance(payload, list):
-            return payload
+            return payload, {}
         if labelled:
             raise CodeScanError("The model's findings block has no findings list")
     raise CodeScanError(NO_BLOCK)
+
+
+def parse_findings(output: str) -> list:
+    """The findings list of parse_reply."""
+    return parse_reply(output)[0]
 
 
 def _normal(text: object) -> str:
@@ -241,7 +283,17 @@ def _cwes(raw: object) -> list[str]:
     return found[:5]
 
 
-def verify(entry: object, files: dict[str, bytes], repo_root: str) -> tuple[dict | None, str]:
+def _check_id(raw: object, cwe: Sequence[str], checks: Sequence[Check]) -> str:
+    """The check a finding belongs to: the one the model named, else the one its CWEs name, else OTHER."""
+    named = str(raw or "").strip().lower()
+    if named == OTHER or any(check.id == named for check in checks):
+        return named
+    return for_cwes(cwe, checks) or OTHER
+
+
+def verify(
+    entry: object, files: dict[str, bytes], repo_root: str, checks: Sequence[Check] = CHECKS
+) -> tuple[dict | None, str]:
     """(finding, "") for a reported finding whose quote is in a scanned file, else (None, rejection reason)."""
     if not isinstance(entry, dict):
         return None, "invalid"
@@ -282,6 +334,7 @@ def verify(entry: object, files: dict[str, bytes], repo_root: str) -> tuple[dict
         confidence=CONFIDENCE,
     )
     item["deterministic"] = False
+    item["check"] = _check_id(entry.get("check"), cwe, checks)
     item["modelConfidence"] = confidence if confidence in MODEL_CONFIDENCE else "UNSTATED"
     item["evidence"][0]["verification"] = "quote-matched"
     return item, ""
@@ -331,6 +384,45 @@ def _scope(paths: Sequence[str], files: dict[str, bytes], repo_root: str) -> lis
     return scope
 
 
+def _stated(said: dict) -> dict[str, str]:
+    """What one pass said about each check, by check id: "examined", "notapplicable" or anything else."""
+    return {
+        str(key).strip().lower(): re.sub(r"[\s_-]", "", value.lower())
+        for key, value in list(said.items())[: 4 * len(CHECKS)]
+        if isinstance(value, str)
+    }
+
+
+def _check_cards(
+    selected: Sequence[Check], stated: Sequence[dict], findings: Sequence[dict]
+) -> list[dict]:
+    """One card per check: what the completed passes said about it and how many findings it has.
+
+    Only a pass's own statement counts: a finding filed under a check does not make it examined. The check is
+    examined when any pass said so, else notApplicable when any pass said so, else notExamined.
+    """
+    said = [_stated(states) for states in stated]
+    cards = []
+    for check in selected:
+        states = [states.get(check.id) for states in said]
+        examined = states.count("examined")
+        if examined:
+            status = "examined"
+        elif "notapplicable" in states:
+            status = "notApplicable"
+        else:
+            status = NOT_EXAMINED
+        cards.append(
+            {
+                "id": check.id,
+                "status": status,
+                "passes": examined,
+                "findings": sum(item["check"] == check.id for item in findings),
+            }
+        )
+    return cards
+
+
 def _summary(findings: list[dict]) -> dict:
     return {
         severity: sum(item["severity"] == severity for item in findings) for severity in SEVERITIES
@@ -344,6 +436,7 @@ def scan(
     passes: int = 1,
     paths: Sequence[str] = (),
     focus: str = "",
+    checks: Sequence[str] = (),
     provenance: dict | None = None,
     on_failure: Callable[[int, Exception], None] | None = None,
 ) -> dict:
@@ -351,8 +444,13 @@ def scan(
 
     run_pass(system_prompt, user_message) returns the model's reply; a RuntimeError or a CodeScanError fails that
     pass alone. on_failure(pass_number, error) sees each failure, whose message may be the provider's own; the
-    result stores only fixed messages.
+    result stores only fixed messages. checks names the checks to examine (all of them when empty).
     """
+    try:
+        selected = select(checks)
+    except ValueError as exc:
+        raise CodeScanError(str(exc)) from None
+    prompt = system_prompt(selected)
     if isinstance(passes, bool) or not isinstance(passes, int) or not 1 <= passes <= MAX_PASSES:
         raise CodeScanError(f"--passes must be between 1 and {MAX_PASSES}")
     binding, files, coverage = snapshot(repository)
@@ -368,12 +466,13 @@ def scan(
         raise CodeScanError("No supported source files to scan")
     rejected = {"outsideScope": 0, "quoteNotFound": 0, "invalid": 0}
     reported: list[list[dict]] = []
+    stated: list[dict] = []
     failures: list[str] = []
     truncated = False
     for number in range(1, passes + 1):
         try:
-            raw = parse_findings(
-                run_pass(SYSTEM_PROMPT, user_message(repo_root, scope, focus, number, passes))
+            raw, said = parse_reply(
+                run_pass(prompt, user_message(repo_root, scope, focus, number, passes))
             )
         except (CodeScanError, RuntimeError) as exc:
             failures.append(str(exc) if isinstance(exc, CodeScanError) else MODEL_RUN_FAILED)
@@ -384,22 +483,33 @@ def scan(
             truncated, raw = True, raw[:MAX_REPORTED]
         kept = []
         for entry in raw:
-            item, reason = verify(entry, files, repo_root)
+            item, reason = verify(entry, files, repo_root, selected)
             if item is None:
                 rejected[reason] += 1
             else:
                 kept.append(item)
         reported.append(kept)
+        stated.append(said)
     completed = len(reported)
     findings = sort_findings(cluster(reported, completed))
     limit_reached = len(findings) > MAX_FINDINGS
     findings = findings[:MAX_FINDINGS]
+    cards = _check_cards(selected, stated, findings)
+    missed = [card["id"] for card in cards if card["status"] == NOT_EXAMINED]
+    unexamined = (
+        f"No model pass examined {len(missed)} of {len(cards)} checks ({', '.join(missed)}); no clean result "
+        "is claimed for them."
+    )
     if not completed:
         status = "failed"
         detail = "No model pass returned a usable findings block; no clean result is claimed."
     elif failures or truncated or limit_reached:
         status = "partial"
         detail = "Some model passes failed or exceeded the findings budget; no clean result is claimed for them."
+        if missed:
+            detail += " " + unexamined
+    elif missed:
+        status, detail = "partial", unexamined
     else:
         status = "completed"
         detail = (
@@ -417,13 +527,14 @@ def scan(
         "detail": detail,
         "passes": {"requested": passes, "completed": completed},
         "rejected": rejected,
+        "checks": cards,
         "failures": sorted(set(failures)),
         "observedAt": observed,
         "provenance": {
             "provider": "unrecorded",
             "model": "unrecorded",
             **(provenance or {}),
-            "promptDigest": PROMPT_DIGEST,
+            "promptDigest": prompt_digest(prompt),
         },
     }
     coverage.update(
@@ -576,7 +687,7 @@ def to_sarif(result: dict) -> dict:
                 "confidence": item.get("confidence"),
                 "deterministic": item.get("deterministic", True),
             }
-            for key in ("modelConfidence", "agreement", "corroboratedBy"):
+            for key in ("check", "modelConfidence", "agreement", "corroboratedBy"):
                 if key in item:
                     properties[key] = item[key]
             results.append(
@@ -669,6 +780,18 @@ def add_code_scan_parser(
         help="Weaknesses or components to prioritise, for example 'authorization, SSRF'",
     )
     parser.add_argument(
+        "--check",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="Examine only this check; repeat for more (default: every check, see --list-checks)",
+    )
+    parser.add_argument(
+        "--list-checks",
+        action="store_true",
+        help="List the checks a scan examines, with their CWEs, and exit",
+    )
+    parser.add_argument(
         "--merge",
         metavar="SCAN_JSON",
         help="Add the findings to this `threatlint security-scanner scan` JSON result",
@@ -707,8 +830,18 @@ def cmd_code_scan(args: argparse.Namespace, connect: Connect) -> int:
     or provider-resolution code."""
     from threatlint.terminal import _bold, _green, _red, _yellow
 
+    if args.list_checks:
+        width = max(len(check.id) for check in CHECKS)
+        for check in CHECKS:
+            print(f"{check.id:<{width}}  {check.title} ({', '.join(check.cwe)})")
+        return 0
     if not 1 <= args.passes <= MAX_PASSES:
         print(_red(f"ERROR: --passes must be between 1 and {MAX_PASSES}."))
+        return 1
+    try:
+        selected = select(args.check)
+    except ValueError as exc:
+        print(_red(f"ERROR: {exc}"))
         return 1
     base = None
     if args.merge:
@@ -736,6 +869,7 @@ def cmd_code_scan(args: argparse.Namespace, connect: Connect) -> int:
     if args.paths:
         print(f"  Scope     : {', '.join(args.paths)}")
     print(f"  Passes    : {args.passes}")
+    print(f"  Checks    : {len(selected)} of {len(CHECKS)}")
     print(
         _yellow(
             "  Model-driven and non-deterministic: another run can report different findings.\n"
@@ -764,6 +898,7 @@ def cmd_code_scan(args: argparse.Namespace, connect: Connect) -> int:
             passes=args.passes,
             paths=args.paths,
             focus=args.focus,
+            checks=args.check,
             provenance=provenance,
             on_failure=failed,
         )
@@ -799,6 +934,12 @@ def cmd_code_scan(args: argparse.Namespace, connect: Connect) -> int:
         line += f"; {engine['novel']} not reported by the merged scanners"
     colour = {"completed": _green, "partial": _yellow}.get(engine["status"], _red)
     print(colour(("✓ " if engine["status"] != "failed" else "✗ ") + line))
+    if engine["status"] != "failed":
+        states = [card["status"] for card in engine["checks"]]
+        print(
+            f"  Checks: {states.count('examined')} examined, {states.count('notApplicable')} not applicable, "
+            f"{states.count(NOT_EXAMINED)} not examined (the model's own statement, not proof)"
+        )
     if engine["status"] == "failed":
         print(_red(f"  {engine['detail']}"))
         for message in engine["failures"]:

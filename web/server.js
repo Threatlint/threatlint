@@ -12,6 +12,7 @@ const express = require('express');
 const http = require('node:http');
 const { createStore } = require('./lib/store.cjs');
 const { createDiskLimits, profileBudget } = require('./lib/disk-limits.cjs');
+const { createRepositoryCopies } = require('./lib/repository-copies.cjs');
 const { createSourceManagers } = require('./lib/scm.cjs');
 const { createRuntimeScanner } = require('./lib/runtime.cjs');
 const { createDashboardStore } = require('./lib/metrics.cjs');
@@ -70,8 +71,18 @@ const {
   registerOrganizationIntegrationRoutes,
 } = require('./lib/routes/organization-integrations.cjs');
 const { createSavedSourceActivator } = require('./lib/saved-sources.cjs');
-const { activationInput, activationAuth } = require('./lib/connection-activation.cjs');
-const { scmHandoff, azureOrganizations, handoffFor, NO_HANDOFF } = require('./lib/scm-handoff.cjs');
+const {
+  activationInput,
+  activationAuth,
+  checkoutInputs,
+} = require('./lib/connection-activation.cjs');
+const {
+  scmHandoff,
+  azureOrganizations,
+  handedInputs,
+  handoffFor,
+  NO_HANDOFF,
+} = require('./lib/scm-handoff.cjs');
 const { privateHostsAllowed } = require('./lib/pinned-https.cjs');
 const { sealSecretsAtStart } = require('./lib/seal-at-start.cjs');
 const { createSecurityScanner } = require('./lib/security-scanner.cjs');
@@ -176,17 +187,30 @@ function createWorkbench(options = {}) {
   const shownReports = work.reports(reports);
   // One for everything here that clones or checks out. Only a server that people share gives a profile a budget.
   const diskLimits =
-    options.diskLimits || createDiskLimits({ budget: host.handOff ? profileBudget() : null });
+    options.diskLimits ||
+    createDiskLimits({
+      budget: host.handOff ? profileBudget() : null,
+      makeRoom: asked => copies.makeRoom(asked),
+    });
+  // One for all that uses the files of a workspace: a clone goes after its last scan and comes back when it is needed.
+  const copies = createRepositoryCopies({
+    store,
+    diskLimits,
+    restoreSource: (...asked) => sources.restore(...asked),
+    lookup: options.integrations?.lookup,
+    execFile: options.integrations?.execFile,
+  });
   const scm = options.sourceManagers || createSourceManagers({ diskLimits });
   const activateSavedSource = createSavedSourceActivator(scm);
   const resolveSource = require('./lib/source-context.cjs').createSourceResolver({ scm, store });
   const runtime = createScopedRuntime(
     require('./lib/runtime-sandbox.cjs').createSandboxRuntime({
       live: options.runtimeScanner || createRuntimeScanner(),
-      store: shownStore,
+      store,
       resolveSource,
       spawnImpl: options.integrations?.runtimeSpawn,
       diskLimits,
+      copies,
     }),
     { work },
   );
@@ -223,6 +247,7 @@ function createWorkbench(options = {}) {
     ownTrackers: () => !work.current(),
     trackerConnections: asked => trackerConnections(asked),
     organizationModel,
+    copies,
   });
   securityScanner = createSecurityScanner({
     store,
@@ -232,6 +257,7 @@ function createWorkbench(options = {}) {
     onScanComplete: (scan, session) =>
       intelligence.ledgerOf(scan.organization).ingest(ingestionFromScan(scan, session)),
     work,
+    copies,
   });
   const conversations = createConversations({
     store: shownStore,
@@ -240,6 +266,7 @@ function createWorkbench(options = {}) {
     override: options.runProvider,
     work,
     organizationModel,
+    copies,
   });
   // Every review set, whatever its kind, and every MCP scanner job take one pool of review slots and one set of
   // record claims: the Workbench never runs more reviews than its slots, and a record is reviewed once. Every
@@ -262,6 +289,7 @@ function createWorkbench(options = {}) {
     manualWrites,
     work,
     organizationModel,
+    copies,
   });
   // Every saved report in this store, for the Findings page and Report library (the web gateway
   // serves those paths itself and pulls each profile's reports through /internal/library/*).
@@ -458,6 +486,7 @@ function createWorkbench(options = {}) {
     reports: shownReports,
     build: buildInfo(),
     diskLimits,
+    copies,
     integrations: secretIntegrations,
     terminal: host.capabilities.terminal,
   });
@@ -493,6 +522,16 @@ function createWorkbench(options = {}) {
     openOrganization: () => work.current()?.org ?? null,
     organizationSources: async () =>
       (await organizationRows({ kind: 'scm', purpose: 'source' })) ?? [],
+    // For a clone that is fetched again, whose source is not connected now.
+    savedInputs: async ({ provider, work: started }) => {
+      if (gateway) return handedInputs(gateway.scm(), provider);
+      const rows =
+        (await organizationRows({ kind: 'scm', purpose: 'checkout', work: started })) ??
+        (await management.storeFor({})).liveConnections();
+      return checkoutInputs(rows, provider, activationAuth(network));
+    },
+    organizationName: id =>
+      shared?.status().organization?.list.find(item => item.id === id)?.name ?? null,
   });
   registerRuntimeRoutes(app, { runtime, history });
   // Ticket triage and Metrics use the encrypted Integrations connections (routes/management.cjs,
@@ -530,6 +569,7 @@ function createWorkbench(options = {}) {
     manualWrites,
     organizationModel,
     work,
+    copies,
   });
   const sidekick = registerSidekickRoutes(app, {
     integrations: runIntegrations,
@@ -600,6 +640,7 @@ function createWorkbench(options = {}) {
     integrations: options.integrations,
     trackerConnections,
     terminal: host.capabilities.terminal,
+    copies,
   };
   app.get('/api/mcp', mcpAccess.prove);
   require('./lib/mcp.cjs').registerMcpRoutes(app, mcpDependencies);
@@ -688,6 +729,7 @@ function createWorkbench(options = {}) {
 
   server.once('listening', () => {
     void avitBatch.retryCleanup();
+    copies.start();
   });
   const wss = attachSocket(server, {
     pipeline,
@@ -696,6 +738,8 @@ function createWorkbench(options = {}) {
     scannerRuns,
     launch,
     access,
+    sessions: shownStore.sessions,
+    copies,
   });
   // Scan-import progress goes to every open Workbench connection; polling GET /api/scan-import/:id works too.
   const unsubscribe = scanImports.subscribe((event, job) => {
@@ -769,6 +813,8 @@ function createWorkbench(options = {}) {
   }
 
   async function close() {
+    // First, so that no copy is removed because its work is stopped here.
+    const copiesClosing = copies.close();
     launchTokens?.removeSecretFile();
     mcpAccess.close();
     questions?.close();
@@ -780,6 +826,7 @@ function createWorkbench(options = {}) {
     const setsClosing = Promise.all([sets.close(), avitRuns.closeRetries()]);
     unsubscribe();
     await Promise.all([
+      copiesClosing,
       setsClosing,
       shared?.close(),
       reviews.close(),
