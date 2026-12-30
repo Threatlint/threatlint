@@ -8472,9 +8472,12 @@ describe('Feature: organizations in Supabase (migration 0004)', { skip: SKIP }, 
         ],
       ])
         await assert.rejects(db.query(sql), { code: '23514', constraint });
-      for (const [table, empty] of [
-        ['threatlint_findings', ''],
-        ['threatlint_report_versions', '-'],
+      for (const [table, empty, titles] of [
+        ['threatlint_findings', '', 'SELECT DISTINCT title FROM public.threatlint_findings'],
+        [
+          ...['threatlint_report_versions', '-'],
+          'SELECT DISTINCT title FROM public.threatlint_report_versions',
+        ],
       ]) {
         const retitle = title =>
           db.query(
@@ -8486,15 +8489,22 @@ describe('Feature: organizations in Supabase (migration 0004)', { skip: SKIP }, 
           DROP CONSTRAINT ${table}_sealed, DISABLE TRIGGER ${table}_append_only`);
         assert.ok((await retitle('Another')).rowCount);
         await assert.rejects(db.migrate('0014'), { constraint: `${table}_sealed` });
-        const { rows } = await db.query(`SELECT DISTINCT title FROM public.${table}`);
-        assert.deepEqual(rows, [{ title: 'Another' }], table);
+        assert.deepEqual(await all(db, titles), [{ title: 'Another' }], table);
         await retitle(empty);
       }
     });
 
     for (const [what, change, back] of [
-      ['missing', "name = 'elsewhere'", "name = 'threatlint_report_texts'"],
-      ['another one', "secret = secret || E'\\n'", "secret = rtrim(secret, E'\\n')"],
+      [
+        'missing',
+        "UPDATE vault.secrets SET name = 'elsewhere'",
+        "UPDATE vault.secrets SET name = 'threatlint_report_texts'",
+      ],
+      [
+        'another one',
+        "UPDATE vault.secrets SET secret = secret || E'\\n'",
+        "UPDATE vault.secrets SET secret = rtrim(secret, E'\\n')",
+      ],
     ])
       it(`Scenario: Given that the key in Vault is ${what} when 0014 is applied again, or a report is published or read, then it is refused, nothing is written and no other key is made, until the key is back`, async t => {
         const db = await project(t, [ALICE]);
@@ -8502,21 +8512,21 @@ describe('Feature: organizations in Supabase (migration 0004)', { skip: SKIP }, 
         const unopened = error =>
           error.code === '55000' && /key of the sealed texts/.test(error.message);
         // Also while there is no report yet: the archives of 0001 may hold texts.
-        await db.query(`UPDATE vault.secrets SET ${change}`);
+        await db.query(change);
         await assert.rejects(db.migrate('0014'), unopened);
-        await db.query(`UPDATE vault.secrets SET ${back}`);
+        await db.query(back);
         const published = report();
         await publish(db, ALICE, acme.id, published);
         const next = report();
         await upload(db, ALICE, acme.id, next);
-        await db.query(`UPDATE vault.secrets SET ${change}`);
+        await db.query(change);
         const before = await contents(db);
         const read = () => desk(db, ALICE, 'get_report', { p_org: acme.id, p_id: published.id });
         const send = () => publish(db, ALICE, acme.id, next, { files: false });
         for (const refused of [send, read]) await assert.rejects(refused(), unopened);
         assert.deepEqual(await contents(db), before);
         assert.equal((await one(db, 'SELECT count(*)::int AS n FROM vault.secrets')).n, 1);
-        await db.query(`UPDATE vault.secrets SET ${back}`);
+        await db.query(back);
         assert.equal((await read()).report.title, published.title);
         assert.equal((await send()).status, 'published');
       });
