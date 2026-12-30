@@ -953,7 +953,7 @@ async function startOrganizationsLibrary(t, options) {
     ...OPERATIONS,
     ...organizationWebReports(project, {
       ...{ deny, refuse, lockTimeout, memberRole, isDeleted, currentOf, dayRoom },
-      ...{ publishReport, staleObjects, objects },
+      ...{ publishReport, staleObjects, objects, liveIn, versionBytes },
       reportOf: (orgId, id) => reports.get(keyOf(orgId, id)) ?? null,
       isPublishing: actor => publishing.has(actor),
       addToDay: (actor, files) => published.push({ actor, at: micros(), files, rows: 0 }),

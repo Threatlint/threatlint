@@ -103,16 +103,16 @@ function createOrganizationLibrary({
         put: (report, contents, sending) => files.put(report, contents, checked(sending)),
       },
     });
-    return { library, place };
+    return { library, place, files };
   }
 
-  /** read(library, place), or what a person may read of its failure. */
+  /** read(library, place, files), or what a person may read of its failure. */
   async function read(scope, userId, work) {
     let name = null;
     try {
-      const { library, place } = await libraryOf(scope, userId);
+      const { library, place, files } = await libraryOf(scope, userId);
       ({ name } = place);
-      return await work(library, place);
+      return await work(library, place, files);
     } catch (error) {
       if (!(error instanceof HttpError))
         log(
@@ -127,10 +127,14 @@ function createOrganizationLibrary({
     return reportFiles.whilePublishing(place.id, () => library.upsert(report, artifacts));
   }
 
-  /** As the gateway's own library: ownerId is the person's profile for a report of theirs. */
+  /**
+   * As the gateway's own library: ownerId is the person's profile for a report of theirs. The files of somebody
+   * else's go too: here a clean-up is of all files that no report shows, whoever stored them.
+   */
   const remove = (scope, id, { id: userId }) =>
-    read(scope, userId, async library => {
+    read(scope, userId, async (library, _place, files) => {
       const removed = await library.remove(id);
+      if (removed && !removed.ownerId) await files.clear();
       return removed && { id, ownerId: removed.ownerId && userId };
     });
 

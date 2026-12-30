@@ -50,6 +50,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 function organizationWebReports(project, tools) {
   const { deny, refuse, lockTimeout, memberRole, reportOf, isDeleted, currentOf, dayRoom } = tools;
   const { isPublishing, addToDay, publishReport, staleObjects, objects } = tools;
+  const { liveIn, versionBytes } = tools;
   /** report_file_tickets, by person and action. */
   const tickets = new Map();
   Object.assign(project, { webReports: true, reportFileTickets: tickets });
@@ -180,6 +181,12 @@ function organizationWebReports(project, tools) {
         refuse(`library_quota_exceeded:${quota}`, `Not uploaded: the ${quota} quota is used up.`);
       if (room.person < row.bytes) over('ownerDay');
       if (room.project < row.bytes) over('libraryDay');
+      const quota = project.organizations.get(orgId).byte_quota;
+      const kept = each => (each ? versionBytes(currentOf(each)) : 0);
+      const others = liveIn(orgId).filter(each => each.id !== id);
+      const total = others.reduce((sum, each) => sum + kept(each), row.bytes);
+      if (quota !== null && row.bytes > kept(reportOf(orgId, id)))
+        if (total > quota + Math.floor(quota / 16)) over('scopeBytes');
     } else if (action === 'download') publishedFileNames(actor, row);
     else requireFileRemover(actor, row);
     tickets.set(`${actor} ${action}`, row);

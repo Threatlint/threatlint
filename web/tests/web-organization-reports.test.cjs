@@ -3,20 +3,15 @@
 /**
  * Feature: what the web app takes care of when many people use the reports of organizations at once, which
  * no single request shows: a clean-up of files never runs beside a publish of the same organization
- * (lib/web-organizations/report-files.cjs), publishes, searches and opened reports leave connections to the
- * project for everybody else (lib/gateway/organization-reports.cjs), and files that nobody takes do not fill
- * the memory (lib/gateway/held-answers.cjs). The project is made by hand. The way through the
- * whole gateway is gateway-organization-reports.test.cjs.
+ * (lib/web-organizations/report-files.cjs), and publishes, searches and opened reports leave connections to the
+ * project for everybody else (lib/gateway/organization-reports.cjs). The project is made by hand. The way through
+ * the whole gateway is gateway-organization-reports.test.cjs, and files that nobody takes are in
+ * held-answers.test.cjs.
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { EventEmitter } = require('node:events');
-const http = require('node:http');
-const net = require('node:net');
-const { Writable } = require('node:stream');
 const { createOrganizationLibrary } = require('../lib/gateway/organization-reports.cjs');
-const { createHeldAnswers } = require('../lib/gateway/held-answers.cjs');
 const { createReportFiles } = require('../lib/web-organizations/report-files.cjs');
 const { SupabaseError } = require('../lib/shared-library/client.cjs');
 const { organizationFailure } = require('../lib/shared-library/organizations.cjs');
@@ -201,115 +196,5 @@ describe('Feature: many people in the libraries of organizations at once', () =>
     await until(() => waiting('list_reports c1'), 'the next try');
     answer('list_reports c1', NONE);
     assert.equal((await again).total, 0);
-  });
-});
-
-describe('Feature: answers that hold a file until it is taken', () => {
-  const MIB = 1024 * 1024;
-
-  /** An answer whose reader takes nothing until take(), with a connection that hangUp() or the gateway closes. */
-  function answers() {
-    let taken;
-    const res = new Writable({ write: (_chunk, _encoding, done) => (taken = done) });
-    const socket = Object.assign(new EventEmitter(), { destroyed: false });
-    socket.destroy = () => {
-      socket.destroyed = true;
-      res.destroy();
-      socket.emit('close');
-    };
-    res.on('error', () => {});
-    return Object.assign(res, {
-      ...{ req: { socket }, take: () => taken(), hangUp: socket.destroy },
-      isCut: () => socket.destroyed,
-    });
-  }
-
-  /** ask(key, size) for an answer of that many MiB in the places of options, and made: whose were made. */
-  function asking(options) {
-    const hold = createHeldAnswers(options);
-    const made = [];
-    const ask = (key, size = 2) => {
-      const res = answers();
-      const ended = hold(key, res, async () => {
-        made.push(key);
-        res.end(Buffer.alloc(size * MIB));
-      });
-      return Object.assign(res, { ended });
-    };
-    return { ask, made, hold };
-  }
-
-  it('Scenario: Given files that nobody takes, when more are asked for than may be held, then the oldest is cut off once it had its time, one of a person is made at a time, and nothing is made for who has gone', async () => {
-    const { ask, made } = asking({ atOnce: 1, bytes: 4 * MIB, fairMs: 100 });
-    const [first, second, other, gone, last] = ['alice', 'alice', 'bob', 'carol', 'dave'].map(key =>
-      ask(key),
-    );
-    gone.hangUp();
-    await until(() => made.length === 3, 'three files');
-    assert.deepEqual(made, ['alice', 'bob', 'dave'], 'the second of alice waits for her first');
-    assert.deepEqual([first.isCut(), other.isCut(), last.isCut()], [false, false, false]);
-    await until(first.isCut, 'the end of the oldest');
-    await first.ended;
-    other.take();
-    await until(() => made.length === 4, 'the second of alice');
-    await quiet(120);
-    assert.deepEqual([second.isCut(), last.isCut()], [false, false], 'these two fit');
-    for (const res of [second, last]) res.take();
-    await Promise.all([second, last, other, gone].map(({ ended }) => ended));
-  });
-
-  it('Scenario: Given people who take nothing of as many files as may be held, when somebody opens a small report, then it is made at once', async () => {
-    const { ask, made } = asking({ atOnce: 1, bytes: 4 * MIB });
-    const slow = ['alice', 'bob'].map(key => ask(key));
-    await until(() => made.length === 2, 'two files');
-    const small = ask('carol', 0.5);
-    await until(() => made.length === 3, 'the small report');
-    const next = ask('dave', 0.5);
-    await until(() => made.length === 4, 'another one, while nobody has taken the first');
-    for (const res of [...slow, small, next]) res.take();
-    await Promise.all([...slow, small, next].map(({ ended }) => ended));
-  });
-
-  it('Scenario: Given an answer that is not made, when others wait too long, then they are told to try again, and the place is free once it failed', async () => {
-    const { ask, made, hold } = asking({ atOnce: 1, waitMs: 60 });
-    let fail;
-    const failing = hold('alice', answers(), () => new Promise((_, reject) => (fail = reject)));
-    const refused = { status: 503, message: /just now/ };
-    await Promise.all(['alice', 'bob'].map(key => assert.rejects(ask(key).ended, refused)));
-    fail(new Error('not there'));
-    await assert.rejects(failing, /not there/);
-    const next = ask('carol');
-    await until(() => made.length, 'the next');
-    assert.deepEqual(made, ['carol'], 'nothing for who was told to try again');
-    next.take();
-    await next.ended;
-  });
-
-  it('Scenario: Given an answer that takes longer than any may, when its time is over, then it is cut off', async () => {
-    const { ask } = asking({ totalMs: 60 });
-    const slow = ask('alice', 0.5);
-    await slow.ended;
-    assert.ok(slow.isCut());
-  });
-
-  it('Scenario: Given a second request on a connection whose first is not answered, when the connection closes, then the person’s next request has its turn', async t => {
-    const hold = createHeldAnswers();
-    const seen = [];
-    const server = http.createServer((req, res) => {
-      seen.push(req.url);
-      if (req.url !== '/never') void hold('alice', res, async () => res.end('a file'));
-    });
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    t.after(() => server.close());
-    const { port } = server.address();
-    const client = net.connect(port, '127.0.0.1');
-    client.on('error', () => {});
-    client.write(['/never', '/file'].map(url => `GET ${url} HTTP/1.1\r\nHost: a\r\n\r\n`).join(''));
-    await until(() => seen.length === 2, 'both requests');
-    client.destroy();
-    const answer = await fetch(`http://127.0.0.1:${port}/file`, {
-      signal: AbortSignal.timeout(5000),
-    });
-    assert.equal(await answer.text(), 'a file');
   });
 });

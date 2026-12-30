@@ -252,6 +252,23 @@ describe('Feature: when a report of a worker goes to its organization', () => {
     assert.match(body.error, /in Acme's library does not match what was published/);
   });
 
+  it('Scenario: Given a report whose text would be far larger on the page than its file, when a member opens it, then they are told to download it, and one of the same size with plain text opens', async t => {
+    const { project, acme: org, enter } = await acme(t);
+    const carol = await enter(CAROL_GITHUB);
+    const open = async character => {
+      const made = report();
+      const markdown = character.repeat(12 * 1024 * 1024);
+      project.publish(ALICE_GITHUB, org, made, files({ markdown }));
+      const [{ status, body }, file] = [
+        await carol.get(`${LIBRARY}/${made.id}`),
+        await carol.get(`${LIBRARY}/${made.id}/md`),
+      ];
+      return [status, body.code, file.status];
+    };
+    assert.deepEqual(await open('\u0001'), [502, 'library_file_too_large', 200]);
+    assert.deepEqual(await open('a'), [200, undefined, 200]);
+  });
+
   it('Scenario: Given a report whose first file is on its way, when its person is made a viewer, then the rest is not sent and nothing is recorded, and it goes once they may again', async t => {
     const { project, stub, acme: org, enter, withWorker, advance, callsOf } = await acme(t);
     const bob = await enter(BOB_GITHUB);
@@ -315,6 +332,34 @@ describe('Feature: which library a page has', () => {
       (await Promise.all(opening)).map(answer => answer.status),
       Array(6).fill(200),
     );
+  });
+
+  it('Scenario: Given a person who opens files in two of their organizations, when the storage does not answer, then one of these is made at a time', async t => {
+    const { project, stub, acme: org, beta, member, enter, callsOf } = await acme(t);
+    await member(beta, BOB_GITHUB, 'analyst');
+    const places = [org, beta].map(each => ({ each, made: report() }));
+    for (const { each, made } of places) project.publish(ALICE_GITHUB, each, made, files());
+    const held = stub.hold('storage:sign');
+    const opening = [];
+    for (const { each, made } of places)
+      opening.push((await enter(BOB_GITHUB, each)).get(`${LIBRARY}/${made.id}/md`));
+    const read = () => callsOf(callName('threatlint_get_report')).length;
+    await until(() => callsOf('storage:sign').length, 'the first');
+    await quiet(100);
+    assert.equal(read(), 1);
+    held.release();
+    const statuses = (await Promise.all(opening)).map(({ status }) => status);
+    assert.deepEqual([statuses, read()], [[200, 200], 2]);
+  });
+
+  it('Scenario: Given a report of Bob, when Alice deletes it in the web app, then its files are cleaned up too', async t => {
+    const { project, acme: org, enter, callsOf } = await acme(t);
+    const made = report();
+    project.publish(BOB_GITHUB, org, made, files());
+    assert.equal((await remove(await enter(ALICE_GITHUB), made, org)).status, 200);
+    const tickets = () => callsOf(callName('threatlint_report_file_ticket'));
+    await until(() => tickets().length, 'the clean-up');
+    assert.equal(tickets()[0].body.p_action, 'remove');
   });
 
   it('Scenario: Given a delete that names another organization, none, or nothing, when Acme is open, then nothing is deleted and the page is told to load again', async t => {

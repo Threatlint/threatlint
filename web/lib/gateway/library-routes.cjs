@@ -20,6 +20,33 @@ const UNAVAILABLE =
 /** A file that is there and is not opened (organization-data/reports.cjs): trying again does not help. */
 const NOT_OPENED = new Set(['library_file_changed', 'library_file_too_large']);
 
+/** How many reports and files are made at a time, for organizations and for personal libraries. */
+const REPORTS_AT_ONCE = 2;
+const FILES_AT_ONCE = 4;
+/** The most that the Markdown of an opened report may take as JSON, where a control character takes six bytes. */
+const MOST_AS_JSON = 64 * 1024 * 1024;
+
+const missing = (res, error) => {
+  res.status(404).json({ error });
+  return null;
+};
+
+/** Refuses a report whose Markdown is far larger as JSON than as a file. */
+function requireReadable({ markdown }) {
+  if (markdown.length * 6 <= MOST_AS_JSON) return;
+  let size = markdown.length;
+  for (let at = 0; at < markdown.length; at += 1) {
+    const code = markdown.charCodeAt(at);
+    if (code < 0x20) size += code >= 0x08 && code <= 0x0d && code !== 0x0b ? 1 : 5;
+    else if (code === 0x22 || code === 0x5c) size += 1;
+  }
+  if (size > MOST_AS_JSON)
+    throw Object.assign(
+      new HttpError('This report is too large to be shown. Download its Markdown file.', 502),
+      { code: 'library_file_too_large' },
+    );
+}
+
 /**
  * Answers an error: a 4xx, or a file of NOT_OPENED, with its own message and code, anything else as
  * library_unavailable.
@@ -65,9 +92,10 @@ function failure(res, error, log) {
  * A delete lets members over a quota of that library publish again. Where the organizations are those of the
  * team library's project (organizationsInSupabase), it names the one that its page shows, or none
  * (?organization=<id|none>), as on the desktop: 409 organization_changed when another one is open.
- * A reader payload and a download hold a whole file, so they take places (held-answers.cjs): one at a time of
- * each kind for a person (personOf(user): the same in all of their profiles). Libraries of organizations have
- * places of their own: they may be in a project that does not answer, and personal reports go on then.
+ * A reader payload and a download are a whole file, so they are made in places and sent from the disk
+ * (held-answers.cjs; its files are in answersDirectory), a few at a time for a person (personOf(user): the same in
+ * all of their profiles). Libraries of organizations have places of their own: they may be in a project that does
+ * not answer, and personal reports go on then.
  */
 function registerLibraryRoutes(
   app,
@@ -76,6 +104,7 @@ function registerLibraryRoutes(
     sync,
     access,
     personOf,
+    answersDirectory,
     organizationsInSupabase = false,
     log = message => console.error(message),
   },
@@ -89,13 +118,16 @@ function registerLibraryRoutes(
     const user = req.threatlintSession.user;
     return { user, scope: libraryScope(user) };
   };
-  const held = { organizations: createHeldAnswers(), personal: createHeldAnswers() };
-  const heldRoute = (kind, work) =>
-    route((req, res) => {
+  const answers = createHeldAnswers({ directory: answersDirectory, log });
+  /** A route whose work(req, res) answers the body, or null when it has answered itself: atOnce for each library. */
+  const heldRoute = (atOnce, work) => {
+    const [organizations, personal] = [answers.places(atOnce), answers.places(atOnce)];
+    return route((req, res) => {
       const { user, scope } = viewer(req);
-      const hold = scope.startsWith('org:') ? held.organizations : held.personal;
-      return hold(`${kind} ${personOf(user)}`, res, () => work(req, res));
+      const hold = scope.startsWith('org:') ? organizations : personal;
+      return hold(personOf(user), res, () => work(req, res));
     });
+  };
   /** Syncs the member's worker first, urgently when reportId names a report the library lacks. */
   const refreshFor = async (user, scope, reportId = '') => {
     const urgent = Boolean(reportId) && !(await library.exists(scope, reportId, user.id));
@@ -150,7 +182,7 @@ function registerLibraryRoutes(
   );
   app.get(
     '/api/library/reports/:id',
-    heldRoute('report', async (req, res) => {
+    heldRoute(REPORTS_AT_ONCE, async (req, res) => {
       const id = reportIdOf(req.params.id);
       const { user, scope } = viewer(req);
       let report = await library.get(scope, id, user.id);
@@ -159,28 +191,32 @@ function registerLibraryRoutes(
         await sync.refresh(user, { urgent: true });
         report = await library.get(scope, id, user.id);
       }
-      if (!report) return res.status(404).json({ error: 'Report not found in the library' });
-      res.json(report);
+      if (!report) return missing(res, 'Report not found in the library');
+      requireReadable(report);
+      res.type('json');
+      return Buffer.from(JSON.stringify(report));
     }),
   );
   app.get(
     '/api/library/reports/:id/:format',
-    heldRoute('file', async (req, res) => {
+    heldRoute(FILES_AT_ONCE, async (req, res) => {
       const id = reportIdOf(req.params.id);
       const format = formatOf(req.params.format);
       const { user, scope } = viewer(req);
       const file = await library.artifact(scope, id, format, user.id);
       if (!file) {
-        if (!(await library.exists(scope, id, user.id)))
-          return res.status(404).json({ error: 'Report not found in the library' });
-        return res
-          .status(404)
-          .json({ error: `This report has no ${FORMAT_NAMES[format]} version` });
+        const isThere = await library.exists(scope, id, user.id);
+        return missing(
+          res,
+          isThere
+            ? `This report has no ${FORMAT_NAMES[format]} version`
+            : 'Report not found in the library',
+        );
       }
       // The type is the gateway's own for the format, never a worker's; nosniff is set for every reply.
       res.attachment(file.filename);
       res.type(file.contentType);
-      res.send(file.content);
+      return file.content;
     }),
   );
   app.delete(

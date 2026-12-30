@@ -613,6 +613,7 @@ function createWebApp(options = {}) {
   registerLibraryRoutes(app, {
     ...{ library, sync: librarySync, access, log: logLine },
     personOf: ({ id }) => JSON.stringify(auth.identity(id)),
+    answersDirectory: path.join(directory, 'library-answers'),
     organizationsInSupabase: Boolean(shared),
   });
   // The page comes from here, never from a worker (lib/routes/page-files.cjs).

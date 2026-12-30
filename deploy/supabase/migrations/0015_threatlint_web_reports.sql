@@ -293,7 +293,7 @@ $$;
 -- A ticket for files of p_org, {ticket}: 64 hexadecimal characters. p_action is
 -- * 'upload': the files of version p_version of the actor's report p_id, from p_origin. p_sizes has the
 --   bytes of each, {md, pdf, docx}, the Markdown always. The actor's day has to have room for them (day_room,
---   0014). It answers {status: 'unchanged'} or {status: 'deleted'} instead when op_publish_report would, so
+--   0014), and so has an organization with a limit of its own. What the findings take is asked by the publish. It answers {status: 'unchanged'} or {status: 'deleted'} instead when op_publish_report would, so
 --   that nothing is sent for nothing.
 -- * 'download': the files of version p_version of p_id, while that is what the library shows.
 -- * 'remove': the files that no uploader has and no report shows (op_stale_objects).
@@ -319,6 +319,8 @@ declare
   v_status text;
   v_bytes bigint;
   v_room record;
+  v_quota bigint;
+  v_kept record;
 begin
   perform threatlint_private.check_actor(p_actor);
   if p_action is null or p_action not in ('upload', 'download', 'remove')
@@ -364,6 +366,24 @@ begin
     if v_room.project < v_bytes then
       perform threatlint_private.refuse('library_quota_exceeded:libraryDay',
         'Not uploaded: the library has taken as much as it may in a day. Try again in some hours.');
+    end if;
+    -- What op_publish_report would refuse for the files alone, so that a report that waits for room in its
+    -- organization does not use up the person's day with each try.
+    select o.byte_quota into v_quota from threatlint_private.organizations o where o.id = p_org;
+    if v_quota is not null then
+      select coalesce(sum(t.bytes) filter (where r.id <> p_id), 0) as others,
+          coalesce(sum(t.bytes) filter (where r.id = p_id), 0) as this_one
+        into v_kept
+        from public.threatlint_reports r
+          cross join lateral threatlint_private.report_totals(r.org_id, r.id) t
+        where r.org_id = p_org and r.deleted_at is null;
+      if v_bytes > v_kept.this_one
+          and v_kept.others + v_bytes > v_quota + floor(v_quota / 16.0) then
+        perform threatlint_private.refuse('library_quota_exceeded:scopeBytes',
+          'Not uploaded: its files would take this organization past the '
+            || threatlint_private.size_text(v_quota)
+            || ' it keeps. Ask members to delete reports they no longer need.');
+      end if;
     end if;
   elsif p_action = 'download' then
     perform threatlint_private.published_file_names(p_actor, p_org, p_id, p_version);

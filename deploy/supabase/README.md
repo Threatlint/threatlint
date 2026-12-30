@@ -931,6 +931,8 @@ where to_timestamp(r.deleted_at / 1000) > '<time, such as 2027-01-31 18:00+00>'
 order by r.deleted_at desc;
 ```
 
+What somebody deletes in the web app while the older release runs stays in the project, and the desktop app goes on showing it, as the web app does after the next update. Have it deleted in the desktop app too.
+
 #### Files that no report uses
 
 When a report is replaced or deleted in the web app, the project removes files that the web app stored, that no report shows and that are older than an hour. A younger one goes with a later change in the same organization, so the files of the last deleted report can stay until then. Nobody can open them. Files that a desktop app stored are removed by the app of whoever uploaded them. To remove one at once, delete it in **Storage** ([Deleted reports](#deleted-reports)).

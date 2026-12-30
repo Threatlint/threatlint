@@ -391,7 +391,8 @@ function createLibrarySync({
     );
 
   /**
-   * How many reports of the member's running worker the library does not have as they are there. 0 when no
+   * How many reports of the member's running worker the library does not have as they are there, without those
+   * that it refused for good, which unpublished() names. 0 when no
    * worker runs, or when one of the two does not answer. Counted at most once every throttleMs, and once for
    * all who ask meanwhile.
    */
@@ -415,7 +416,14 @@ function createLibrarySync({
         timeoutMs: settings.waitMs,
       });
       const known = await library.versions(libraryScope(user), user.id);
-      const isWaiting = ([id, { version }]) => ![version, 'deleted'].includes(known.get(id));
+      const { refused } = member(user.id);
+      const isRefused = (id, version) => {
+        const record = refused.get(id);
+        const isThis = record?.scope === libraryScope(user) && record.version === version;
+        return isThis && record.retryAt === null;
+      };
+      const isWaiting = ([id, { version }]) =>
+        ![version, 'deleted'].includes(known.get(id)) && !isRefused(id, version);
       return [...manifest].filter(isWaiting).length;
     } catch (error) {
       log(

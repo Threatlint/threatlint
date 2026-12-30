@@ -4347,7 +4347,7 @@ given(
 );
 
 given(
-  'files that are sent and never published, when more are, then they use up the day of the person who sends them and nobody else’s, until the library has taken what it may, and tickets that nobody uses cost nothing',
+  'files that are sent and never published, when more are, then they use up the day of the person who sends them and nobody else’s, until the library has taken what it may, and tickets that nobody uses, or that are refused as the organization is full, cost nothing',
   async side => {
     const { alice, acme, octocat } = await acmeWith(side);
     const bob = await join(side, alice, acme, BOB_GITHUB);
@@ -4368,6 +4368,17 @@ given(
     assert.equal((await hers.uploadTicket(report('r-6'), files)).status, 200);
     assert.equal((await bob.upload(fileName(acme, report('r-7')), bytes(200_000))).status, 200);
     refused(await hers.uploadTicket(report('r-6'), files), 'library_quota_exceeded:libraryDay');
+
+    // Nor does what has no room in an organization with a limit of its own cost anything.
+    await side.settings({ daily_upload_bytes: 21_474_836_480 });
+    const kept = report('r-8');
+    await hers.publish(kept, { md: bytes(4000) });
+    await side.quotas(acme, { bytes: 5000 });
+    const full = 'library_quota_exceeded:scopeBytes';
+    refused(await hers.uploadTicket(report('r-9'), files), full);
+    const next = { ...kept, version: newVersion() };
+    refused(await hers.uploadTicket(next, files), full);
+    assert.equal((await hers.uploadTicket(next, { md: bytes(4000) })).status, 200, 'no larger');
   },
 );
 
