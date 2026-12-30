@@ -19,9 +19,10 @@
  * - The installation that a report comes from is the person's profile in that organization: one worker has it.
  * - mayPublish is asked before each request of a publish, and the project checks the person in every call.
  * - Of the few connections to the project (project-link.cjs) at most PUBLISHING are used by publishes that
- *   record a report, and at most OPENING by what opens many sealed texts: a search, which opens every one of
- *   the organization, and a whole report. One person has one of these at a time. The rest wait for their
- *   turn, at most waitMs.
+ *   record a report, and at most SEARCHING by searches, which open every sealed text of the organization. One
+ *   person has one search at a time, and at most SEARCHES_WAIT more. The rest wait for their turn, at most waitMs.
+ * - A whole report opens many texts too. How many are read at a time is up to the places of whoever asks
+ *   (library-routes.cjs), so it waits for nothing here: a person's searches must not keep such a place.
  * - A read that fails is told in the words of the organizations (organizationFailure()). A publish fails as
  *   reports.cjs says: ../data/library-sync.cjs goes by that.
  */
@@ -33,13 +34,15 @@ const { SupabaseError } = require('../shared-library/client.cjs');
 const { createTurns } = require('../turns.cjs');
 
 const PUBLISHING = 3;
-const OPENING = 2;
+const SEARCHING = 2;
+const SEARCHES_WAIT = 8;
 const WAIT_MS = 30_000;
 /** What the person is told of an organization until the project has said its name. */
 const UNNAMED = 'this organization';
 
-const busy = () =>
-  new SupabaseError('unavailable', 'busy', 'The shared library has too much to do just now');
+/** code is 'busy' when the person alone is the reason: that is not logged, or they could fill the log. */
+const busy = (code = 'crowded') =>
+  new SupabaseError('unavailable', code, 'The shared library has too much to do just now');
 
 function createOrganizationLibrary({
   places,
@@ -50,8 +53,10 @@ function createOrganizationLibrary({
 }) {
   const reports = createOrganizationReports({ log });
   const publishes = createLimiter(PUBLISHING, Infinity);
-  const openings = createLimiter(OPENING, Infinity);
+  const searches = createLimiter(SEARCHING, Infinity);
   const inTurn = createTurns();
+  /** By person, how many searches they have here. */
+  const searching = new Map();
 
   /** work in its turn of limiter, or busy() when that has not come by until. */
   async function admitted(limiter, work, until = performance.now() + waitMs) {
@@ -65,12 +70,24 @@ function createOrganizationLibrary({
     }
   }
 
-  /** The turn of a call named name with args, for the person with that number. */
-  function turnFor(number, name, args) {
-    if (name === 'publish_report') return work => admitted(publishes, work);
-    if (name !== 'get_report' && !args.p?.q) return work => work();
+  async function search(number, work) {
+    const theirs = searching.get(number) ?? 0;
+    if (theirs > SEARCHES_WAIT) throw busy('busy');
+    searching.set(number, theirs + 1);
     const until = performance.now() + waitMs;
-    return work => inTurn(number, () => admitted(openings, work, until));
+    try {
+      return await inTurn(number, () => admitted(searches, work, until));
+    } finally {
+      const left = searching.get(number) - 1;
+      if (left) searching.set(number, left);
+      else searching.delete(number);
+    }
+  }
+
+  /** work, a call named name with args for the person with that number, in its turn. */
+  function inItsTurn(number, name, args, work) {
+    if (name === 'publish_report') return admitted(publishes, work);
+    return args.p?.q ? search(number, work) : work();
   }
 
   /** The person of a profile in the organization of a scope, as a session has them. */
@@ -96,7 +113,7 @@ function createOrganizationLibrary({
       mayPublish: () => isAllowed,
       call: (called, args, { sending } = {}) => {
         const ask = () => places.rpc(place, called, args);
-        return turnFor(number, called, args)(sending ? () => checked(sending)(ask) : ask);
+        return inItsTurn(number, called, args, sending ? () => checked(sending)(ask) : ask);
       },
       files: {
         ...files,
@@ -114,7 +131,7 @@ function createOrganizationLibrary({
       ({ name } = place);
       return await work(library, place, files);
     } catch (error) {
-      if (!(error instanceof HttpError))
+      if (!(error instanceof HttpError) && error?.code !== 'busy')
         log(
           `Shared library: a library request failed (${error?.kind ?? error?.name} ${error?.code ?? ''}).`,
         );

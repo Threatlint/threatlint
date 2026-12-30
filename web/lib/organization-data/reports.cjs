@@ -312,17 +312,23 @@ function createOrganizationReports({
       return { row, findings: Array.isArray(answer.findings) ? answer.findings : [] };
     }
 
-    /** The version of live report id, or null. A project before migration 0015 answers the whole report. */
-    async function versionOf(id) {
+    /**
+     * The same for whoever needs only the version, the title and the files: { row } or null. The project opens one
+     * text for it and not every finding. One before migration 0015 answers the whole report.
+     */
+    async function stateOf(id) {
       if (!model.REPORT_ID.test(String(id))) return null;
       try {
-        const state = objectOf(await call('report_state', { p_id: id }));
-        return state.id === id ? state.version : null;
+        const row = objectOf(await call('report_state', { p_id: id }));
+        return row.id === id ? { row } : null;
       } catch (error) {
         if (error?.code !== 'PGRST202') throw error;
-        return (await current(id))?.row.version ?? null;
+        return current(id);
       }
     }
+
+    /** The version of live report id, or null. */
+    const versionOf = async id => (await stateOf(id))?.row.version ?? null;
 
     /** Whether the library holds live report id. */
     const exists = async id => (await versionOf(id)) !== null;
@@ -419,13 +425,13 @@ function createOrganizationReports({
     }
 
     /**
-     * Live report id with one of its files: { row, findings, bytes }, or null without the report (or
+     * Live report id as read() has it, with one of its files as bytes, or null without the report (or
      * without a file of that format). A report replaced while its file was downloaded has other
      * files, so it is read once more; bytes is null when the file is missing again.
      */
-    async function withFile(id, format) {
+    async function withFile(id, format, read) {
       for (let attempt = 0; ; attempt++) {
-        const found = await current(id);
+        const found = await read(id);
         if (!found) return null;
         if (format !== 'md' && found.row[`has_${format}`] !== true) return null;
         const bytes = await file(found.row, format);
@@ -438,7 +444,7 @@ function createOrganizationReports({
      * file is missing) and the version it is of; or null.
      */
     async function edition(id) {
-      const found = await withFile(id, 'md');
+      const found = await withFile(id, 'md', current);
       const record = found && recordFrom(found.row, viewer, ownerIdOf);
       if (!record) return null;
       const shaped = found.findings
@@ -458,7 +464,7 @@ function createOrganizationReports({
     /** { content, contentType, filename } of a download, or null when the report has no such file. */
     async function artifact(id, format) {
       if (!model.FORMATS.includes(format)) return null;
-      const found = await withFile(id, format);
+      const found = await withFile(id, format, stateOf);
       if (!found) return null;
       if (!found.bytes)
         throw coded(

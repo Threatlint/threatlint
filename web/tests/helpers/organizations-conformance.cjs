@@ -4217,9 +4217,12 @@ given(
           (await web.gw(name, args)).body,
           await desktop.ask(name, { ...place, ...args }),
         );
-    assert.deepEqual((await his.gw('report_state', { p_id: 'r-1' })).body, {
-      ...{ id: 'r-1', version: first.version },
-    });
+    const whole = (await his.gw('get_report', { p_id: 'r-1' })).body.report;
+    const keys = ['id', 'version', 'title', 'has_pdf', 'has_docx', 'artifacts'];
+    assert.deepEqual(
+      (await his.gw('report_state', { p_id: 'r-1' })).body,
+      Object.fromEntries(keys.map(key => [key, whole[key]])),
+    );
     assert.deepEqual(await his.open(first), files);
     assert.equal((await bob.download(names(first.version)[1])).body, sha256(PDF));
 

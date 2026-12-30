@@ -22,6 +22,7 @@
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { performance } = require('node:perf_hooks');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { createLimiter } = require('../concurrency.cjs');
@@ -32,6 +33,7 @@ const SPOOLED = 256 * 1024;
 const PER_PERSON = 3;
 const WAITING = 8;
 const FLOOR_BYTES = 1024 ** 3;
+const TELL_MS = 60_000;
 
 const refusal = (message, status, code) => Object.assign(new HttpError(message, status), { code });
 /** The person has as much on its way as they may. */
@@ -51,8 +53,21 @@ const diskFull = () =>
     'disk_full',
   );
 
+/** tell(what) logs what everybody is refused for, once in TELL_MS for each reason, with how often it was. */
+function createTeller(log) {
+  const refusals = new Map();
+  return function tell(what) {
+    const since = refusals.get(what) ?? { count: 0, until: -Infinity };
+    refusals.set(what, since);
+    since.count += 1;
+    if (performance.now() < since.until) return;
+    log(`Report library: ${what} (refused since the last time: ${since.count})`);
+    Object.assign(since, { count: 0, until: performance.now() + TELL_MS });
+  };
+}
+
 /** spool(body) -> a stream of it from a file that is gone with the stream, whatever ends it. */
-function createSpool({ directory, diskBytes, log, statfs }) {
+function createSpool({ directory, diskBytes, tell, statfs }) {
   const disk = createDiskLimits({
     ...{ budget: null, home: directory, floorBytes: FLOOR_BYTES },
     ...(statfs && { statfs }),
@@ -83,7 +98,10 @@ function createSpool({ directory, diskBytes, log, statfs }) {
 
   return async function spool(body) {
     const { length } = body;
-    if (used + length > diskBytes) throw serverBusy();
+    if (used + length > diskBytes) {
+      tell('the files of answers that are on their way take all the room they may');
+      throw serverBusy();
+    }
     used += length;
     try {
       const file = await written(body);
@@ -91,7 +109,7 @@ function createSpool({ directory, diskBytes, log, statfs }) {
     } catch (error) {
       used -= length;
       if (!['disk_full', 'ENOSPC'].includes(error.code)) throw error;
-      log('Report library: the disk of this server is almost full, so a report was not sent');
+      tell('the disk of this server is almost full');
       throw diskFull();
     }
   };
@@ -106,7 +124,8 @@ function createHeldAnswers({
   diskBytes = 8 * 1024 ** 3,
   statfs,
 }) {
-  const spool = createSpool({ directory, diskBytes, log, statfs });
+  const tell = createTeller(log);
+  const spool = createSpool({ directory, diskBytes, tell, statfs });
   /** By person, while something of theirs is asked for: { answers, turns, asked }, turns by kind of answer. */
   const people = new Map();
 
@@ -195,7 +214,10 @@ function createHeldAnswers({
       );
     } catch (error) {
       if (hasBegun || !signal.aborted) throw error;
-      if (!socket.destroyed) throw isNext ? serverBusy() : personBusy();
+      if (socket.destroyed) return;
+      if (!isNext) throw personBusy();
+      tell('reports are asked for faster than they can be opened');
+      throw serverBusy();
     } finally {
       clearTimeout(limit);
       socket.off('close', end);

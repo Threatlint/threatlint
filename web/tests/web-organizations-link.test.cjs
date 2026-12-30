@@ -334,6 +334,38 @@ describe('Feature: a call of the project', () => {
     assert.deepEqual([seen.statements.length, seen.inUse], [2, 0]);
   });
 
+  it('Scenario: Given one person with as many lists as may wait, when they and others ask, then two of theirs are asked at a time, others and what opens a report come next, and one more list is refused at once', async t => {
+    const waiting = [];
+    const { link, seen } = linked(t, {
+      answer: () => new Promise(resolve => waiting.push(resolve)),
+    });
+    const [alice, bob] = [ALICE, BOB].map(link.forPerson);
+    const place = { p_org: 'org_a' };
+    const list = count =>
+      Array.from({ length: count }, () => alice.rpc('threatlint_members', place));
+    const lists = list(2);
+    await until(() => waiting.length === 2, 'the first two');
+    lists.push(...list(100));
+    assert.deepEqual(await failed(alice.rpc('threatlint_members', place)), ['unavailable', 'busy']);
+    const others = [
+      bob.rpc('threatlint_members', place),
+      alice.rpc('threatlint_get_report', { ...place, p_id: 'r-1' }),
+      alice.invoke('threatlint-report-files', {
+        ...{ action: 'download', organization: 'org_a', id: 'r-1', version: 'v-1' },
+      }),
+    ];
+    await until(() => waiting.length === 5, 'the others');
+    const asked = seen.queries.map(({ text }) => /gw_(\w+)/.exec(text)[1]);
+    assert.deepEqual(asked, [
+      ...['members', 'members', 'members', 'get_report', 'report_file_ticket'],
+    ]);
+    // An answer without a ticket is the answer: the service is not asked.
+    const answering = setInterval(() => waiting.splice(0).forEach(answer => answer({})), 1);
+    t.after(() => clearInterval(answering));
+    assert.equal((await Promise.all([...lists, ...others])).length, 105);
+    assert.equal(seen.queries.length, 105);
+  });
+
   it('Scenario: Given a link that closes, when it is called again, then nothing is sent', async t => {
     const { link, seen } = linked(t);
     const alice = link.forPerson(ALICE);

@@ -170,31 +170,58 @@ describe('Feature: many people in the libraries of organizations at once', () =>
     assert.equal(asked.filter(name => name === 'publish_report').length, 10);
   });
 
-  it('Scenario: Given searches and whole reports for three people, one of them with two, when they come at once, then two people’s are opened at a time and one of each person, a list goes on, and who waits too long is told to try again', async () => {
+  it('Scenario: Given searches of three people, one of them with two, when they come at once, then two people’s run at a time and one of each person, their lists, reports and files wait for none of them, and who waits too long is told to try again', async () => {
     const { library, waiting, answer } = over({ waitMs: 150 });
     const [alice, bob, carol] = people(3);
-    const opening = [
-      library.list(SCOPE, alice, search('a1')),
-      library.get(SCOPE, 'a2', alice),
-      library.get(SCOPE, 'b1', bob),
-      library.artifact(SCOPE, 'c1', 'md', carol),
-    ].map(asked => asked.catch(error => error));
-    await until(() => waiting('list_reports a1') && waiting('get_report b1'), 'two of them');
-    const listing = library.list(SCOPE, alice, NO_REPORT_FILTERS);
-    await until(() => waiting('list_reports'), 'the list');
-    answer('list_reports', NONE);
-    assert.equal((await listing).total, 0);
+    const searching = [
+      ...[
+        [alice, 'a1'],
+        [alice, 'a2'],
+        [bob, 'b1'],
+        [carol, 'c1'],
+      ].map(([person, q]) => library.list(SCOPE, person, search(q)).catch(error => error)),
+    ];
+    await until(() => waiting('list_reports a1') && waiting('list_reports b1'), 'two of them');
+    const reading = [
+      library.list(SCOPE, alice, NO_REPORT_FILTERS),
+      library.get(SCOPE, 'r1', alice),
+      library.artifact(SCOPE, 'r2', 'md', alice),
+    ];
+    const asked = ['list_reports', 'get_report r1', 'report_state r2'];
+    await until(() => asked.every(waiting), 'what is no search');
+    for (const name of asked) answer(name, name === 'list_reports' ? NONE : null);
+    const [listed, ...opened] = await Promise.all(reading);
+    assert.deepEqual([listed.total, ...opened], [0, null, null]);
     await quiet(200);
-    assert.deepEqual([waiting('get_report a2'), waiting('get_report c1')], [0, 0]);
-    answer('list_reports a1', NONE);
-    answer('get_report b1', null);
-    const [first, second, third, fourth] = await Promise.all(opening);
-    assert.deepEqual([first.total, third], [0, null]);
+    assert.deepEqual([waiting('list_reports a2'), waiting('list_reports c1')], [0, 0]);
+    for (const q of ['a1', 'b1']) answer(`list_reports ${q}`, NONE);
+    const [first, second, third, fourth] = await Promise.all(searching);
+    assert.deepEqual([first.total, third.total], [0, 0]);
     assert.deepEqual([second.status, fourth.status], [503, 503]);
 
     const again = library.list(SCOPE, carol, search('c1'));
     await until(() => waiting('list_reports c1'), 'the next try');
     answer('list_reports c1', NONE);
     assert.equal((await again).total, 0);
+  });
+
+  it('Scenario: Given one person with nine searches that go on, when they search once more, then that is refused at once and nothing is logged for it, somebody else searches, and theirs all end', async () => {
+    const logs = [];
+    const { library, waiting, answer } = over({ log: line => logs.push(line) });
+    const [alice, bob] = people(2);
+    const names = Array.from({ length: 9 }, (_, n) => `a${n}`);
+    const theirs = names.map(q => library.list(SCOPE, alice, search(q)));
+    await until(() => waiting('list_reports a0'), 'the first');
+    const refused = await library.list(SCOPE, alice, search('more')).catch(error => error);
+    assert.deepEqual([refused.status, logs], [503, []]);
+    const other = library.list(SCOPE, bob, search('b1'));
+    await until(() => waiting('list_reports b1'), 'the search of somebody else');
+    answer('list_reports b1', NONE);
+    for (const q of names) {
+      await until(() => waiting(`list_reports ${q}`), q);
+      answer(`list_reports ${q}`, NONE);
+    }
+    const totals = (await Promise.all([other, ...theirs])).map(({ total }) => total);
+    assert.deepEqual(new Set(totals), new Set([0]));
   });
 });

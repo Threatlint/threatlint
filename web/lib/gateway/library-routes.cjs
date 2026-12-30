@@ -34,10 +34,7 @@ const FILES_AT_ONCE = 4;
 /** The most that the Markdown of an opened report may take as JSON, where a control character takes six bytes. */
 const MOST_AS_JSON = 64 * 1024 * 1024;
 
-const missing = (res, error) => {
-  res.status(404).json({ error });
-  return null;
-};
+const missing = (res, error) => res.status(404).json({ error });
 
 /** Refuses a report whose Markdown is far larger as JSON than as a file. */
 function requireReadable({ markdown }) {
@@ -131,7 +128,8 @@ function registerLibraryRoutes(
   const answers = createHeldAnswers({ directory: answersDirectory, log });
   /**
    * hold(req, res, make) of held-answers.cjs, with atOnce places for organizations and as many for personal libraries.
-   * What waits for somebody's own worker stays out of make: a slow one would hold a place that all people share.
+   * What waits for somebody's own worker, or for other calls of theirs, stays out of make: a slow one would hold a
+   * place that all people share.
    */
   const placesFor = atOnce => {
     const [organizations, personal] = [answers.places(atOnce), answers.places(atOnce)];
@@ -221,26 +219,28 @@ function registerLibraryRoutes(
   );
   app.get(
     '/api/library/reports/:id/:format',
-    route((req, res) => {
+    route(async (req, res) => {
       const id = reportIdOf(req.params.id);
       const format = formatOf(req.params.format);
       const { user, scope } = viewer(req);
-      return holdFile(req, res, async () => {
+      let isMissing = false;
+      await holdFile(req, res, async () => {
         const file = await library.artifact(scope, id, format, user.id);
-        if (!file) {
-          const isThere = await library.exists(scope, id, user.id);
-          return missing(
-            res,
-            isThere
-              ? `This report has no ${FORMAT_NAMES[format]} version`
-              : 'Report not found in the library',
-          );
-        }
+        isMissing = !file;
+        if (isMissing) return null;
         // The type is the gateway's own for the format, never a worker's; nosniff is set for every reply.
         res.attachment(file.filename);
         res.type(file.contentType);
         return file.content;
       });
+      if (!isMissing) return;
+      const isThere = await library.exists(scope, id, user.id);
+      missing(
+        res,
+        isThere
+          ? `This report has no ${FORMAT_NAMES[format]} version`
+          : 'Report not found in the library',
+      );
     }),
   );
   app.delete(

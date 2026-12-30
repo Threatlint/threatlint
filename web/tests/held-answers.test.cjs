@@ -121,7 +121,7 @@ describe('Feature: a whole report or file is made in a place and sent from the d
   });
 
   it('Scenario: Given an answer that is being made and does not end, when others wait too long, then they are told to try again and nothing is made for them, another kind goes on for the same person too, and it goes on once the first failed', async t => {
-    const { all, app, ask, send, made, answers } = await setup(t, { waitMs: 100 });
+    const { all, app, ask, send, made, answers, logs } = await setup(t, { waitMs: 100 });
     let fail;
     answers['/alice/1'] = () => new Promise((_resolve, reject) => (fail = reject));
     const failing = send('/alice/1');
@@ -130,6 +130,7 @@ describe('Feature: a whole report or file is made in a place and sent from the d
     app.get('/other', (_req, res) => other('alice', res, async () => Buffer.from('there')));
     for (const person of ['alice', 'bob'])
       await refused(ask(`/${person}/${SMALL}`), 'library_busy', /^Many reports/);
+    assert.deepEqual([logs.length, /faster than they can be opened/.test(logs[0])], [1, true]);
     assert.equal(String(await (await ask('/other')).body()), 'there');
     fail(new Error('not there'));
     assert.equal((await failing.answer).status, 500);
@@ -207,7 +208,8 @@ describe('Feature: a whole report or file is made in a place and sent from the d
     assert.equal((await ask(`/alice/${LARGE}`)).status, 200);
     free = 0.9 * GiB;
     assert.equal((await ask(`/bob/${SMALL}`)).status, 200);
-    await refused(ask(`/bob/${LARGE}`), 'disk_full', /^The disk of this server/, 507);
+    for (let n = 0; n < 2; n += 1)
+      await refused(ask(`/bob/${LARGE}`), 'disk_full', /^The disk of this server/, 507);
     assert.match(logs.join('\n'), /^[^\n]*disk of this server is almost full[^\n]*$/);
   });
 

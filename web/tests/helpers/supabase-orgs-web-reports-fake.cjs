@@ -50,7 +50,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 function organizationWebReports(project, tools) {
   const { deny, refuse, lockTimeout, memberRole, reportOf, isDeleted, currentOf, dayRoom } = tools;
   const { isPublishing, addToDay, publishReport, staleObjects, objects } = tools;
-  const { liveIn, versionBytes } = tools;
+  const { liveIn, versionBytes, listedReport } = tools;
   /** report_file_tickets, by person and action. */
   const tickets = new Map();
   Object.assign(project, { webReports: true, reportFileTickets: tickets });
@@ -59,7 +59,9 @@ function organizationWebReports(project, tools) {
   function reportState({ actor }, { p_org: orgId, p_id: id }) {
     memberRole(actor, orgId);
     const row = reportOf(orgId, id);
-    return row && !isDeleted(row) ? { id, version: row.version } : null;
+    if (!row || isDeleted(row)) return null;
+    const { version, title, has_pdf, has_docx, artifacts } = listedReport(row);
+    return { id, version, title, has_pdf, has_docx, artifacts };
   }
 
   /** require_own_origin: held is the row of a version */

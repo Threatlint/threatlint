@@ -343,7 +343,9 @@ describe('Feature: which library a page has', () => {
     const opening = [];
     for (const { each, made } of places)
       opening.push((await enter(BOB_GITHUB, each)).get(`${LIBRARY}/${made.id}/md`));
-    const read = () => callsOf(callName('threatlint_get_report')).length;
+    const ids = new Set(places.map(({ made }) => made.id));
+    const read = () =>
+      callsOf(callName('threatlint_report_state')).filter(({ body }) => ids.has(body.p_id)).length;
     await until(() => callsOf('storage:sign').length, 'the first');
     await quiet(100);
     assert.equal(read(), 1);

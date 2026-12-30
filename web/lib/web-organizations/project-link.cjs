@@ -48,7 +48,8 @@
  * that does not take changes from the web, or no longer, is told as sign_in_not_configured. Every
  * failure is a SupabaseError of the kinds that the client throws (client.cjs), so the modules treat both ways
  * alike. A call that finds no free connection waits for its turn (connection-line.cjs), and its time limit
- * begins then. No error and no log line names a person, a value of a call, a token, the database's address or its
+ * begins then. The people take turns, so one person's many calls hold up their own alone; what opens a report for
+ * somebody waits for none of their other calls either (OPENS). No error and no log line names a person, a value of a call, a token, the database's address or its
  * password.
  */
 const {
@@ -84,6 +85,9 @@ const TIMINGS = Object.freeze({
 });
 /** Connections: the login may have 20 (deploy/supabase/README.md). */
 const CONNECTIONS = Object.freeze({ work: 8, access: 2 });
+/** Of the work connections, how many one person's calls use at a time, and how many more of them may wait. */
+const PER_PERSON = 2;
+const MOST_WAITING = 100;
 /** How many questions of access() go in one statement: few enough for its time limit. */
 const ACCESS_AT_ONCE = 500;
 
@@ -140,6 +144,12 @@ const CHANGES = Object.freeze({
   confirm_member: ['p_github_id', 'p_role'],
   set_github_role: ['p_role'],
 });
+/**
+ * What is asked while the gateway holds one of the few places in which reports are opened for everybody
+ * (../gateway/held-answers.cjs), once at a time for a person in each kind of place. It has a line of its own, or
+ * somebody's lists and searches would keep that place from the others.
+ */
+const OPENS = new Set(['get_report', 'report_file_ticket download']);
 /** Functions of this link alone: no module asks for them by name. */
 const OWN = new Set(['sync_person', 'github_ticket', 'web_model_ticket', 'report_file_ticket']);
 
@@ -168,6 +178,7 @@ function statusOf(state) {
 
 const unavailable = (code, message) => new SupabaseError('unavailable', code, message);
 const closing = () => unavailable('closed', 'The shared library is closing');
+const tooMany = () => unavailable('busy', 'Too many calls of one person wait already');
 const timedOut = () => unavailable('timeout', 'The shared library database did not answer in time');
 
 const signInAgain = () =>
@@ -300,9 +311,9 @@ function createProjectLink({
   }
 
   /** The line in front of a pool. sending(questions) is what send() needs for them. */
-  function lineFor(what, { atOnce, waitMs }, sending) {
+  function lineFor(what, limits, sending) {
     const ask = createConnectionLine({
-      ...{ connections: CONNECTIONS[what], atOnce, waitMs, late: timedOut },
+      ...{ connections: CONNECTIONS[what], late: timedOut, full: tooMany, ...limits },
       async connect() {
         try {
           return await pools[what].connect();
@@ -315,24 +326,28 @@ function createProjectLink({
         await send(connection, entries, sending(entries.map(({ question }) => question)));
       },
     });
-    return async question => {
+    return async (question, person) => {
       if (closed) throw closing();
-      return ask(question);
+      return ask(question, person);
     };
   }
   const { waitMs, accessWaitMs } = settings;
-  const askWork = lineFor('work', { atOnce: 1, waitMs }, ([{ statement, ms }]) => ({
-    statement,
-    ms: ms(),
-  }));
+  const askWork = lineFor(
+    'work',
+    { atOnce: 1, waitMs, perPerson: PER_PERSON, mostWaiting: MOST_WAITING },
+    ([{ statement, ms }]) => ({ statement, ms: ms() }),
+  );
   const askAccess = lineFor(
     'access',
     { atOnce: ACCESS_AT_ONCE, waitMs: accessWaitMs },
     questions => ({ statement: accessStatement(questions), ms: accessMs }),
   );
 
-  const call = (actor, name, args, ms = () => settings.callMs) =>
-    askWork({ statement: statementOf(name, actor, args), ms });
+  const call = (actor, name, args, ms = () => settings.callMs) => {
+    const isOpening = OPENS.has(name) || OPENS.has(`${name} ${args.p_action}`);
+    const line = isOpening ? `${actor} opens` : actor;
+    return askWork({ statement: statementOf(name, actor, args), ms }, line);
+  };
 
   // ── The project's services ────────────────────────────────────────────────────────────────────
 

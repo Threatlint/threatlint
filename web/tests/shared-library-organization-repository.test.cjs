@@ -898,7 +898,7 @@ describe('Feature: reading one organization’s library', () => {
     context.stub.calls.length = 0;
 
     assert.equal(await context.repository.artifact(context.at(), published.id, 'pdf'), null);
-    assert.deepEqual(names(context), [GET]);
+    assert.deepEqual(names(context), [STATE]);
   });
 
   for (const format of ['md', 'pdf', 'docx'])

@@ -784,7 +784,7 @@ The scenarios are in `web/tests/shared-library-orgs-rls.test.cjs`, with what it 
 
 | Function | Who | Answers |
 |---|---|---|
-| `threatlint_report_state(p_org, p_id)` | desktop | `{ id, version }` of a live report, null when it is missing or deleted. For a member, else `not_member` |
+| `threatlint_report_state(p_org, p_id)` | desktop | `{ id, version, title, has_pdf, has_docx, artifacts }` of a live report as in `threatlint_get_report`, without opening its findings: what a download needs. Null when it is missing or deleted. For a member, else `not_member` |
 | `threatlint_gw_report_state` | gateway | the same |
 | `threatlint_gw_delete_report`, `threatlint_gw_my_versions`, `threatlint_gw_list_reports`, `threatlint_gw_list_findings`, `threatlint_gw_facets`, `threatlint_gw_get_report` | gateway | what their desktop twins do (§6, §13), with `p_actor` first |
 | `threatlint_gw_publish_report(p_actor, p_org, p_report, p_findings)` | gateway | what its desktop twin does, for files that came through a ticket. A file that a desktop app uploaded is `library_artifact_missing` here |

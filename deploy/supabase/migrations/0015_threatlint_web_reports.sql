@@ -85,8 +85,9 @@ alter table threatlint_private.report_file_tickets enable always trigger report_
 
 -- ── Reports ──────────────────────────────────────────────────────────────────
 
--- The version that report p_id of p_org has now: {id, version}, or null for one that is missing or deleted.
--- For whoever needs no more than that, as op_get_report opens every text of the report.
+-- The version that report p_id of p_org has now, with what a download needs: {id, version, title, has_pdf,
+-- has_docx, artifacts}, or null for one that is missing or deleted. For whoever needs no more than that, as
+-- op_get_report opens every text of the report.
 create or replace function threatlint_private.op_report_state(p_actor bigint, p_org text, p_id text)
 returns jsonb
 language plpgsql
@@ -98,8 +99,12 @@ begin
   perform threatlint_private.check_actor(p_actor);
   perform threatlint_private.member_role(p_actor, p_org);
   return (
-    select jsonb_build_object('id', r.id, 'version', r.version)
+    select jsonb_build_object('id', r.id, 'version', r.version, 'title', v.title, 'has_pdf', s.has_pdf,
+      'has_docx', s.has_docx, 'artifacts', s.artifacts)
     from public.threatlint_reports r
+      join threatlint_private.opened_versions v
+        on v.org_id = r.org_id and v.report_id = r.id and v.version = r.version
+      cross join lateral threatlint_private.version_summary(r.org_id, r.id, r.version) s
     where r.org_id = p_org and r.id = p_id and r.deleted_at is null
   );
 end

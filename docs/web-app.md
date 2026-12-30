@@ -206,7 +206,8 @@ An organization has one report library for the web app and the desktop app. A re
 - **Reports arrive as described under [Shared findings and reports](#shared-findings-and-reports)**, from the running Workbench of the member. The [limits are those of the project](../deploy/supabase/README.md#limits-and-organizations): how much may be published in a day, and not how many reports there are.
 - **What a viewer has is not published**, nor what somebody has who is signed in nowhere any more. It waits in their Workbench, and the list tells a viewer, and everybody in a suspended organization, how many of their own reports wait there. Once they are signed in again, or are an analyst again, it is published when their Workbench runs. Changing to another organization is no sign-out: what was finished before still goes to the organization it was made in.
 - **A report that a member published from the desktop app is replaced only from there**, also when a Workbench on the web names the same one.
-- **At most two people search the texts or open a report at the same time**, and each person does one of these at a time, because the project opens the encrypted texts for it. The others wait up to 30 seconds and are then told to try again. Lists without a search do not wait.
+- **At most two people search the texts at the same time, and at most two open a report**, and each person does one of each at a time, because the project opens the encrypted texts for it. The others wait up to 30 seconds and are then told to try again; a tenth search of one person is refused at once. Lists without a search and downloads do not wait for these.
+- **People take turns at the project**: one person has at most two other questions there at a time, and the rest of theirs wait while everybody else's go on.
 - **A page from before a change of organization deletes nothing.** It says that the open organization has changed: load it again.
 - **When the project does not answer**, the lists say so. They never show the gateway's own library instead.
 
@@ -388,6 +389,8 @@ location / {
     proxy_read_timeout 3600s;
 }
 ```
+
+[Binary uploads](web-vps-deployment.md#binary-uploads) need the second location of `deploy/nginx/threatlint-web.conf` as well. Without it a gateway with `THREATLINT_WEB_TRUST_PROXY=1` refuses them.
 
 ### Profiles, memory and the size of the server
 
