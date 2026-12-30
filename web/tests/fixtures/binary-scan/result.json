@@ -5,7 +5,7 @@
   "observedAt": "2026-01-01T00:00:00Z",
   "subject": {
     "name": "app.apk",
-    "sha256": "2670a13a4949819dd1602d015c6535f2d3fad87a8e17551fb1065352f8722fb7",
+    "sha256": "2e4939b5bf25ac20de65607cee950a8e42744c7cbf928d4a191e8ebc86e72935",
     "bytes": 1259,
     "format": "zip",
     "architecture": "",

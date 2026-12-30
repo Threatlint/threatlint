@@ -439,7 +439,10 @@ def archive(
     pairs = list(members.items()) if isinstance(members, dict) else list(members)
     with zipfile.ZipFile(buffer, "w", method) as container:
         for name, content in pairs:
-            container.writestr(zipfile.ZipInfo(name), content, method)
+            entry = zipfile.ZipInfo(name)
+            # zipfile takes these two from the machine it runs on; fixed, the bytes are the same everywhere.
+            entry.create_system, entry.external_attr = 3, 0o600 << 16
+            container.writestr(entry, content, method)
     data = bytearray(buffer.getvalue())
     place = -1
     for name, _content in pairs:

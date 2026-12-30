@@ -1,7 +1,7 @@
 # Binary analysis: app.apk
 
 **File name**: `app.apk`
-**SHA-256**: `2670a13a4949819dd1602d015c6535f2d3fad87a8e17551fb1065352f8722fb7`
+**SHA-256**: `2e4939b5bf25ac20de65607cee950a8e42744c7cbf928d4a191e8ebc86e72935`
 **Size**: 1,259 bytes
 **Format**: ZIP-based container, archive
 **Scanned at**: 2026-01-01T00:00:00Z

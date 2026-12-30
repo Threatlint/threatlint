@@ -38,7 +38,6 @@
  * This module requires no file system module: it writes nothing itself.
  */
 const crypto = require('node:crypto');
-const path = require('node:path');
 const { HttpError } = require('./http.cjs');
 const { createLimiter } = require('./concurrency.cjs');
 const { runCli } = require('./python-cli.cjs');
@@ -136,7 +135,12 @@ const plain = (value, limit) =>
  */
 function displayName(filename) {
   return (
-    redactText(path.basename(String(filename || 'binary')))
+    // The last part after either separator: a browser on Windows may send a path, whatever runs the Workbench.
+    redactText(
+      String(filename || '')
+        .split(/[\\/]/)
+        .pop() || 'binary',
+    )
       .replace(/[^\w.() -]/g, '_')
       // It is also an argument of the CLI (--name), where a leading hyphen would read as an option.
       .replace(/^-+/, match => '_'.repeat(match.length))
