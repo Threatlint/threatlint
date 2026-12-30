@@ -421,6 +421,26 @@ describe('Feature: what the gateway refuses from a worker', () => {
 });
 
 describe('Feature: the owner is told which of their reports were not published', () => {
+  it('Scenario: Given somebody who may not publish now, when their waiting reports are asked for again and again, then the worker is read once in a while, and once for all who ask meanwhile', async t => {
+    let time = 0;
+    const { sync, repository, fake } = await setup(t, { now: () => time });
+    const [there, waits, deleted] = [publishedReport(), publishedReport(), publishedReport()];
+    for (const report of [there, waits, deleted]) fake(ALICE.id).publish(report, files());
+    const owner = { id: ALICE.id, name: ALICE.displayName };
+    for (const report of [there, deleted]) await repository.upsert(ACME, owner, report, files());
+    await repository.remove(ACME, deleted.id, { id: ALICE.id });
+    const read = () => fake(ALICE.id).requests.length;
+    const three = [1, 2, 3].map(() => sync.waiting(ALICE));
+    assert.deepEqual(await Promise.all(three), [1, 1, 1]);
+    assert.equal(await sync.waiting(ALICE), 1);
+    assert.equal(read(), 1);
+    assert.equal(await sync.waiting({ ...ALICE, company: null }), 3, 'another scope');
+    fake(ALICE.id).reports.delete(waits.id);
+    time += SYNC_DEFAULTS.throttleMs;
+    assert.equal(await sync.waiting(ALICE), 0);
+    assert.equal(read(), 3);
+  });
+
   it('Scenario: Given a report with more findings than the library accepts when the worker syncs then it is refused once, never fetched again for that version, and listed as unpublished for its owner only', async t => {
     const { sync, repository, fake } = await setup(t, { users: [ALICE, BOB] });
     const big = publishedReport({

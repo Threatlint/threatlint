@@ -59,12 +59,14 @@ const finding = (from, overrides = {}) => ({
  * The shell on the Findings page, loaded with `organization` open (null: none) and `active` as the
  * status says. `answer` is what a library answer adds (a function of the URL, or an object);
  * `status` what GET /api/shared-library answers; both can be replaced on the returned page. helpers are
- * page modules of their own, loaded before the shell; review: false is a viewer.
+ * page modules of their own, loaded before the shell; review: false is a viewer. webProfile is what the
+ * profile of a web app that shares its organizations has besides (web-profile.js).
  */
 async function open({
-  organization = ACME,
+  webProfile = null,
+  organization = webProfile ? null : ACME,
   active = true,
-  web = false,
+  web = Boolean(webProfile),
   reports = [report(), THEIRS],
   findings = [finding(report()), finding(THEIRS, { id: 'CR-1' })],
   answer = { organization: HERE(ACME) },
@@ -97,6 +99,7 @@ async function open({
         organization,
         sharedLibrary,
         startsFor: () => ({ organization: organization?.id ?? 'none' }),
+        ...webProfile,
       });
     },
     route: request => {

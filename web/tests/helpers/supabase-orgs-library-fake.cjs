@@ -30,7 +30,10 @@
  * text, so stub.fetchImpl answers them here, in the same way: they are in stub.calls (with object, or
  * objects for a removal), and stub.failures and stub.hold know them by these names:
  *
- *   storage:upload, storage:download, storage:remove
+ *   storage:upload, storage:download, storage:remove, storage:sign
+ *
+ * With the project's secret key Storage signs addresses (signed-storage.cjs), and removes any file. The web
+ * gateway's functions for the reports are in supabase-orgs-web-reports-fake.cjs.
  *
  * Not copied: the size of a sealed text (its UTF-8 length is counted), an upsert that waits for a publish
  * that has already checked its file (it is refused at once), the count of the organization_deleted event
@@ -39,12 +42,16 @@
 const crypto = require('node:crypto');
 const model = require('../../lib/data/library-model.cjs');
 const { agentIdsMatching } = require('../../lib/agents.cjs');
-const { startOrganizationsProject, callName } = require('./supabase-orgs-fake.cjs');
+const { startOrganizationsProject, callName, SqlError } = require('./supabase-orgs-fake.cjs');
+const { SECRET_KEY } = require('./supabase-orgs-github-fake.cjs');
+const { organizationWebReports } = require('./supabase-orgs-web-reports-fake.cjs');
+const { signedStorage } = require('./signed-storage.cjs');
 const { githubIdentity, KEY, PROJECT_URL } = require('./supabase-auth-stub.cjs');
 const { publishedReport } = require('./library-conformance.cjs');
 
 const RPC_PATH = '/rest/v1/rpc/';
 const OBJECT_PATH = /^\/storage\/v1\/object\/(authenticated\/)?threatlint-reports\/(.+)$/;
+const SIGNED_PATH = /^\/storage\/v1\/object\/(?:upload\/)?sign\/threatlint-reports(?:\/(.+))?$/;
 const REMOVE_PATH = '/storage/v1/object/threatlint-reports';
 const HOUR = 3_600_000_000;
 const DAY = 24 * HOUR;
@@ -75,13 +82,6 @@ const SOURCES = [
 /** The most reports in a page of metric_reports or a call of metric_facts, and findings in one. */
 const METRIC_PAGE = 5000;
 
-class SqlError extends Error {
-  constructor(status, code, message) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
 const deny = (code, text) => {
   throw new SqlError(403, '42501', `${code}: ${text}`);
 };
@@ -201,8 +201,8 @@ const versionBytes = version =>
  *   project.reports     the reports: Map of "<org>|<id>" to { org_id, id, owner_github_id, version,
  *                       updated_at, deleted_at, deleted_by, versions: Map of version to its row, with
  *                       files and findings }
- *   project.objects     Storage: Map of name to { bytes, owner (Supabase user id), contentType,
- *                       created_at, updated_at (microseconds) }
+ *   project.objects     Storage: Map of name to { bytes, owner (Supabase user id; null for a file that
+ *                       came with a signed address), contentType, created_at, updated_at (microseconds) }
  *   project.publish(person, org, report, files)   the person publishes from another computer, with
  *                       every check and event; report is a PublishedReport or part of one, files its
  *                       Buffers. Answers { id, version, status }; throws when it is refused
@@ -280,6 +280,8 @@ async function startOrganizationsLibrary(t, options) {
     const person = people.get(githubId);
     return person?.display_name ?? (person?.login ? `@${person.login}` : '');
   };
+  /** The app of an event (0013): the web gateway names a person who has no Supabase user there. */
+  const appOf = account => (account.userId ? null : 'web');
   function logEvent(actor, orgId, kind, columns) {
     events.push({
       id: events.length + 1,
@@ -516,14 +518,18 @@ async function startOrganizationsLibrary(t, options) {
       invalid('it breaks the library rule threatlint_report_versions_local_check');
   }
 
-  /** The limits of op_publish_report, in its order. held is the version it replaces, or null. */
-  function checkLimits({ actor, orgId, id, next, held, republished }) {
+  /**
+   * The limits of op_publish_report, in its order: what the publish takes of the day. held is the version it
+   * replaces, or null. Files without an uploader counted when their ticket was given.
+   */
+  function checkLimits({ actor, uploader, orgId, id, next, held, republished }) {
     const over = quota =>
       refuse(`library_quota_exceeded:${quota}`, `Not published: the ${quota} quota is used up.`);
     const bytes = versionBytes(next);
-    const files = next.files.reduce((sum, file) => sum + file.size, 0);
+    const stored = next.files.reduce((sum, file) => sum + file.size, 0);
+    const files = uploader === null ? 0 : stored;
     const added = 1 + next.findings.length + next.files.length;
-    const rows = 1024 + (republished ? 0 : 1024 * added + bytes - files);
+    const rows = 1024 + (republished ? 0 : 1024 * added + bytes - stored);
     const room = dayRoom(actor, orgId);
     if (room.person < files + 10 * rows) over('ownerDay');
     if (room.project < 10 * rows) over('libraryDay');
@@ -537,11 +543,16 @@ async function startOrganizationsLibrary(t, options) {
       if ((!held || bytes > before) && total > quota + (isMinor ? Math.floor(quota / 16) : 0))
         over('scopeBytes');
     }
-    published.push({ actor, at: micros(), files, rows });
+    return { actor, at: micros(), files, rows };
   }
 
   /** op_publish_report. Everything is checked before anything changes: a refusal rolls back. */
-  function publishReport({ actor, account }, { p_org: orgId, p_report, p_findings }) {
+  function publishReport(
+    { actor, account },
+    { p_org: orgId, p_report, p_findings },
+    beforeReplacing = () => {},
+  ) {
+    const uploader = account.userId ?? null;
     if (!membershipOf(orgId, actor)) notMember();
     if (publishing.has(actor)) lockTimeout();
     const role = memberRole(actor, orgId, { lock: true });
@@ -563,7 +574,7 @@ async function startOrganizationsLibrary(t, options) {
     const files = declared.map(format => {
       const what = `the ${FILE_NAMES[format]} file of report ${id} version ${version}`;
       const object = objects.get(`${orgId}/${id}/${version}/report.${format}`);
-      if (!object || object.owner !== account.userId)
+      if (!object || object.owner !== uploader)
         refuse('library_artifact_missing', `${what} is not in storage`);
       const { size } = artifacts[format];
       if (object.bytes.length !== size)
@@ -578,7 +589,7 @@ async function startOrganizationsLibrary(t, options) {
       ...row,
       files,
       findings: submittedFindings(p_findings),
-      uploader_id: account.userId,
+      uploader_id: uploader,
       published_at: now,
     };
     const before = existing?.versions.get(version) ?? null;
@@ -589,7 +600,13 @@ async function startOrganizationsLibrary(t, options) {
         );
     } else checkColumns(next);
     const held = existing ? currentOf(existing) : null;
-    checkLimits({ actor, orgId, id, next: before ?? next, held, republished: Boolean(before) });
+    const republished = Boolean(before);
+    const taken = checkLimits({
+      ...{ actor, uploader, orgId, id, held, republished },
+      next: before ?? next,
+    });
+    if (held) beforeReplacing(id, held);
+    published.push(taken);
 
     const previous = existing?.version ?? null;
     const report = existing ?? {
@@ -603,7 +620,9 @@ async function startOrganizationsLibrary(t, options) {
     if (!before) report.versions.set(version, Object.freeze(structuredClone(next)));
     Object.assign(report, { version, updated_at: now });
     reports.set(keyOf(orgId, id), report);
-    logEvent(actor, orgId, 'report_published', { report_id: id, count: p_findings.length });
+    logEvent(actor, orgId, 'report_published', {
+      ...{ report_id: id, count: p_findings.length, app: appOf(account) },
+    });
     project.recordChange(orgId, 'library');
     return { status: 'published', id, version, previous_version: previous };
   }
@@ -617,7 +636,7 @@ async function startOrganizationsLibrary(t, options) {
     );
 
   /** op_delete_report */
-  function deleteReport({ actor }, { p_org: orgId, p_id: id }) {
+  function deleteReport({ actor, account }, { p_org: orgId, p_id: id }) {
     if (!['administrator', 'analyst'].includes(memberRole(actor, orgId, { lock: true })))
       deny(
         'forbidden',
@@ -629,6 +648,7 @@ async function startOrganizationsLibrary(t, options) {
     logEvent(actor, orgId, 'report_deleted', {
       subject_github_id: Number(row.owner_github_id),
       report_id: id,
+      app: appOf(account),
     });
     project.recordChange(orgId, 'library');
     return { id, version: row.version, formats: formatsOf(currentOf(row)) };
@@ -904,7 +924,7 @@ async function startOrganizationsLibrary(t, options) {
       .filter(
         ([name, object]) =>
           name.startsWith(`${orgId}/`) &&
-          object.owner === account.userId &&
+          object.owner === (account.userId ?? null) &&
           Math.max(object.created_at, object.updated_at) < micros() - HOUR &&
           objectParts(name) &&
           !isPublished(objectParts(name)),
@@ -927,6 +947,26 @@ async function startOrganizationsLibrary(t, options) {
     threatlint_metric_reports: metricReports,
     threatlint_metric_facts: metricFacts,
   };
+
+  // For the web gateway, whose account has no Supabase user. Its answers are copies too.
+  const forGateway = {
+    ...OPERATIONS,
+    ...organizationWebReports(project, {
+      ...{ deny, refuse, lockTimeout, memberRole, isDeleted, currentOf, dayRoom },
+      ...{ publishReport, staleObjects, objects },
+      reportOf: (orgId, id) => reports.get(keyOf(orgId, id)) ?? null,
+      isPublishing: actor => publishing.has(actor),
+      addToDay: (actor, files) => published.push({ actor, at: micros(), files, rows: 0 }),
+    }),
+  };
+  project.addOperations(
+    Object.fromEntries(
+      Object.entries(forGateway).map(([name, operation]) => [
+        name,
+        (context, args) => structuredClone(operation(context, args)),
+      ]),
+    ),
+  );
 
   /** One function call as PostgREST answers it. The answer is a copy: no test changes a row by it. */
   function perform(account, name, args) {
@@ -959,6 +999,7 @@ async function startOrganizationsLibrary(t, options) {
 
   // ── Storage ──
 
+  const SERVICE = Object.freeze({ userId: null });
   function upload(account, name, call) {
     if (!Object.values(TYPES).includes(call.headers['content-type']))
       return storageError(
@@ -974,11 +1015,13 @@ async function startOrganizationsLibrary(t, options) {
         'Payload too large',
         'The object exceeded the maximum allowed size',
       );
-    if (!mayUpload(account, name) || call.headers['x-metadata']) return accessDenied();
+    const isService = account === SERVICE;
+    if (!isService && (!mayUpload(account, name) || call.headers['x-metadata']))
+      return accessDenied();
     const existing = objects.get(name);
     if (existing && call.headers['x-upsert'] !== 'true')
       return storageError('409', 'Duplicate', 'Duplicate', 'The resource already exists');
-    if (existing && !mayChange(account, name)) return accessDenied();
+    if (existing && !isService && !mayChange(account, name)) return accessDenied();
     objects.set(name, {
       bytes: Buffer.from(call.body),
       owner: account.userId,
@@ -992,13 +1035,37 @@ async function startOrganizationsLibrary(t, options) {
   function removeObjects(account, names) {
     if (!Array.isArray(names) || !names.length || names.length > 1000)
       return storageError('400', 'InvalidRequest', 'Error', 'prefixes must hold 1 to 1000 names');
-    const gone = names.filter(name => objects.has(name) && mayChange(account, name));
+    const gone = names.filter(
+      name => objects.has(name) && (account === SERVICE || mayChange(account, name)),
+    );
     for (const name of gone) objects.delete(name);
     return { status: 200, body: gone.map(name => ({ name })) };
   }
 
+  const isServiceCall = headers =>
+    headers.get('apikey') === SECRET_KEY && !headers.has('authorization');
+  const respond = ({ status, body }) =>
+    Buffer.isBuffer(body)
+      ? new Response(body, { status, headers: { 'content-type': 'application/octet-stream' } })
+      : Response.json(body, { status });
+  const signed = signedStorage({
+    now: () => stub.now(),
+    isService: isServiceCall,
+    has: name => objects.has(name),
+    upload: (name, headers, body) =>
+      respond(upload(SERVICE, name, { headers: Object.fromEntries(headers), body })),
+    download: name =>
+      respond(
+        objects.has(name)
+          ? { status: 200, body: Buffer.from(objects.get(name).bytes) }
+          : storageError('404', 'NoSuchKey', 'not_found', 'Object not found'),
+      ),
+  });
+
   /** Storage's answer to call: { status, body }, body a Buffer for a download. */
   function answerStorage(call, account) {
+    const isService = isServiceCall(new Headers(call.headers));
+    if (call.name === 'storage:remove' && isService) return removeObjects(SERVICE, call.objects);
     if (call.headers.apikey !== KEY)
       return { status: 401, body: { message: 'No API key found in request' } };
     if (!account) return storageError('400', 'InvalidJWT', 'InvalidJWT', 'jwt malformed');
@@ -1026,7 +1093,11 @@ async function startOrganizationsLibrary(t, options) {
     const headers = Object.fromEntries(new Headers(init.headers));
     const call = { method, path: url.pathname, query: {}, headers, body: init.body ?? null };
     if (object) call.object = object[2].split('/').map(decodeURIComponent).join('/');
-    if (object && !object[1] && method === 'POST') call.name = 'storage:upload';
+    const signing = SIGNED_PATH.exec(url.pathname);
+    if (signing) {
+      if (signing[1]) call.object = signing[1];
+      call.name = { PUT: 'storage:upload', GET: 'storage:download' }[method] ?? 'storage:sign';
+    } else if (object && !object[1] && method === 'POST') call.name = 'storage:upload';
     else if (object?.[1] && method === 'GET') call.name = 'storage:download';
     else if (url.pathname === REMOVE_PATH && method === 'DELETE') {
       call.name = 'storage:remove';
@@ -1035,18 +1106,16 @@ async function startOrganizationsLibrary(t, options) {
     if (call.name === 'storage:upload') call.body = Buffer.from(init.body);
     stub.calls.push(call);
     if (stub.holds[call.name]) await unlessAborted(stub.holds[call.name].gate, init.signal);
+    const failing = stub.failures[call.name]?.(call);
+    if (failing) return respond(failing);
+    if (signing) return signed(method, url, new Headers(headers), call.body);
     const token = String(headers.authorization || '').replace(/^Bearer /, '');
     const known = ['storage:upload', 'storage:download', 'storage:remove'].includes(call.name);
-    const reply =
-      stub.failures[call.name]?.(call) ||
-      (known
+    return respond(
+      known
         ? answerStorage(call, stub.tokens.get(token) || null)
-        : { status: 404, body: { message: 'unknown' } });
-    const binary = Buffer.isBuffer(reply.body);
-    return new Response(binary ? reply.body : JSON.stringify(reply.body), {
-      status: reply.status,
-      headers: { 'content-type': binary ? 'application/octet-stream' : 'application/json' },
-    });
+        : { status: 404, body: { message: 'unknown' } },
+    );
   }
 
   const { fetchImpl } = stub;

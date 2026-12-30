@@ -29,6 +29,8 @@ const { createMembership, pausedAccess } = require('./lib/gateway/membership.cjs
 const { createOrganizationModels } = require('./lib/gateway/organization-models.cjs');
 const { createOrganizationPlaces } = require('./lib/gateway/organization-place.cjs');
 const { createWebConnections } = require('./lib/gateway/organization-connections.cjs');
+const { createOrganizationLibrary } = require('./lib/gateway/organization-reports.cjs');
+const { createLibraryScopes } = require('./lib/gateway/library-scopes.cjs');
 const { createKeptTokens } = require('./lib/gateway/kept-tokens.cjs');
 const { createGithubFreshness } = require('./lib/gateway/github-freshness.cjs');
 const {
@@ -42,6 +44,7 @@ const {
   DATABASE_URL_ENV,
 } = require('./lib/web-organizations/config.cjs');
 const { createProjectLink } = require('./lib/web-organizations/project-link.cjs');
+const { createReportFiles } = require('./lib/web-organizations/report-files.cjs');
 const { createGitHubNames } = require('./lib/web-organizations/github-number.cjs');
 const { createModuleSets } = require('./lib/web-organizations/module-sets.cjs');
 const { createUsersConfig, createSupabaseUsers } = require('./lib/supabase-users.cjs');
@@ -152,6 +155,7 @@ function createWebApp(options = {}) {
     membership = null,
     models = null,
     connections = null,
+    organizationLibrary = null,
     kept = null,
     freshness = null;
   // Settles once the organization records are brought up to date at startup (never rejects).
@@ -214,6 +218,11 @@ function createWebApp(options = {}) {
         ...{ link, places: inOrganizations, project: config.host, log: logLine },
       });
       connections = createWebConnections({ places: inOrganizations, log: logLine });
+      organizationLibrary = createOrganizationLibrary({
+        ...{ places: inOrganizations, reportFiles: createReportFiles({ link, log: logLine }) },
+        mayPublish: user => mayPublish(user),
+        log: logLine,
+      });
     }
     access = createAccessControl({
       directory,
@@ -324,12 +333,18 @@ function createWebApp(options = {}) {
     release();
     throw error;
   }
-  // The shared report library: PostgreSQL with a database, else files under the state directory.
-  const library =
+  // The gateway's own report library: PostgreSQL with a database, else files under the state directory. That of
+  // an organization is in the team library's project where the organizations are.
+  const ownLibrary =
     options.library ||
     (database
       ? createPgReportLibrary({ db: database })
       : createFileReportLibrary({ directory: path.join(directory, 'library') }));
+  const library = organizationLibrary
+    ? createLibraryScopes({
+        ...{ own: ownLibrary, organizations: organizationLibrary, now: shared.now, log: logLine },
+      })
+    : ownLibrary;
   librarySync = createLibrarySync({
     library,
     workers,
@@ -595,7 +610,11 @@ function createWebApp(options = {}) {
     },
   });
   // The company-shared report library, served by the gateway; the worker's own library is never reached.
-  registerLibraryRoutes(app, { library, sync: librarySync, access });
+  registerLibraryRoutes(app, {
+    ...{ library, sync: librarySync, access, log: logLine },
+    personOf: ({ id }) => JSON.stringify(auth.identity(id)),
+    organizationsInSupabase: Boolean(shared),
+  });
   // The page comes from here, never from a worker (lib/routes/page-files.cjs).
   registerPageFiles(app, { webRoot });
   registerPageShell(app, { webRoot });

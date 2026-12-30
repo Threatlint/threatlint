@@ -130,12 +130,13 @@ describe('Feature: a call of the project', () => {
     const { link, seen } = linked(t);
     const alice = link.forPerson(ALICE);
     for (const name of [
-      'threatlint_publish_report',
       'threatlint_gw_members',
       'threatlint_sync_person',
       'threatlint_access',
       'threatlint_github_ticket',
       'threatlint_web_model_ticket',
+      'threatlint_report_file_ticket',
+      'threatlint_id_taken',
       'threatlint_set_web_model',
       'threatlint_use_integration',
       'threatlint_set_setting',
@@ -506,6 +507,97 @@ describe('Feature: opening the model that an organization allows on the web', ()
       assert.equal(seen.service.length === 1, isServiceAsked);
     }
   });
+});
+
+describe('Feature: the files of an organization’s reports', () => {
+  const INVOKED = 'threatlint-report-files';
+  const place = { organization: 'org_a' };
+  const version = { id: 'r-1', version: 'b'.repeat(24) };
+  const upload = {
+    ...{ action: 'upload', ...place, ...version },
+    ...{ origin: '99999999-9999-4999-8999-999999999999', sizes: { md: 3 } },
+  };
+  const remove = { action: 'remove', ...place };
+
+  it('Scenario: Given each action, when it is asked for, then the ticket is for exactly that, lists go as JSON, and the service hears nothing but the ticket', async t => {
+    const { link, seen } = linked(t, {
+      answer: () => ({ ticket: TICKET }),
+      service: () => ({ files: {} }),
+    });
+    const alice = link.forPerson(ALICE);
+    const download = { action: 'download', ...place, ...version };
+    for (const body of [upload, download, remove])
+      assert.deepEqual(await alice.invoke(INVOKED, body), { files: {} });
+    const rest = [version.id, version.version];
+    assert.deepEqual(
+      seen.queries.map(({ values }) => values),
+      [
+        [ALICE, 'org_a', 'upload', ...rest, upload.origin, '{"md":3}'],
+        [ALICE, 'org_a', 'download', ...rest, null, null],
+        [ALICE, 'org_a', 'remove', null, null, null, null],
+      ],
+    );
+    assert.match(
+      seen.queries[0].text,
+      /threatlint_gw_report_file_ticket\(.*p_sizes => \$7::jsonb\)/,
+    );
+    for (const { url, headers, body } of seen.service) {
+      assert.equal(url, `${CONFIG.url}/functions/v1/threatlint-report-files-web`);
+      assert.deepEqual([headers.get('apikey'), body], [CONFIG.key, { ticket: TICKET }]);
+    }
+  });
+
+  it('Scenario: Given an upload that has nothing to do, when a ticket is asked for, then that is the answer and the service is not asked', async t => {
+    const { link, seen } = linked(t, { answer: () => ({ status: 'unchanged' }) });
+    const answer = await link.forPerson(ALICE).invoke(INVOKED, upload);
+    assert.deepEqual([answer, seen.service], [{ status: 'unchanged' }, []]);
+  });
+
+  for (const [what, { database = () => ({ ticket: TICKET }), says }, expected] of [
+    [
+      'the database refuses the report',
+      { database: () => Promise.reject(failure('P0001', 'library_owner_conflict: other')) },
+      ['refused', 'library_owner_conflict'],
+    ],
+    [
+      'the project has no such function in its database',
+      { database: () => Promise.reject(failure('42883')) },
+      ['not_found', 'PGRST202'],
+    ],
+    [
+      'the service was not deployed',
+      { says: { status: 404, code: 'NOT_FOUND', message: 'Requested function was not found' } },
+      ['unavailable', /^report_files_/],
+    ],
+    [
+      'the ticket came too late',
+      {
+        says: {
+          status: 403,
+          code: '42501',
+          message: `forbidden: this ticket is not valid; ${TICKET}`,
+        },
+      },
+      ['unavailable', 'report_files_forbidden'],
+    ],
+    [
+      'the service has no key of the project',
+      { says: { status: 503, code: 'P0001', message: 'not_configured: ask the owner' } },
+      ['unavailable', /^report_files_/],
+    ],
+    [
+      'the access of the person ended since the ticket',
+      { says: { status: 403, code: '42501', message: 'not_member: you are not a member' } },
+      ['forbidden', 'not_member'],
+    ],
+  ])
+    it(`Scenario: Given that ${what}, when files are asked for, then trouble of the service is told as that, a refusal as the refusal, and never the ticket`, async t => {
+      const { link } = linked(t, { answer: database, service: () => says });
+      const [kind, code] = await failed(link.forPerson(ALICE).invoke(INVOKED, upload));
+      assert.equal(kind, expected[0]);
+      if (expected[1] instanceof RegExp) assert.match(code, expected[1]);
+      else assert.equal(code, expected[1]);
+    });
 });
 
 describe('Feature: a change with the person’s own sign-in', () => {

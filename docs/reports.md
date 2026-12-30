@@ -106,7 +106,7 @@ The report API also exposes its structured JSON view. Markdown, the PDF report, 
 
 Wherever Threatlint attaches a Finding Review PDF report to a tracker record (AVIT, ISST, SCTASK, or DefectDojo finding), it attaches the one-page summary beside it as `[ONE PAGER SUMMARY] <report name>.pdf`. Threatlint renders the summary before any write; if it cannot, nothing is posted. A narrative-only review with no structured finding is attached without a summary. ServiceNow cannot overwrite an attachment, so before attaching to an AVIT, ISST, or SCTASK, Threatlint deletes that record's earlier Threatlint reports and summaries for the same AVIT or ticket and confirms they are gone; if it cannot, nothing new is posted. See [AVIT write-back](avit-integration.md#write-back).
 
-To remove a saved report and its files, choose **Delete…** on its Report library card and confirm. Scan run history, downloaded copies, and tracker attachments remain. In the web app, deleting a shared report removes it, and its findings, for every member of the company; the owner, an administrator, or an analyst can delete it.
+To remove a saved report and its files, choose **Delete…** on its Report library card and confirm. Scan run history, downloaded copies, and tracker attachments remain. In the web app, deleting a shared report removes it, and its findings, for every member of the company; the owner, an administrator, or an analyst can delete it. In an [organization that both apps share](web-app.md#the-reports-of-an-organization) it is gone from the desktop app too.
 
 ## What to expect
 

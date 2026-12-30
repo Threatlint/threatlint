@@ -553,7 +553,7 @@ It adds what the web gateway may ask: what somebody's access to an organization 
 
    Both commands name the project and ask before they change anything: answer `y`, as Enter alone means no. Go on only when each has reported success.
 
-`--no-verify-jwt` is right for this function and for `threatlint-credentials-web` ([migration 0011](#the-organizations-model-in-the-web-app-migration-0011)) only: their callers have a ticket, or the person's own sign-in to the web app, and no JWT of Supabase. This one refuses whatever comes without a valid ticket before it asks GitHub anything. Never use the option for `threatlint-github` or `threatlint-credentials`.
+`--no-verify-jwt` is right for this function, for `threatlint-credentials-web` ([migration 0011](#the-organizations-model-in-the-web-app-migration-0011)) and for `threatlint-report-files-web` ([migration 0015](#reports-in-the-web-app-migration-0015)) only: their callers have a ticket, or the person's own sign-in to the web app, and no JWT of Supabase. This one refuses whatever comes without a valid ticket before it asks GitHub anything. Never use the option for `threatlint-github` or `threatlint-credentials`.
 
 The repository's tests run the function against a GitHub, a database and a sign-in service in memory, so try it once in your project: connect a GitHub organization made for that, let a second account that is a member of it sign in to the web app, and take that account out of the GitHub organization again.
 
@@ -838,13 +838,102 @@ Do not change the key: the texts that are there open with that one only.
 
 #### Applying older migrations again
 
-You can apply 0014 again at any time: it encrypts only what is not encrypted yet. 0002 and 0009 to 0013 can be applied again after it, alone.
+You can apply 0014 again at any time: it encrypts only what is not encrypted yet. 0002, 0009 to 0013 and 0015 can be applied again after it, alone.
 
 **Apply 0006, 0007 and 0008 only together with 0014, in one transaction.** Each brings back functions that look for the texts where they no longer are. With one of them alone, every report that is published gets wrong keys for [Times found](#found-counts-migration-0007), and every decision a wrong digest. Neither can be corrected afterwards. In the SQL editor paste both files, one after the other, and run them at once. With `psql`:
 
 ```sh
 psql --single-transaction -v ON_ERROR_STOP=1 -f 0007_threatlint_found_counts.sql -f 0014_threatlint_sealed_reports.sql
 ```
+
+### Reports in the web app (migration 0015)
+
+With migration 0015 an organization has one report library for both apps. What a member publishes in the web app shows in the desktop app and the other way round, with the same owner, files and counts, and the same people may delete it. Until then the web app keeps the reports of organizations in a library of its own.
+
+The web server gets no key of the project's Storage. For each report the database gives it a ticket, good once and for a minute, and the Edge Function `threatlint-report-files-web` answers for it with an address for each file ([the contract](organizations-contract.md#21-reports-in-the-web-app-migration-0015)).
+
+**What you accept with it:** whoever has the web gateway's login can read, publish and delete the reports of every organization, in the name of its members. Until then that login reached only the figures for Metrics.
+
+**Turn it on**, in this order. The desktop app and a web server from before this release do not notice steps 1 to 3.
+
+1. Apply the migration after 0014, as the `postgres` role, the same way: paste [0015_threatlint_web_reports.sql](migrations/0015_threatlint_web_reports.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0015_threatlint_web_reports.sql`. Without 0014 it refuses and changes nothing. If it says `lock timeout`, nothing was changed: apply it again. `schema_version` then has a row `0015`. You can apply it again at any time.
+2. Deploy the function, from the root of this repository. It uses the project's own secret key, so there is nothing to set. The command names the project and asks: answer `y`. Go on only when it has reported success:
+
+   ```sh
+   supabase functions deploy threatlint-report-files-web --no-verify-jwt --remote=<ref> --workdir deploy --use-api
+   ```
+
+   `--no-verify-jwt` is right here, as for the other two functions of the web app: this one refuses whatever comes without a valid ticket.
+
+3. [Check the function and the Storage](#check-the-files-of-the-web-app). **If an answer is another one, stop here**, delete the function and tell the developers. Nothing is lost: the web server is not updated yet.
+4. Look what the web app's own library has of organizations: run [`organizations-count.cjs`](../../docs/web-app.md#count-the-organizations) of this release on the server. An older one does not count them, so run it from the folder of the new release, or right after step 5: it only reads, and nothing is lost in between. The line `Shared reports of organizations that are not in the list` has their number. These reports stay on the server, but the web app does not show them any more. What a member's own Workbench still has is published to the project when that member opens the web app the next time, but nothing that was deleted in the web app before. So if the number is not 0, ask the members to open the web app once. Write down the time: you need it if you go back.
+5. Update the web server as usual ([web deployment](../../docs/web-vps-deployment.md)).
+6. Try it with an organization made for that:
+
+   | Do this | Expect |
+   |---|---|
+   | Finish a small review in the web app and open **Findings** in both apps | The report is in both, with you as the owner, and its files open |
+   | Publish a report from the desktop app and open **Findings** in the web app | It is there, as one of yours |
+   | Open the web app as a viewer of that organization | They see both and have no **Delete…** |
+   | Open another organization | Neither is there |
+   | Delete the first report in the desktop app | It is gone from both and does not come back |
+
+If you update the web server before steps 1 and 2, it goes on with its own library and writes `the project has no report library for the web app yet` to its log. It asks the project again every five minutes. With the migration but without the function, the lists show, a file cannot be opened, and new reports wait in the members' Workbenches, whose owners are told so.
+
+#### Check the files of the web app
+
+The repository's tests run the function against a Storage in memory. So look once whether yours does the same. The first request has a ticket that nobody gave out:
+
+```sh
+curl -s -X POST https://<ref>.supabase.co/functions/v1/threatlint-report-files-web \
+  -H 'Content-Type: application/json' -d "{\"ticket\":\"$(printf '0%.0s' {1..64})\"}"
+```
+
+It has to answer `forbidden: this ticket is not valid; ask for a new one`. With `not_configured` the function has no key of the project.
+
+Then upload a file as the web server does. Connect with `psql` and the [gateway's connection string](#connect-the-web-gateway) without the password, which `psql` asks for. Take the number of your own GitHub account and an organization in which you are an administrator:
+
+```sql
+select public.threatlint_gw_report_file_ticket(<GitHub number>, '<org_id>', 'upload', 'storage-check',
+  repeat('a', 24), '00000000-0000-4000-8000-000000000015', '{"md": 6}');
+```
+
+Within a minute, send the ticket from its answer as above. The answer has one address, under `md`. Whoever has it can write this one file for two hours, so do not pass it on. Use it twice, and both have to succeed:
+
+```sh
+curl -s -X PUT '<address>' -H 'Content-Type: text/markdown' --data-binary 'one'
+curl -s -X PUT '<address>' -H 'Content-Type: text/markdown' --data-binary 'second'
+```
+
+In the SQL editor:
+
+```sql
+select name, owner_id, metadata ->> 'size' as size from storage.objects
+where bucket_id = 'threatlint-reports' and name like '%/storage-check/%';
+```
+
+This has to be one row, with `owner_id` null and the size 6. With an owner, the database would take none of the web app's files. With the size 3, a report whose first try failed could not be published. The file belongs to no report, so nobody sees it, and the web app removes it with others after an hour or more.
+
+#### Turn it off again
+
+Delete the function in the Dashboard (**Edge Functions → threatlint-report-files-web**). The web app still lists the reports and deletes them, but opens no file and publishes nothing. New reports wait in the members' Workbenches and are published once the function is back, within an hour while a Workbench runs. The desktop app does not notice. Leave the migration applied.
+
+**Go back to a release of the web server from before this one:** it uses its own library again, with what was in it. The reports in the project stay there. What the members' Workbenches still have goes into that library when they open the web app, also reports that somebody deleted since. This lists those, with the time from step 4. It only reads. Have an administrator delete them again in the web app:
+
+```sql
+select to_timestamp(r.deleted_at / 1000) as deleted, o.slug, v.title, p.login as owner
+from public.threatlint_reports r
+  join threatlint_private.opened_versions v
+    on v.org_id = r.org_id and v.report_id = r.id and v.version = r.version
+  join threatlint_private.organizations o on o.id = r.org_id
+  left join threatlint_private.people p on p.github_id = r.owner_github_id
+where to_timestamp(r.deleted_at / 1000) > '<time, such as 2027-01-31 18:00+00>'
+order by r.deleted_at desc;
+```
+
+#### Files that no report uses
+
+When a report is replaced or deleted in the web app, the project removes files that the web app stored, that no report shows and that are older than an hour. A younger one goes with a later change in the same organization, so the files of the last deleted report can stay until then. Nobody can open them. Files that a desktop app stored are removed by the app of whoever uploaded them. To remove one at once, delete it in **Storage** ([Deleted reports](#deleted-reports)).
 
 ### Sign-in with GitHub only
 
@@ -981,7 +1070,7 @@ The migration creates the Postgres role `threatlint_gateway` without a login. A 
 
 4. Set the string as `THREATLINT_ORGANIZATIONS_DATABASE_URL`, with `THREATLINT_WEB_ORGANIZATIONS=supabase`, as in [Organizations in Supabase](../../docs/web-app.md#organizations-in-supabase). Give this gateway no secret key of the project: it does not start with one.
 
-Whoever has this string can act in every organization as any of its members, so treat a leak as an emergency. With [migration 0011](#the-organizations-model-in-the-web-app-migration-0011) they open only the keys of models that an administrator allowed on the web; without it, every saved key. With [migration 0012](#who-may-change-connections-and-the-model-migration-0012) they can neither change the connections and the model of your organizations nor choose which organization a member's desktop app opens; without it, they can do both. [Migration 0013](#an-administrators-changes-in-the-web-app-migration-0013) gives this string nothing more, and takes the sealed keys from it. They can still make an organization of their own with the same name as yours and put your members in it. A member who chooses that one sends code and findings where its connections say, so look for it in step 7. Whoever has the server too gets every saved key when the [Site URL](#the-site-url) is the web app. Since 0013, whoever has the server can also change connections and confirm people with the sign-ins of administrators that it holds: apply 0012 again at once, which stops that, before the steps below. **To cut the gateway off**, also when its server is no longer yours, do all of this:
+Whoever has this string can act in every organization as any of its members, so treat a leak as an emergency. With [migration 0015](#reports-in-the-web-app-migration-0015) they can also read every report and its files, and publish and delete reports: after a leak count all of them as disclosed. With [migration 0011](#the-organizations-model-in-the-web-app-migration-0011) they open only the keys of models that an administrator allowed on the web; without it, every saved key. With [migration 0012](#who-may-change-connections-and-the-model-migration-0012) they can neither change the connections and the model of your organizations nor choose which organization a member's desktop app opens; without it, they can do both. [Migration 0013](#an-administrators-changes-in-the-web-app-migration-0013) gives this string nothing more, and takes the sealed keys from it. They can still make an organization of their own with the same name as yours and put your members in it. A member who chooses that one sends code and findings where its connections say, so look for it in step 7. Whoever has the server too gets every saved key when the [Site URL](#the-site-url) is the web app. Since 0013, whoever has the server can also change connections and confirm people with the sign-ins of administrators that it holds: apply 0012 again at once, which stops that, before the steps below. **To cut the gateway off**, also when its server is no longer yours, do all of this:
 
 1. If the gateway also had the project's secret key (`THREATLINT_SUPABASE_SECRET_KEY`), as before it shared the organizations or in a copy of its settings, replace that first: it can do more than this role, and the other steps do not touch it. A gateway may have, or keep in a copy of its settings, the key of another project, the one of its invitations by email: then do steps 2 and 3 first, and replace the key in that project, not in this one. If it was the key of this project, every saved key counts as leaked: see step 7. Create a new secret key in Project Settings → API Keys, then delete the old one. If it was the older `service_role` key, turn the legacy keys off there. Afterwards check that the project's Edge Functions still answer, and deploy them again if not.
 
@@ -1089,7 +1178,7 @@ To stop people creating organizations, set `organizations_enabled = false`. Exis
 
 With [migration 0014](#sealed-reports-migration-0014) there is no limit on how many reports, findings or versions anybody keeps, and nothing that was published is ever deleted. So **the size of the project is yours to watch**: your plan's room for the database and for files. What slows down somebody who fills it is a limit for each day, `daily_upload_bytes`:
 
-- It counts the files that are uploaded, and ten times what a report takes in the database (its encrypted texts, and 1 KiB for the report and for each finding and file). So the database can grow by about a tenth of it in a day, and some 20% more with its indexes.
+- It counts the files that are uploaded, those of the web app from the start of the upload, also when it fails, and ten times what a report takes in the database (its encrypted texts, and 1 KiB for the report and for each finding and file). So the database can grow by about a tenth of it in a day, and some 20% more with its indexes.
 - One person may publish a quarter of it, in all their organizations together: 5 GiB with the default.
 - An organization stops when the project has taken three quarters of it. The last quarter is for organizations with a `byte_quota` above `org_byte_quota` (500 MiB).
 - The day is the last 24 hours. What does not fit waits on the member's computer and is published later by itself.
@@ -1231,6 +1320,7 @@ Only the publishable key belongs in the repository, and only as the Actions secr
 | "… has taken as much as it may in a day" (migration 0004), or "… storage refused its files" | The whole project took three quarters of `daily_upload_bytes` in the last 24 hours, or all of it (step 8, [Limits and organizations](#limits-and-organizations)). The storage also refuses files when the person has reached one of their own limits. Look who published so much, before you raise it: `select github_id, sum(file_bytes + 10 * row_bytes) from threatlint_private.publish_hours where hour > now() - interval '1 day' group by 1 order by 2 desc`. |
 | "… it would take the library of … past the space it may use" (migration 0004) | You gave the organization a `byte_quota`, and its reports take that much (step 8, [Limits and organizations](#limits-and-organizations)): members delete reports they no longer need, or you raise it. |
 | "… or your reports, past a limit" (migration 0004) | The project does not have [migration 0014](#sealed-reports-migration-0014) yet, which ends the limits on a number of reports, findings and files: apply it. |
+| "The report files service of the project did not do what was asked" in the web server's log, and in the web app a file does not open while the lists show (migration 0015) | The function `threatlint-report-files-web` is missing or fails: deploy it ([Reports in the web app](#reports-in-the-web-app-migration-0015)) and look at its log in the Dashboard. The reports wait in the members' Workbenches and are published later by themselves. |
 | "the key of the sealed texts, threatlint_report_texts, is missing in Vault or is not the right one" in the project's log (migration 0004), while no report can be read or published | Put your copy of the key back ([If the key is missing](#if-the-key-is-missing)). |
 | "Your access to … has to be confirmed first", or "Your role in … does not allow this" from an older release (migrations 0011 and 0012), also when an administrator changes a connection | The person's role was given in the web app, made higher, or given since 0010 was applied, or they were invited by username and signed in to the web app before the desktop app, and nobody has confirmed it: an administrator does that in the desktop app, or in the web app with migration 0013 ([Confirm people](#the-organizations-model-in-the-web-app-migration-0011)). |
 | "Verification failed: … is in the supabase_realtime publication" (migration 0004) | A table of 0002 or 0004 is in Realtime's publication: take it out (`alter publication supabase_realtime drop table <table>`) and apply 0004 again (step 8, [Apply it](#apply-it)). |

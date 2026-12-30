@@ -25,8 +25,8 @@ const profileChanged = () =>
  * team library's Supabase project, and neither companies nor organizations is asked:
  *
  *   answer          session, requests    sockets             publishing   running worker
- *   member          stays                stay; closed for    yes          goes on; a viewer's working one
- *                                        a viewer                         is stopped
+ *   member          stays                stay; closed for    yes, but     goes on; a viewer's working one
+ *                                        a viewer            no viewer    is stopped
  *   suspended       stays, nothing       closed              no           ended once; a later one goes on
  *                   starts
  *   not accepted,   ends                 closed              no           stopped
@@ -34,6 +34,9 @@ const profileChanged = () =>
  *   paused          stays, 409           closed              no           goes on, at most an hour
  *   none            stays, 503           closed when the     no           goes on, at most an hour
  *                                        last one is too old
+ *
+ * Nothing is published either for somebody who is signed in nowhere any more. A live session in another of
+ * their organizations, or in none, is enough: who switches is still there. What waits goes once they are back.
  *
  * In a suspended organization a viewer is a viewer. The worker of an administrator or analyst is ended as soon
  * as anything here hears of the suspension, whatever it does: that stops the work in it, and with its memory go
@@ -203,7 +206,9 @@ function createLiveSessions({
     const answer = await ask(user, organizationId);
     if (isClosing()) return false;
     if (hasEnded(answer)) tryEndAccess(user, organizationId);
-    return answer.access === 'member' && !answer.suspended;
+    const { access: standing, role, suspended } = answer;
+    const isWriter = standing === 'member' && role !== 'viewer' && !suspended;
+    return isWriter && auth.isSignedIn(user.id);
   }
 
   async function lostByNow(user) {

@@ -184,6 +184,7 @@ it('restores a stable issuer/subject profile without persisting provider or sess
     'forgetLoss',
     'identity',
     'isLive',
+    'isSignedIn',
     'logout',
     'profile',
     'replace',

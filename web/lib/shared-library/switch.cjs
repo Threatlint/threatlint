@@ -76,7 +76,11 @@
  */
 const model = require('../data/library-model.cjs');
 const { HttpError } = require('../http.cjs');
-const { NOT_A_MEMBER, organizationChanged } = require('../organization-data/refusals.cjs');
+const {
+  NOT_A_MEMBER,
+  organizationChanged,
+  waitingNotice,
+} = require('../organization-data/refusals.cjs');
 const { SupabaseError } = require('./client.cjs');
 const { confirmedAgain, organizationFailure, isNamed } = require('./organizations.cjs');
 
@@ -91,16 +95,6 @@ const NOT_FOUND = 'Report not found in the library';
 const LOCAL_READER = /^\/api\/report\//;
 /** The refusals that one sync has to confirm: the membership or the sign-in may be over. */
 const ACCESS_OVER = new Set([...NOT_A_MEMBER, 'not_signed_in']);
-/**
- * Why reports wait (publisher.cjs waiting()) when more than the next pass is needed. A refused report
- * is not among them: list() names it, with its own reason, as unpublished.
- */
-const REASONS = Object.freeze({
-  viewer: () => 'you are a viewer there now',
-  suspended: name => `${name} is suspended`,
-  paused: name => `GitHub could not confirm that you are still a member of ${name}`,
-  full: name => `the library of ${name} is full, or the limit of a day is reached`,
-});
 /** SupabaseError kinds that are answers about the request, not about reaching the project. */
 const ANSWERED = new Set(['refused', 'not_found']);
 
@@ -118,13 +112,6 @@ function unsharedNotice(count) {
 
 const offlineNotice = name =>
   `${name} cannot be reached. Showing only your reports that wait on this computer to be delivered to it.`;
-
-/** The notice of an organization's answer while reports for it wait here for a reason, or ''. */
-function waitingNotice(name, waiting) {
-  if (!waiting || !Object.hasOwn(REASONS, waiting.reason)) return '';
-  const some = waiting.count === 1 ? '1 report waits' : `${waiting.count} reports wait`;
-  return `${some} on this computer to be delivered to ${name}: ${REASONS[waiting.reason](name)}.`;
-}
 
 /** Whether a shared call failed because the project could not be reached or used right now. */
 function unreachable(error) {
@@ -307,7 +294,7 @@ function createLibrarySwitch({ local, shared, log = message => console.error(mes
 
   /** The notice key of a list for open while reports wait for a reason. */
   function waitingNoticeOf(open) {
-    const notice = waitingNotice(open.name, shared.waitingFor(open.org));
+    const notice = waitingNotice(open.name, shared.waitingFor(open.org), ' on this computer');
     return notice ? { notice } : {};
   }
 
@@ -696,11 +683,7 @@ function createLibrarySwitch({ local, shared, log = message => console.error(mes
   async function remove(id, query) {
     const open = organization();
     if (!isNamed(query?.organization, open && open.org))
-      throw refused(
-        'The open organization has changed. Nothing was deleted. Load the page again.',
-        409,
-        'organization_changed',
-      );
+      throw organizationChanged('Nothing was deleted.');
     if (open) {
       const reportId = model.reportIdOf(id);
       const answer = await shared.whileNotDelivered(reportId, () =>

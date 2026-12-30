@@ -1748,6 +1748,6 @@ describe('Feature: a web app that shares its organizations has the same menu and
     const p = await onWeb(invited, { store, table: { [ROUTE('accept')]: response(OPEN()) } });
     await p.click('organization-accept');
     const next = await onWeb(OPEN(), { store });
-    assert.match(next.text('organization-joined-text'), /^Results go to Acme on the web\./);
+    assert.match(next.text('organization-joined-text'), /^Results go to Acme\. Everyone/);
   });
 });

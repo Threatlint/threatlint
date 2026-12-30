@@ -33,6 +33,8 @@ const COMMAND = path.join(__dirname, '..', 'organizations-count.cjs');
 const ISSUER = 'https://tenant.auth0.test/';
 const ACME = { slug: 'acme-team', name: 'Acme Secret Name', organizationId: 'org_Acme123' };
 const BETA = { slug: 'beta-team', name: 'Beta Secret Name', organizationId: 'org_Beta456' };
+/** In the list of a Supabase project, so in none of this gateway. */
+const OTHER = 'org_Other1';
 const LATEST = Date.UTC(2026, 10, 5, 12);
 const URL_TEXT = process.env.THREATLINT_TEST_DATABASE_URL || '';
 const SKIP = loopbackUrl(URL_TEXT)
@@ -60,6 +62,8 @@ const EXPECTED = [
   },
 ];
 
+const ELSEWHERE = { organizations: 1, count: 1, latest: LATEST - 1000 };
+
 const stateDirectory = t => temporaryDirectory(t, 'threatlint-count-');
 const folderOf = (root, id) =>
   path.join(root, 'management/organizations', crypto.createHash('sha256').update(id).digest('hex'));
@@ -85,6 +89,13 @@ function saveRecords(root) {
     path.join(folderOf(root, ACME.organizationId), 'integration-management.json'),
     '{"version":3,"connections":["SEALED"]}',
   );
+  const profiles = [ACME.organizationId, OTHER, OTHER, 'org_Empty1'].map(organizationId => ({
+    company: { organizationId },
+  }));
+  fs.writeFileSync(
+    path.join(root, 'identities.json'),
+    JSON.stringify({ version: 3, users: [{ email: 'octocat@example.test' }, ...profiles] }),
+  );
 }
 async function publishReports(library) {
   const scope = `org:${ACME.organizationId}`;
@@ -93,7 +104,12 @@ async function publishReports(library) {
   await library.upsert(scope, ALICE, publishedReport({ createdAt: LATEST }), files());
   await library.upsert(scope, ALICE, deleted, files());
   await library.remove(scope, deleted.id, { id: ALICE.id });
-  await library.upsert('org:org_Other1', ALICE, publishedReport(), files());
+  await library.upsert(
+    `org:${OTHER}`,
+    ALICE,
+    publishedReport({ createdAt: LATEST - 1000 }),
+    files(),
+  );
 }
 
 /** Every file under root with its content and time of change. */
@@ -121,6 +137,7 @@ describe('Feature: counting the organizations of a gateway that runs from files'
     assert.deepEqual(await countFiles(root), {
       where: 'files',
       organizations: EXPECTED,
+      elsewhere: ELSEWHERE,
       unlisted: 1,
     });
     assert.deepEqual(contents(root), before);
@@ -160,13 +177,14 @@ describe('Feature: counting the organizations of a gateway that runs from files'
 });
 
 describe('Feature: the lines of the count', () => {
-  const result = { where: 'files', organizations: EXPECTED, unlisted: 1 };
+  const result = { where: 'files', organizations: EXPECTED, elsewhere: ELSEWHERE, unlisted: 1 };
 
   it('Scenario: Given a count, when it is described, then it holds numbers, dates and problems, and web addresses only when asked', () => {
     const text = describeCount(result).join('\n');
     assert.match(text, /^Organizations in the web app: 2 \(read from files; nothing was changed\)/);
     assert.match(text, /saved role: 4 \(GitHub 2, SSO 1, removed sign-in 1, unknown 0\)/);
     assert.match(text, /Shared reports: 2, the latest from 2026-11-05/);
+    assert.match(text, /in Supabase: 1, in 1 organization\(s\), the latest from 2026-11-05/);
     assert.match(text, /CHECK: no administrator who signs in with GitHub/);
     assert.match(text, /CHECK: 1 saved member list\(s\) belong to no organization/);
     assert.doesNotMatch(text, /acme|beta|github\|/);
@@ -183,9 +201,11 @@ describe('Feature: a report with a creation time no date can hold', () => {
     const strange = { ...acme, reports: { count: 1, latest: Number.MAX_SAFE_INTEGER } };
     const text = describeCount({
       ...{ where: 'files', organizations: [strange, beta], unlisted: 0 },
+      elsewhere: { organizations: 0, count: 0, latest: null },
     }).join('\n');
     assert.match(text, /Shared reports: 1, the latest from an unknown date/);
     assert.match(text, /Organization 2/);
+    assert.match(text, /in Supabase: 0$/m);
   });
 });
 
@@ -212,7 +232,7 @@ describe('Feature: the organizations-count command', () => {
     assert.equal(code, 0, stderr);
     assert.match(stdout, /Organizations in the web app: 2/);
     assert.match(stdout, /If the gateway uses PostgreSQL/);
-    assert.doesNotMatch(stdout, /acme|beta|Secret Name|github\||org_|SEALED/i);
+    assert.doesNotMatch(stdout, /acme|beta|Secret Name|github\||org_|octocat|SEALED/i);
     assert.deepEqual(contents(root), before);
   });
 
@@ -281,6 +301,7 @@ describe('Feature: counting the organizations of a gateway on PostgreSQL', { ski
       assert.deepEqual(await countInDatabase(url, { directory: root, companiesFile: '' }), {
         where: 'PostgreSQL',
         organizations: EXPECTED,
+        elsewhere: ELSEWHERE,
         unlisted: 1,
       });
       assert.deepEqual(await state(), before);

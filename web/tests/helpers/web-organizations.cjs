@@ -4,7 +4,8 @@
  * The Supabase project and GitHub as the web app sees them, for tests: the project in memory of
  * supabase-orgs-fake.cjs, asked by the real link (lib/web-organizations/project-link.cjs) through its
  * gateway functions, with the real GitHub access service and the real entrance for the web of the credential
- * service in front, which believe the subject of a person's token; GitHub is a fake.
+ * service in front, which believe the subject of a person's token, and the real report files service; GitHub
+ * is a fake.
  *
  *   startWebProject(t) -> { project, stub, access, fetchImpl, createPool, opened, credentials, link, lookup,
  *                           now, log, logs, github, advance, callsOf }
@@ -31,7 +32,8 @@
  *     { status, body, cookie }, and the browser goes on with the cookie that came last. socket() opens the
  *     page's WebSocket: { status, isOpen() }. at(cookie) is a browser with another cookie.
  *     With { workbench: { port, token } } the worker of every profile is that Workbench, started in a
- *     worker's environment with that token (workbench.cjs), and the rest of the options go to
+ *     worker's environment with that token (workbench.cjs). workbench(user) may answer another for each
+ *     profile, such as a library worker (library-worker.cjs). The rest of the options go to
  *     startWebProject()
  */
 const assert = require('node:assert/strict');
@@ -46,6 +48,7 @@ const { createWebApp } = require('../../web-server.cjs');
 const { createAuth0Fixture } = require('./auth0.cjs');
 const { boundPort } = require('./ports.cjs');
 const { webCredentialService } = require('./credential-service.cjs');
+const { PATH: REPORT_FILES_PATH, reportFilesService } = require('./report-files-service.cjs');
 const { createModelQuestions, createWorkerModel } = require('../../lib/model-questions.cjs');
 const { registerModelQuestionRoutes } = require('../../lib/routes/organization-model.cjs');
 const { createGitHubLookup } = require('../../lib/github-lookup.cjs');
@@ -80,9 +83,15 @@ async function startWebProject(t, shared = {}) {
         : credentials.models(String(url), new Headers(init.headers)),
     { person: BELIEVING },
   );
+  const reportFiles = { handle: await reportFilesService(stub.fetchImpl), isMissing: false };
   const opened = [];
   const fetchImpl = async (url, init) => {
-    if (new URL(String(url)).pathname !== CREDENTIALS_PATH) return access.fetchImpl(url, init);
+    const { pathname } = new URL(String(url));
+    if (pathname === REPORT_FILES_PATH)
+      return reportFiles.isMissing
+        ? Response.json({ code: 'NOT_FOUND', message: 'Not deployed' }, { status: 404 })
+        : reportFiles.handle(new Request(url, init));
+    if (pathname !== CREDENTIALS_PATH) return access.fetchImpl(url, init);
     opened.push(JSON.parse(init.body));
     return credentials.handle(new Request(url, init));
   };
@@ -129,6 +138,7 @@ async function startWebProject(t, shared = {}) {
       fetchImpl,
       opened,
       credentials,
+      reportFiles,
       link,
       lookup,
       now,
@@ -152,7 +162,7 @@ const shut = server => {
 
 /**
  * The workers of the profiles: one server for all, which tells them apart by the worker's own token, or
- * workbench, a real one that every profile has.
+ * workbench, a real one that every profile has, or the function that has one for each.
  */
 async function startWorkers(workbench) {
   const running = new Map();
@@ -195,8 +205,9 @@ async function startWorkers(workbench) {
       acquired.push(user.id);
       const known = running.get(user.id);
       const entry = known ?? { sockets: new Set(), ...questionsOf(user.id) };
-      const place = workbench ?? { port, token: user.id };
-      entry.worker ??= { ...place, workerPort: place.port, alive: () => isIn(entry) };
+      const own = typeof workbench === 'function' ? workbench(user) : workbench;
+      const place = own ?? { port, token: user.id };
+      entry.worker ??= { workerPort: place.port, ...place, alive: () => isIn(entry) };
       running.set(user.id, Object.assign(entry, { user }));
       if (!known) onReady(user, entry.worker);
       return lease(entry);
@@ -240,6 +251,7 @@ async function startWebGateway(t, { workbench, ...shared } = {}) {
   const bound = await boundPort();
   const origin = `http://127.0.0.1:${bound.port}`;
   const web = createWebApp({
+    librarySync: { throttleMs: 0, intervalMs: 0 },
     ...{
       directory,
       origin,

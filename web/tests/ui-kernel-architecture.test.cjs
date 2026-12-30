@@ -937,7 +937,7 @@ const WEB_QUESTIONS = {
   'platform-controls.js': { count: 2, why: TRANSPORT },
   'review-source.js': { count: 1, why: TRANSPORT },
   'scan-import.js': { count: 1, why: OFFER },
-  'shared-library.js': { count: 8, why: `${TRANSPORT}, and ${OFFER}` },
+  'shared-library.js': { count: 7, why: `${TRANSPORT}, and ${OFFER}` },
   'shared-organizations.js': { count: 16, why: `${TRANSPORT}, and ${OFFER}` },
   'sources-page.js': { count: 1, why: OFFER },
   'workbench-reports.js': { count: 11, why: OFFER },

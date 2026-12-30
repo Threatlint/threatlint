@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * The contract of 0004 to 0014 as the desktop's clients meet it over HTTP, as one list of cases that
+ * The contract of 0004 to 0015 as the desktop's clients meet it over HTTP, as one list of cases that
  * runs against two projects: the one in memory (helpers/supabase-orgs-fake.cjs with
  * helpers/supabase-orgs-data-fake.cjs, helpers/supabase-orgs-decisions-fake.cjs,
  * helpers/supabase-orgs-github-fake.cjs, helpers/supabase-orgs-web-model-fake.cjs,
- * helpers/supabase-orgs-web-changes-fake.cjs and helpers/supabase-orgs-library-fake.cjs), always, and
- * PostgreSQL with the real migrations behind helpers/supabase-pg.cjs, when there is a database. The
+ * helpers/supabase-orgs-web-changes-fake.cjs, helpers/supabase-orgs-library-fake.cjs and
+ * helpers/supabase-orgs-web-reports-fake.cjs), always, and PostgreSQL with the real migrations behind helpers/supabase-pg.cjs, when there is a database. The
  * fakes are what the other organization tests trust; this list keeps them honest.
  *
  *   runOrganizationsConformance({ describe, it, sides })   sides: { name, skip, start }, two of them
@@ -35,7 +35,8 @@
  *   events()                  the audit trail, oldest first
  *   settings(changes), suspend(org, on), quotas(org, { bytes }), age(ms, name)
  *                             what the project owner, or time, does
- *   stored(person, names)     the files are in Storage, one byte each, as person's uploads
+ *   stored(person, names)     the files are in Storage, one byte each, as person's uploads, or the web
+ *                             app's when the person has userId null
  *   quietly(org, person, role)   sets a role without the rules of set_role
  *   ownerConfirms(org, person, role)   the project owner confirms the role that a member has
  *   publishing(person, { outlasts }), busy(org)   another transaction holds the person's publish
@@ -66,6 +67,7 @@ const {
 } = require('./supabase-auth-stub.cjs');
 const { BOB_GITHUB, CAROL_GITHUB } = require('./supabase-orgs-fake.cjs');
 const { SECRET_KEY, githubFunction } = require('./supabase-orgs-github-fake.cjs');
+const { reportFilesService, asking } = require('./report-files-service.cjs');
 const { startOrganizationsLibrary } = require('./supabase-orgs-library-fake.cjs');
 const {
   supabaseProject,
@@ -93,6 +95,8 @@ const DAVE = Object.freeze({
 });
 const PEOPLE = Object.freeze([OCTOCAT, ALICE_GITHUB, BOB_GITHUB, CAROL_GITHUB, DAVE]);
 const HERE = '99999999-9999-4999-8999-999999999999';
+/** The installation that is the web app's. */
+const ON_WEB = '88888888-8888-4888-8888-888888888888';
 const NO_ORG = `org_${'0'.repeat(32)}`;
 const MD = Buffer.from('# Report\n\nÄ finding.\n');
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0, 0xff, 0xfe, 0x80]);
@@ -345,6 +349,7 @@ async function memorySide(t) {
         models: project.organizationModels,
         permissions: project.webModelPermissions,
         tickets: rowsOf(project.webModelTickets),
+        fileTickets: rowsOf(project.reportFileTickets),
         confirmed: project.confirmedRoles.map(({ grant, ...row }) => [grant.id, row]),
         decisions: project.decisions,
         links: rowsOf(project.github.links),
@@ -376,6 +381,7 @@ async function memorySide(t) {
       models: project.organizationModels.length,
       permissions: project.webModelPermissions.length,
       tickets: project.webModelTickets.size,
+      fileTickets: project.reportFileTickets.size,
       confirmed: project.confirmedRoles.length,
       decisions: project.decisions.length,
       links: project.github.links.size,
@@ -397,6 +403,7 @@ const GITHUB_TIMES = Object.freeze({
   ],
   web_tickets: ['issued_at'],
   web_model_tickets: ['issued_at'],
+  report_file_tickets: ['issued_at'],
 });
 
 async function postgresSide(t) {
@@ -545,6 +552,7 @@ async function postgresSide(t) {
           (SELECT count(*) FROM threatlint_private.organization_models) AS models,
           (SELECT count(*) FROM threatlint_private.web_model_permissions) AS permissions,
           (SELECT count(*) FROM threatlint_private.web_model_tickets) AS tickets,
+          (SELECT count(*) FROM threatlint_private.report_file_tickets) AS "fileTickets",
           (SELECT count(*) FROM threatlint_private.confirmed_roles) AS confirmed,
           (SELECT count(*) FROM threatlint_private.finding_decisions) AS decisions,
           (SELECT count(*) FROM threatlint_private.github_links) AS links,
@@ -681,6 +689,7 @@ const LIBRARY_CALLS = Object.freeze({
   list_findings: {},
   facets: {},
   get_report: { p_id: 'nobodys' },
+  report_state: { p_id: 'nobodys' },
   organization_state: {},
   metric_reports: {},
   metric_facts: { p_reports: [{ id: 'nobodys', version: 'a' }] },
@@ -2587,12 +2596,17 @@ given(
 
 /** threatlint_gw_<name> with the web gateway's login, for the person: { status, body }. */
 async function throughGateway(side, person, name, args) {
-  const types = { p_github_id: 'bigint' };
+  const types = {
+    ...{ p_github_id: 'bigint', p: 'jsonb', p_report: 'jsonb', p_findings: 'jsonb' },
+    p_sizes: 'jsonb',
+  };
   const listed = Object.keys(args).map((key, n) => `${key} => $${n + 2}::${types[key] ?? 'text'}`);
   const text = `SELECT public.threatlint_gw_${name}(${['p_actor => $1::bigint', ...listed].join(', ')}) AS result`;
   try {
-    const values = [person.githubId, ...Object.values(args)];
-    const [{ result }] = await side.gatewayQuery({ text, values });
+    const values = Object.entries(args).map(([key, value]) =>
+      types[key] === 'jsonb' ? JSON.stringify(value) : value,
+    );
+    const [{ result }] = await side.gatewayQuery({ text, values: [person.githubId, ...values] });
     return { status: 200, body: result };
   } catch (error) {
     if (!error.code) throw error;
@@ -4081,6 +4095,279 @@ given(
     await alice.ask('delete_organization', { p_org: acme.id });
     assert.equal(await ask({ id: 'r-1', version: own.version }), 'not_member');
     assert.deepEqual(lost, [acme.id, acme.id, acme.id]);
+  },
+);
+
+// ── The cases: the reports in the web app ────────────────────────────────────
+
+/** The arguments with which the web gateway publishes the report, but the organization. */
+function webPublishArguments(org, published, files) {
+  const { p_org: _org, p_report, ...rest } = publishArguments(org, published, files);
+  return { p_report: { ...p_report, origin: ON_WEB }, ...rest };
+}
+
+/**
+ * The web app's side of a person in org, as the web gateway asks for it. Each notes what was answered:
+ *
+ *   gw(name, args)              a function of the gateway
+ *   ticket(action, args), uploadTicket(published, files, more)   a ticket for files
+ *   use(ticket)                 the answer of the project's Edge Function; refusesUse(ticket, code)
+ *   send(published, files)      the files of a report, to the addresses it answers
+ *   publish(published, files)   the report with its files
+ *   open(published)             the bytes of its files, by format
+ */
+async function webReports(side, person, org) {
+  const ask = asking(await reportFilesService(side.fetchImpl));
+  const noted = (what, value) => side.note(`${person.login}: ${what}`, value);
+  const withoutToken = address => address.replace(/\?token=.+$/, '');
+  const place = { p_org: org.id };
+  const gw = async (name, args = {}) =>
+    noted(`gw_${name}`, await throughGateway(side, person, name, { ...place, ...args }));
+  const upload = ({ id, version }, files, more) => ({
+    ...{ p_id: id, p_version: version, p_origin: ON_WEB },
+    p_sizes: Object.fromEntries(Object.entries(files).map(([f, bytes]) => [f, bytes.length])),
+    ...more,
+  });
+  const web = {
+    gw,
+    async ticket(action, args = {}) {
+      const answer = await throughGateway(side, person, 'report_file_ticket', {
+        ...{ ...place, p_action: action, ...args },
+      });
+      const { ticket } = answer.body;
+      if (ticket) assert.match(ticket, /^[0-9a-f]{64}$/);
+      noted(`ticket to ${action}`, ticket ? '<ticket>' : answer);
+      return answer;
+    },
+    uploadTicket: (published, files = { md: MD }, more = {}) =>
+      web.ticket('upload', upload(published, files, more)),
+    async use({ body: { ticket } }) {
+      const answer = await ask({ ticket });
+      const { files } = answer.body;
+      const shown =
+        files && Object.entries(files).map(([f, address]) => [f, withoutToken(address)]);
+      noted('files', shown ? { ...answer, body: Object.fromEntries(shown) } : answer);
+      return answer;
+    },
+    /** The service answers a refusal without PostgREST's empty details and hint. */
+    async refusesUse(ticket, code) {
+      const { status, body } = await web.use(ticket);
+      refused({ status, body: { details: null, hint: null, ...body } }, code);
+    },
+    async send(published, files = { md: MD }) {
+      const { body } = await web.use(await web.uploadTicket(published, files));
+      assert.deepEqual(Object.keys(body.files).sort(), Object.keys(files).sort());
+      for (const [format, address] of Object.entries(body.files)) {
+        const sent = await side.fetchImpl(address, {
+          ...{ method: 'PUT', body: files[format] },
+          headers: { 'Content-Type': UPLOAD_TYPES[format] },
+        });
+        assert.equal(sent.status, 200, await sent.text());
+      }
+    },
+    async publish(published, files = { md: MD }) {
+      await web.send(published, files);
+      return gw('publish_report', webPublishArguments(org, published, files));
+    },
+    async open({ id, version }) {
+      const { body } = await web.use(
+        await web.ticket('download', { p_id: id, p_version: version }),
+      );
+      const read = async address =>
+        Buffer.from(await (await side.fetchImpl(address, { method: 'GET' })).arrayBuffer());
+      const files = Object.entries(body.files).map(async ([f, address]) => [
+        f,
+        await read(address),
+      ]);
+      return Object.fromEntries(await Promise.all(files));
+    },
+  };
+  return web;
+}
+
+given(
+  'a report that an analyst publishes in the web app, when members read, replace and delete it in both apps, then it is one report with the same answers, and only its left-over files go',
+  async side => {
+    const { alice, acme, octocat } = await acmeWith(side);
+    const bob = await join(side, alice, acme, BOB_GITHUB, 'viewer');
+    const [mine, his] = [
+      await webReports(side, OCTOCAT, acme),
+      await webReports(side, BOB_GITHUB, acme),
+    ];
+    const place = { p_org: acme.id };
+    const files = { md: MD, pdf: PDF, docx: DOCX };
+    const first = report('r-1', { findings: [finding('AR-001')] });
+    const second = { ...first, version: newVersion(), title: 'Changed' };
+    const names = version => Object.keys(files).map(f => fileName(acme, { ...first, version }, f));
+
+    assert.equal((await mine.publish(first, files)).body.status, 'published');
+    assert.deepEqual((await mine.uploadTicket(first)).body, { status: 'unchanged' });
+    for (const [name, args] of [
+      ...[['my_versions'], ['list_reports', { p: { mine: true } }], ['list_findings'], ['facets']],
+      ...[
+        ['get_report', { p_id: 'r-1' }],
+        ['report_state', { p_id: 'r-1' }],
+      ],
+    ])
+      for (const [web, desktop] of [
+        [mine, octocat],
+        [his, bob],
+      ])
+        assert.deepEqual(
+          (await web.gw(name, args)).body,
+          await desktop.ask(name, { ...place, ...args }),
+        );
+    assert.deepEqual((await his.gw('report_state', { p_id: 'r-1' })).body, {
+      ...{ id: 'r-1', version: first.version },
+    });
+    assert.deepEqual(await his.open(first), files);
+    assert.equal((await bob.download(names(first.version)[1])).body, sha256(PDF));
+
+    await mine.publish(second);
+    refused(await his.ticket('download', { p_id: 'r-1', p_version: first.version }), 'not_found');
+    const desktops = report('r-2');
+    await octocat.publish(acme, desktops);
+    const newer = { ...desktops, version: newVersion() };
+    await octocat.publish(acme, newer);
+    const clear = async web => (await web.use(await web.ticket('remove'))).body;
+    assert.deepEqual(await clear(mine), { removed: 0 }, 'not within the hour');
+    await side.age(2 * 60 * MINUTE);
+    // The files of the first version came back a moment ago, for a publish that goes on.
+    await mine.send(first, { md: MD });
+    assert.deepEqual(await clear(await webReports(side, ALICE_GITHUB, acme)), { removed: 2 });
+    assert.deepEqual((await mine.publish(first, files)).body.previous_version, second.version);
+    assert.deepEqual(await his.open(first), files);
+    assert.equal((await octocat.download(fileName(acme, desktops))).status, 200, 'of a desktop');
+
+    assert.equal(
+      (await alice.ask('delete_report', { ...place, p_id: 'r-1' })).version,
+      first.version,
+    );
+    assert.deepEqual((await mine.uploadTicket(second)).body, { status: 'deleted' });
+    assert.equal((await mine.gw('report_state', { p_id: 'r-1' })).body, null);
+    assert.equal(await octocat.ask('report_state', { ...place, p_id: 'nobodys' }), null);
+    assert.equal((await mine.gw('delete_report', { p_id: 'r-2' })).body.version, newer.version);
+    assert.deepEqual((await octocat.rpc('my_versions', place)).body, {
+      ...{ 'r-1': 'deleted', 'r-2': 'deleted' },
+    });
+  },
+);
+
+given(
+  'tickets for files, when they are asked for and used, then each is good once, for a minute, for who may do that now, and never for a report of another person or another installation',
+  async side => {
+    const { alice, acme, octocat } = await acmeWith(side);
+    await join(side, alice, acme, BOB_GITHUB, 'viewer');
+    const [hers, mine, his] = [
+      await webReports(side, ALICE_GITHUB, acme),
+      await webReports(side, OCTOCAT, acme),
+      await webReports(side, BOB_GITHUB, acme),
+    ];
+    const [web, desktop] = [report('r-1'), report('r-2', { findings: [finding('AR-001')] })];
+    await mine.publish(web);
+    await octocat.publish(acme, desktop);
+    const [next, version] = [report('r-3'), web.version];
+    const download = { p_id: 'r-1', p_version: version };
+
+    const before = await side.snapshot();
+    for (const [action, args] of [
+      ...[[null], ['open'], ['remove', download], ['download'], ['download', { p_id: 'r-1' }]],
+      ...[
+        ['download', { ...download, p_origin: HERE }],
+        ['download', { ...download, p_id: '../r' }],
+      ],
+      ['download', { ...download, p_version: version.toUpperCase() + 'G' }],
+      ['upload', download],
+    ])
+      refused(await mine.ticket(action, args), 'invalid');
+    for (const p_sizes of [
+      ...[[], 5, {}, { pdf: 1 }, { md: '1' }, { md: 1.5 }, { md: -1 }, { md: null }],
+      ...[{ md: 32 * 1024 ** 2 + 1 }, { md: 1, html: 1 }],
+    ])
+      refused(await mine.uploadTicket(next, {}, { p_sizes }), 'invalid');
+    refused(await mine.uploadTicket(next, { md: MD }, { p_origin: 'elsewhere' }), 'invalid');
+    refused(await his.uploadTicket(next), 'forbidden');
+    refused(await his.ticket('remove'), 'forbidden');
+    const stranger = await webReports(side, DAVE, acme);
+    refused(await stranger.ticket('download', download), 'not_member');
+    refused(await stranger.ticket('remove'), 'not_member');
+    refused(await stranger.gw('report_state', { p_id: 'r-1' }), 'not_member');
+    // Another person's report, and the same person's from their desktop, which a worker could name.
+    refused(await hers.uploadTicket({ ...web, version: next.version }), 'library_owner_conflict');
+    const emptied = { ...desktop, version: next.version, findings: [] };
+    refused(await mine.uploadTicket(emptied), 'library_owner_conflict');
+    assert.deepEqual(await side.snapshot(), before, 'a refusal changes nothing');
+
+    // Its files are there all the same: the publish itself refuses it, and says what the desktop has.
+    await side.stored({ userId: null }, [fileName(acme, emptied)]);
+    const publishing = args => webPublishArguments(acme, args, { md: Buffer.from('x') });
+    refused(await mine.gw('publish_report', publishing(emptied)), 'library_owner_conflict');
+    assert.equal(
+      (await octocat.ask('report_state', { p_org: acme.id, p_id: 'r-2' })).version,
+      desktop.version,
+    );
+    // What a desktop app has just uploaded is not replaced either.
+    await octocat.upload(fileName(acme, next));
+    refused(await mine.uploadTicket(next), 'library_owner_conflict');
+
+    const free = report('r-4');
+    const [replaced, ticket, other] = [
+      await mine.uploadTicket(free),
+      await mine.uploadTicket(free),
+      await mine.ticket('download', download),
+    ];
+    await mine.refusesUse(replaced, 'forbidden');
+    assert.equal((await mine.use(ticket)).status, 200);
+    await mine.refusesUse(ticket, 'forbidden');
+    assert.equal((await mine.use(other)).status, 200, 'another action has its own');
+    const old = await mine.ticket('remove');
+    await side.later(MINUTE);
+    await mine.refusesUse(old, 'forbidden');
+
+    // Between the ticket and its use: published, and no member who writes any more.
+    const late = await mine.uploadTicket(free);
+    await side.stored({ userId: null }, [fileName(acme, free)]);
+    assert.equal((await mine.gw('publish_report', publishing(free))).body.status, 'published');
+    await mine.refusesUse(late, 'conflict');
+    const [sending, sweeping] = [
+      await mine.uploadTicket(report('r-5')),
+      await mine.ticket('remove'),
+    ];
+    const reading = await mine.ticket('download', download);
+    await alice.ask('set_role', { p_org: acme.id, p_github_id: 583231, p_role: 'viewer' });
+    await mine.refusesUse(sending, 'forbidden');
+    await mine.refusesUse(sweeping, 'forbidden');
+    await removeMember(alice, acme, OCTOCAT);
+    await mine.refusesUse(reading, 'not_member');
+    const last = await hers.uploadTicket(report('r-6'));
+    await side.suspend(acme);
+    await hers.refusesUse(last, 'suspended');
+    refused(await hers.uploadTicket(report('r-6')), 'suspended');
+  },
+);
+
+given(
+  'files that are sent and never published, when more are, then they use up the day of the person who sends them and nobody else’s, until the library has taken what it may, and tickets that nobody uses cost nothing',
+  async side => {
+    const { alice, acme, octocat } = await acmeWith(side);
+    const bob = await join(side, alice, acme, BOB_GITHUB);
+    const [hers, mine] = [
+      await webReports(side, ALICE_GITHUB, acme),
+      await webReports(side, OCTOCAT, acme),
+    ];
+    const bytes = size => Buffer.alloc(size, 'a');
+    await side.settings({ daily_upload_bytes: 400_000 });
+    const most = { md: bytes(30_000) };
+    for (let n = 0; n < 5; n += 1)
+      assert.equal((await mine.uploadTicket(report('r-1'), most)).status, 200, 'not used');
+    for (const id of ['r-1', 'r-2', 'r-3']) await mine.send(report(id), most);
+    const files = { md: bytes(20_000), pdf: bytes(10_000) };
+    refused(await mine.uploadTicket(report('r-4'), files), 'library_quota_exceeded:ownerDay');
+    assert.equal((await octocat.upload(fileName(acme, report('r-5')))).status, 200, 'some is left');
+
+    assert.equal((await hers.uploadTicket(report('r-6'), files)).status, 200);
+    assert.equal((await bob.upload(fileName(acme, report('r-7')), bytes(200_000))).status, 200);
+    refused(await hers.uploadTicket(report('r-6'), files), 'library_quota_exceeded:libraryDay');
   },
 );
 

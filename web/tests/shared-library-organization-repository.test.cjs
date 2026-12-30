@@ -47,6 +47,7 @@ const ELSEWHERE = '88888888-8888-4888-8888-888888888888';
 const PUBLISH = callName('threatlint_publish_report');
 const VERSIONS = callName('threatlint_my_versions');
 const GET = callName('threatlint_get_report');
+const STATE = callName('threatlint_report_state');
 const UPLOAD = 'storage:upload';
 const DOWNLOAD = 'storage:download';
 const REMOVE = 'storage:remove';
@@ -960,6 +961,26 @@ describe('Feature: reading one organization’s library', () => {
     assert.equal(reader.markdown, next.toString());
     assert.equal(reader.title, 'New');
     assert.deepEqual(names({ stub }), [GET, DOWNLOAD, GET, DOWNLOAD]);
+  });
+
+  it('Scenario: Given a live, a deleted and an unknown report, when it is asked whether they are there, then only the state is read, and the whole report only in a project before 0015', async t => {
+    const context = await setup(t);
+    const { repository, project, acme, stub } = context;
+    const [live, deleted] = [1, 2].map(() =>
+      project.publish(OCTOCAT, acme, { id: reportId(), version: newVersion() }),
+    );
+    await repository.remove(context.at(), deleted.id);
+    for (const [webReports, expected] of [
+      [true, [STATE, STATE, STATE]],
+      [false, [STATE, GET, STATE, GET, STATE, GET]],
+    ]) {
+      project.webReports = webReports;
+      stub.calls.length = 0;
+      const there = [];
+      for (const id of [live.id, deleted.id, reportId()])
+        there.push(await repository.exists(context.at(), id));
+      assert.deepEqual([there, names(context)], [[true, false, false], expected]);
+    }
   });
 
   it('Scenario: Given the file is missing for good when it is asked for then a download is 404 and the reader has no text', async t => {

@@ -4,7 +4,7 @@
  * The report library of an organization: what may be published and in which order, what a refusal
  * means, and what a list, a report and a file answer. An app gives it a way to ask the project and to
  * reach the files, for one person in one organization. The desktop's is
- * shared-library/organization-repository.cjs; the web app has none yet.
+ * shared-library/organization-repository.cjs, the web app's gateway/organization-reports.cjs.
  *
  *   createOrganizationReports({ maxArtifactBytes, log }) -> { of(place) }
  *
@@ -115,7 +115,7 @@ function quotaRejection(place, quota) {
 
 const conflictRejection = place =>
   new model.LibraryRejection(
-    `Not published: someone else in ${nameOf(place)} already published a report with this id.`,
+    `Not published: a report with this id was already published by someone else in ${nameOf(place)}, or from another installation of yours.`,
     'library_owner_conflict',
   );
 
@@ -157,7 +157,7 @@ function publishFailure(place, error) {
     );
   if (code === 'EntityTooLarge')
     return new model.LibraryRejection(
-      `Not published: a file of the report is larger than the library of ${name} accepts. The report stays on this computer.`,
+      `Not published: a file of the report is larger than the library of ${name} accepts. It stays in your own Workbench.`,
       'library_artifact_too_large',
     );
   if (code === 'InvalidMimeType' || code === 'InvalidKey')
@@ -312,10 +312,20 @@ function createOrganizationReports({
       return { row, findings: Array.isArray(answer.findings) ? answer.findings : [] };
     }
 
-    /** Whether the library holds live report id. It reads the whole report: prefer get(). */
-    async function exists(id) {
-      return (await current(id)) !== null;
+    /** The version of live report id, or null. A project before migration 0015 answers the whole report. */
+    async function versionOf(id) {
+      if (!model.REPORT_ID.test(String(id))) return null;
+      try {
+        const state = objectOf(await call('report_state', { p_id: id }));
+        return state.id === id ? state.version : null;
+      } catch (error) {
+        if (error?.code !== 'PGRST202') throw error;
+        return (await current(id))?.row.version ?? null;
+      }
     }
+
+    /** Whether the library holds live report id. */
+    const exists = async id => (await versionOf(id)) !== null;
 
     /** { reports: LibraryReport[], total, offset, limit }: the PG library's list answer. */
     async function list(filters) {
@@ -444,11 +454,6 @@ function createOrganizationReports({
       };
     }
     const get = async id => (await edition(id))?.report ?? null;
-
-    /** The version of live report id, or null. */
-    async function versionOf(id) {
-      return (await current(id))?.row.version ?? null;
-    }
 
     /** { content, contentType, filename } of a download, or null when the report has no such file. */
     async function artifact(id, format) {

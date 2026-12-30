@@ -8,19 +8,30 @@ const {
   formatOf,
   FORMAT_NAMES,
 } = require('../data/library-model.cjs');
+const { HttpError } = require('../http.cjs');
+const { organizationChanged, waitingNotice } = require('../organization-data/refusals.cjs');
 const { PERMISSIONS } = require('../permissions.cjs');
+const { isNamed } = require('../shared-library/organizations.cjs');
+const { createHeldAnswers } = require('./held-answers.cjs');
 
 const UNAVAILABLE =
   'The report library is unavailable right now. Try again shortly; if it keeps failing, ask the administrator to check the library database.';
 
-/** Answers an error: a 4xx with its own message and code, anything else as library_unavailable. */
+/** A file that is there and is not opened (organization-data/reports.cjs): trying again does not help. */
+const NOT_OPENED = new Set(['library_file_changed', 'library_file_too_large']);
+
+/**
+ * Answers an error: a 4xx, or a file of NOT_OPENED, with its own message and code, anything else as
+ * library_unavailable.
+ */
 function failure(res, error, log) {
   if (res.headersSent) {
     res.destroy();
     return;
   }
   const status = Number.isInteger(error?.status) ? error.status : 0;
-  if (status >= 400 && status < 500) {
+  const isNotOpened = error instanceof HttpError && NOT_OPENED.has(error.code);
+  if ((status >= 400 && status < 500) || isNotOpened) {
     res.status(status).json({
       error: error.message,
       ...(typeof error.code === 'string' ? { code: error.code } : {}),
@@ -36,7 +47,9 @@ function failure(res, error, log) {
  *
  *   GET    /api/library/reports            LibraryReport list (filters q, source, agent, mine; paged),
  *                                           plus unpublished: the viewer's own reports the library
- *                                           refused or could not copy ([{ id, title, reason }], <= 20)
+ *                                           refused or could not copy ([{ id, title, reason }], <= 20),
+ *                                           and a notice while more of theirs wait, as they may not
+ *                                           publish now (organizationsInSupabase)
  *   GET    /api/library/findings           LibraryFinding list (q, severity, disposition, source, report, mine)
  *   GET    /api/library/facets             counts for the filters
  *   GET    /api/library/reports/:id        the reader payload (markdown, findings with bodies)
@@ -49,11 +62,23 @@ function failure(res, error, log) {
  * answer first syncs the member's running worker (bounded; never starts one). A request that names a
  * report the library does not hold yet (findings?report=<id>, the reader) syncs it urgently: a report
  * that was just saved, for example by a scan import, is published before the answer when it can be.
- * A delete lets members over a quota of that library publish again.
+ * A delete lets members over a quota of that library publish again. Where the organizations are those of the
+ * team library's project (organizationsInSupabase), it names the one that its page shows, or none
+ * (?organization=<id|none>), as on the desktop: 409 organization_changed when another one is open.
+ * A reader payload and a download hold a whole file, so they take places (held-answers.cjs): one at a time of
+ * each kind for a person (personOf(user): the same in all of their profiles). Libraries of organizations have
+ * places of their own: they may be in a project that does not answer, and personal reports go on then.
  */
 function registerLibraryRoutes(
   app,
-  { library, sync, access, log = message => console.error(message) },
+  {
+    library,
+    sync,
+    access,
+    personOf,
+    organizationsInSupabase = false,
+    log = message => console.error(message),
+  },
 ) {
   const route = work => (req, res) => {
     Promise.resolve()
@@ -64,23 +89,45 @@ function registerLibraryRoutes(
     const user = req.threatlintSession.user;
     return { user, scope: libraryScope(user) };
   };
+  const held = { organizations: createHeldAnswers(), personal: createHeldAnswers() };
+  const heldRoute = (kind, work) =>
+    route((req, res) => {
+      const { user, scope } = viewer(req);
+      const hold = scope.startsWith('org:') ? held.organizations : held.personal;
+      return hold(`${kind} ${personOf(user)}`, res, () => work(req, res));
+    });
   /** Syncs the member's worker first, urgently when reportId names a report the library lacks. */
   const refreshFor = async (user, scope, reportId = '') => {
-    const urgent = Boolean(reportId) && !(await library.exists(scope, reportId));
+    const urgent = Boolean(reportId) && !(await library.exists(scope, reportId, user.id));
     await sync.refresh(user, { urgent });
   };
   const unpublished = user =>
     typeof sync.unpublished === 'function' ? sync.unpublished(user) : [];
+  /** Why a person may not publish to the open organization now, as waitingNotice() has it, or null. */
+  function reasonToWait(user) {
+    if (!organizationsInSupabase || !user.company) return null;
+    const { role, suspended } = access.permissionsFor(user);
+    if (suspended) return 'suspended';
+    return role === 'viewer' ? 'viewer' : null;
+  }
+  async function noticeFor(user, reason) {
+    const count = reason && (await sync.waiting(user));
+    const notice = waitingNotice(user.company?.name, { count, reason });
+    return notice ? { notice } : {};
+  }
 
   app.get(
     '/api/library/reports',
     route(async (req, res) => {
       const filters = parseReportFilters(req.query);
       const { user, scope } = viewer(req);
+      // Asked first: what is known of the person's role is good for seconds, and a search may take longer.
+      const reason = reasonToWait(user);
       await sync.refresh(user);
       res.json({
         ...(await library.list(scope, user.id, filters)),
         unpublished: unpublished(user),
+        ...(await noticeFor(user, reason)),
       });
     }),
   );
@@ -103,7 +150,7 @@ function registerLibraryRoutes(
   );
   app.get(
     '/api/library/reports/:id',
-    route(async (req, res) => {
+    heldRoute('report', async (req, res) => {
       const id = reportIdOf(req.params.id);
       const { user, scope } = viewer(req);
       let report = await library.get(scope, id, user.id);
@@ -118,13 +165,13 @@ function registerLibraryRoutes(
   );
   app.get(
     '/api/library/reports/:id/:format',
-    route(async (req, res) => {
+    heldRoute('file', async (req, res) => {
       const id = reportIdOf(req.params.id);
       const format = formatOf(req.params.format);
-      const { scope } = viewer(req);
-      const file = await library.artifact(scope, id, format);
+      const { user, scope } = viewer(req);
+      const file = await library.artifact(scope, id, format, user.id);
       if (!file) {
-        if (!(await library.exists(scope, id)))
+        if (!(await library.exists(scope, id, user.id)))
           return res.status(404).json({ error: 'Report not found in the library' });
         return res
           .status(404)
@@ -141,6 +188,9 @@ function registerLibraryRoutes(
     route(async (req, res) => {
       const id = reportIdOf(req.params.id);
       const { user, scope } = viewer(req);
+      const open = user.company?.organizationId ?? null;
+      if (organizationsInSupabase && !isNamed(req.query.organization, open))
+        throw organizationChanged('Nothing was deleted.');
       // What the role may do: removing goes on in a suspended organization.
       const { role } = access.permissionsFor(user);
       const removed = await library.remove(scope, id, {

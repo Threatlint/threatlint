@@ -635,7 +635,8 @@ describe('Feature: what a member may do is the project’s to say', () => {
       }
       // Any report, as the role may: this one is not there.
       const { mock: remove } = t.mock.method(web.library, 'remove');
-      const removed = await bob.get('/api/library/reports/x', { method: 'DELETE' });
+      const route = `/api/library/reports/x?organization=${acme.id}`;
+      const removed = await bob.get(route, { method: 'DELETE' });
       assert.equal(removed.status, mayReview ? 404 : 403, JSON.stringify(removed.body));
       const removers = remove.calls.map(call => call.arguments[2]);
       assert.deepEqual(removers, mayReview ? [{ id, manageFindings: true }] : []);

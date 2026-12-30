@@ -65,6 +65,29 @@ describe('Feature: the Findings page names the open organization', () => {
     }
   });
 
+  it('Scenario: Given the web app with Acme open or none, when reports are deleted, then the role decides in Acme as on the desktop, one’s own ones always go in none, and the request names which of them the page shows', async () => {
+    for (const [webOrganization, count, named] of [
+      [{ ...ACME, role: 'viewer' }, 0],
+      [{ ...ACME, role: 'analyst' }, 2, 'org_acme'],
+      [null, 1, 'none'],
+    ]) {
+      const page = await open({
+        ...{ answer: {}, sharedLibrary: null },
+        webProfile: {
+          ...{ sharedOrganizations: true, webOrganization },
+          permissions: { manageFindings: webOrganization?.role === 'analyst' },
+        },
+      });
+      const what = webOrganization?.role ?? 'none open';
+      assert.equal(deletes(page), count, what);
+      if (!count) continue;
+      buttonIn(page.node('report-list').children[0], 'Delete…').click();
+      await page.flush();
+      const { url } = page.requests.find(request => request.method === 'DELETE');
+      assert.equal(url, `/api/library/reports/r1?organization=${named}`, what);
+    }
+  });
+
   it('Scenario: Given an organization whose library is not there yet (active: false), when the page opens, then every text and rule is the local library’s and Acme is not named', async () => {
     const page = await open({
       active: false,
@@ -215,7 +238,7 @@ describe('Feature: an answer for another organization is never shown as the open
     assert.match(page.toast(), /loads again when the review that is running here ends/);
   });
 
-  it('Scenario: Given a library without organizations (0001, the email code) or the web portal, when a report is deleted, then the request is as before', async () => {
+  it('Scenario: Given a library without organizations (0001, the email code) or the web portal with its own organizations, when a report is deleted, then the request is as before', async () => {
     for (const [web, sharedLibrary] of [
       [false, { configured: true, method: 'github', schema: '0001' }],
       [false, { configured: true, method: 'email' }],

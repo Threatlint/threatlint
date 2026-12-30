@@ -39,7 +39,9 @@
  *
  * The web gateway's functions (threatlint_gw_*) for the same organizations and for GitHub, those of 0010
  * and 0011, and its reads of the connections and the model are asked through project.gatewayPool, in the
- * place of a PostgreSQL connection pool.
+ * place of a PostgreSQL connection pool. So are those of 0015 for the reports, in a project that has a
+ * library (helpers/supabase-orgs-library-fake.cjs gives project.addOperations its own); elsewhere they are
+ * PGRST202.
  *
  * Not copied: waits (a busy organization refuses at once, not after 3 s), the gateway's other functions
  * for connections, settings, the model, decisions and metrics, and stub.syncPerson (the person answered is
@@ -64,6 +66,11 @@ const {
   organizationWebChanges,
   WEB_CHANGE_FUNCTIONS,
 } = require('./supabase-orgs-web-changes-fake.cjs');
+const {
+  WEB_REPORT_FUNCTIONS,
+  WEB_REPORT_GATEWAY_FUNCTIONS,
+  WEB_REPORT_SERVICE_FUNCTIONS,
+} = require('./supabase-orgs-web-reports-fake.cjs');
 const {
   organizationGithub,
   GITHUB_FUNCTIONS,
@@ -153,6 +160,8 @@ const FUNCTIONS = Object.freeze({
   ...SERVICE_FUNCTIONS,
   ...WEB_MODEL_SERVICE_FUNCTIONS,
   ...WEB_CHANGE_FUNCTIONS,
+  ...WEB_REPORT_FUNCTIONS,
+  ...WEB_REPORT_SERVICE_FUNCTIONS,
 });
 /** Who asks with the project's secret key, in the place of an account. */
 const SERVICE_ROLE = Object.freeze({ role: 'service_role' });
@@ -173,6 +182,7 @@ const GATEWAY_FUNCTIONS = Object.freeze({
   threatlint_gw_access: { p_actor: 'bigint', p_org: 'text' },
   threatlint_gw_github_ticket: { p_actor: 'bigint', p_action: 'text', p_org: 'text?' },
   ...WEB_MODEL_GATEWAY_FUNCTIONS,
+  ...WEB_REPORT_GATEWAY_FUNCTIONS,
   ...Object.fromEntries(
     TWINS.map(name => [
       `threatlint_gw_${name}`,
@@ -192,7 +202,7 @@ function twinOf(name) {
 }
 /** A call as project-link.cjs writes it, with the names and types of its arguments. accessStatement() is another. */
 const GATEWAY_CALL =
-  /^SELECT public\.(threatlint_gw_[a-z_]+)\(((?:(?:, )?p_[a-z_]+ => \$[1-9]::[a-z]+)+)\) AS result$/;
+  /^SELECT public\.(threatlint_gw_[a-z_]+)\(((?:(?:, )?p(?:_[a-z]+)* => \$[1-9]::[a-z]+)+)\) AS result$/;
 
 /** 0004's other library functions: only their argument names are checked here. */
 const LIBRARY_FUNCTIONS = Object.freeze({
@@ -1370,6 +1380,9 @@ async function startOrganizationsProject(
     const is0011 = [
       ...[WEB_MODEL_FUNCTIONS, WEB_MODEL_GATEWAY_FUNCTIONS, WEB_MODEL_SERVICE_FUNCTIONS],
     ].some(each => Object.hasOwn(each, name) || Object.hasOwn(each, twinOf(name)));
+    const is0015 = [
+      ...[WEB_REPORT_FUNCTIONS, WEB_REPORT_GATEWAY_FUNCTIONS, WEB_REPORT_SERVICE_FUNCTIONS],
+    ].some(each => Object.hasOwn(each, name));
     const known = isGateway ? GATEWAY_FUNCTIONS : FUNCTIONS;
     const types =
       Object.hasOwn(known, name) && (project.githubAccess || !is0008) ? known[name] : null;
@@ -1378,6 +1391,7 @@ async function startOrganizationsProject(
       (project.organizationModels === null && Object.hasOwn(MODEL_FUNCTIONS, twinOf(name))) ||
       (project.webModelPermissions === null && is0011) ||
       (!project.webChanges && Object.hasOwn(WEB_CHANGE_FUNCTIONS, name)) ||
+      (!project.webReports && is0015) ||
       !Object.keys(types).every(key => keys.includes(key) || types[key].endsWith('?')) ||
       !keys.every(key => Object.hasOwn(types, key))
     )
@@ -1479,6 +1493,7 @@ async function startOrganizationsProject(
     if (!answer) throw new TypeError(`${name} is not a function of this fake`);
     return answer;
   };
+  project.addOperations = operations => Object.assign(OPERATIONS, operations);
   project.callAsService = (name, args) => perform(SERVICE_ROLE, name, args);
 
   /** What a query of the gateway answers: its rows, or it throws as pg does. */
@@ -1497,7 +1512,12 @@ async function startOrganizationsProject(
       if (Number(place) !== n + 1 || type !== types[key]?.replace('?', ''))
         throw new TypeError(`${name} has no ${key} of type ${type}`);
     if (values.length !== args.length) throw new TypeError(`${name} has other values`);
-    const body = Object.fromEntries(args.map(([key], n) => [key, values[n]]));
+    // pg sends an array as PostgreSQL's own, which is no JSON.
+    if (args.some(([, , type], n) => type === 'jsonb' && Array.isArray(values[n])))
+      throw new TypeError(`${name} takes a list as the text of its JSON`);
+    const parsed = (type, value) =>
+      type === 'jsonb' && typeof value === 'string' ? JSON.parse(value) : value;
+    const body = Object.fromEntries(args.map(([key, , type], n) => [key, parsed(type, values[n])]));
     return { rows: [{ result: await gatewayCall(name, body) }] };
   }
   /** What one function answers the gateway, or it throws as pg does. */
@@ -1709,4 +1729,5 @@ module.exports = {
   SETTINGS,
   BOB_GITHUB,
   CAROL_GITHUB,
+  SqlError,
 };

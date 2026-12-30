@@ -697,7 +697,7 @@ describe('Feature: the web app that shares its organizations has the same list',
     );
     assert.match(
       p.$('management-scope').textContent,
-      / The connections below and the reports here are for the web app only\. The model services above are the same in every Threatlint app\.$/,
+      / The connections below are for the web app only\. The model services above are the same in every Threatlint app\.$/,
     );
     await p.press(p.row(ALICE_GITHUB.name), 'Remove access');
     assert.equal(p.row(ALICE_GITHUB.name), undefined);

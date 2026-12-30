@@ -1376,10 +1376,11 @@
 
   /**
    * Owners delete their own reports; in web mode, members who manage findings delete any, and in an
-   * organization its administrators and analysts delete any, and a viewer none.
+   * organization of the shared list its administrators and analysts delete any, and a viewer none.
    */
   function canDelete(report) {
-    if (organization()) return ['administrator', 'analyst'].includes(organization().role);
+    const place = organization() ?? profile?.webOrganization;
+    if (place) return ['administrator', 'analyst'].includes(place.role);
     return report.mine === true || (web() && profile?.permissions?.manageFindings === true);
   }
 
@@ -1417,8 +1418,11 @@
     // The question named the organization, so the request does too: from a page left open after a
     // switch or a sign-out, the server deletes nothing (409). The status then decides, as for an
     // answer of the library.
-    const meant =
-      profile?.sharedLibrary?.schema === '0004' ? { organization: open?.id || 'none' } : {};
+    const isNamed =
+      profile?.sharedOrganizations === true || profile?.sharedLibrary?.schema === '0004';
+    const meant = isNamed
+      ? { organization: open?.id || profile.webOrganization?.id || 'none' }
+      : {};
     try {
       await request(query(libraryReaderUrl(report.id), meant), {
         method: 'DELETE',
