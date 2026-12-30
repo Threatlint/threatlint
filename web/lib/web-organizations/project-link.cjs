@@ -9,6 +9,8 @@
  *
  *   createProjectLink({ config, fetchImpl, createPool, log, timings }) -> {
  *     forPerson(githubId) -> { rpc, invoke, syncPerson, access }, frozen to that person
+ *     sendTo(address, bytes, { contentType }), fetchFrom(address)   a file of the project's Storage by a
+ *                        signed address, as the client has them (client.cjs)
  *     close() }
  *   config is webOrganizationsConfig()'s (config.cjs)
  *
@@ -35,13 +37,19 @@
  *          { token })    through the same entrance, with token as for a change: 'seal' answers the typed
  *                        secrets sealed, and 'models' what a key can use, the typed one or the saved one of
  *                        that connection. The service asks for that list, never this server
+ *   invoke('threatlint-report-files', { action, organization, … })   signed addresses for the files of an
+ *                        organization's reports, through an entrance and with a ticket too: 'upload' with
+ *                        { id, version, origin, sizes } and 'download' with { id, version } answer { files },
+ *                        an address for each format; 'remove' answers { removed }, how many files that no
+ *                        report uses went. An upload that has nothing to do is { status } of the database
  *
  * token is the person's own access token of the web app's sign-in (../gateway/kept-tokens.cjs). Without one
  * what needs it is refused sign_in_again, and nothing is sent; everything else does not use it. A project
  * that does not take changes from the web, or no longer, is told as sign_in_not_configured. Every
  * failure is a SupabaseError of the kinds that the client throws (client.cjs), so the modules treat both ways
  * alike. A call that finds no free connection waits for its turn (connection-line.cjs), and its time limit
- * begins then. No error and no log line names a person, a value of a call, a token, the database's address or its
+ * begins then. The people take turns, so one person's many calls hold up their own alone, and what is limited for
+ * everybody is limited there (KINDS). No error and no log line names a person, a value of a call, a token, the database's address or its
  * password.
  */
 const {
@@ -77,10 +85,32 @@ const TIMINGS = Object.freeze({
 });
 /** Connections: the login may have 20 (deploy/supabase/README.md). */
 const CONNECTIONS = Object.freeze({ work: 8, access: 2 });
+/** Of the work connections, how many one person's calls use at a time, without what others wait for (isApart). */
+const PER_PERSON = 2;
+/**
+ * The kinds of calls, as connection-line.cjs has them.
+ *   search    opens every sealed text of the organization
+ *   publish   records a report with all its findings
+ *   sync      goes before a publish
+ *   clean     removes files that no report shows. The publishes of the organization wait for it
+ *   open      is asked while the gateway holds one of the few places in which reports are opened for everybody
+ *             (../gateway/held-answers.cjs), once at a time for a person in each kind of place. Nothing else of
+ *             theirs may hold it up, or that place would be kept from the others
+ */
+const KINDS = Object.freeze({
+  search: { ofAll: 2, ofOne: 1, waiting: 8 },
+  publish: { ofAll: 3, ofOne: 1, waiting: 100 },
+  sync: { waiting: 100 },
+  clean: { ofOne: 1, waiting: 100, isApart: true },
+  open: { ofOne: 2, waiting: 100, isApart: true },
+  other: { waiting: 100 },
+});
 /** How many questions of access() go in one statement: few enough for its time limit. */
 const ACCESS_AT_ONCE = 500;
 
 const ORG = Object.freeze({ p_org: 'text' });
+const REPORT = Object.freeze({ p_org: 'text', p_id: 'text' });
+const LIST = Object.freeze({ p_org: 'text', p: 'jsonb' });
 /** The functions threatlint_gw_* that this link calls, with their arguments after p_actor. */
 const FUNCTIONS = Object.freeze({
   sync_person: { p_login: 'text', p_name: 'text', p_fresh_at: 'timestamptz' },
@@ -105,6 +135,18 @@ const FUNCTIONS = Object.freeze({
   unconfirmed_members: ORG,
   integration_history: { p_org: 'text', p_integration: 'uuid' },
   received_secrets: ORG,
+  publish_report: { p_org: 'text', p_report: 'jsonb', p_findings: 'jsonb' },
+  delete_report: REPORT,
+  my_versions: ORG,
+  list_reports: LIST,
+  list_findings: LIST,
+  facets: ORG,
+  get_report: REPORT,
+  report_state: REPORT,
+  report_file_ticket: {
+    ...{ p_org: 'text', p_action: 'text', p_id: 'text', p_version: 'text', p_origin: 'text' },
+    p_sizes: 'jsonb',
+  },
 });
 /** What needs the person's own sign-in: threatlint_svc_* of the project, with their arguments after p_org. */
 const CHANGES = Object.freeze({
@@ -120,11 +162,12 @@ const CHANGES = Object.freeze({
   set_github_role: ['p_role'],
 });
 /** Functions of this link alone: no module asks for them by name. */
-const OWN = new Set(['sync_person', 'github_ticket', 'web_model_ticket']);
+const OWN = new Set(['sync_person', 'github_ticket', 'web_model_ticket', 'report_file_ticket']);
 
 const ACTIONS = new Set(['status', 'check', 'connect']);
 const PURPOSES = new Set(['review', 'chat']);
 const CREDENTIAL_ENTRANCE = 'threatlint-credentials-web';
+const REPORT_FILES_ENTRANCE = 'threatlint-report-files-web';
 const GITHUB_NUMBER = /^[1-9][0-9]{0,15}$/;
 /** Each of PostgreSQL's has a digit, and Node's EPIPE and EPERM have none. */
 const SQL_STATE = /^(?=.*[0-9])[0-9A-Z]{5}$/;
@@ -146,6 +189,8 @@ function statusOf(state) {
 
 const unavailable = (code, message) => new SupabaseError('unavailable', code, message);
 const closing = () => unavailable('closed', 'The shared library is closing');
+const tooMany = () => unavailable('busy', 'Too many calls of one person wait already');
+const dropped = () => unavailable('dropped', 'Whoever asked has gone');
 const timedOut = () => unavailable('timeout', 'The shared library database did not answer in time');
 
 const signInAgain = () =>
@@ -156,6 +201,8 @@ const notSetUp = () =>
 const isEntranceMissing = error =>
   ['NOT_FOUND', 'http_404'].includes(error?.code) ||
   /^this ticket is not valid\b/.test(String(error?.message));
+/** What the report files service says of itself, or of a ticket that was used up or came too late. */
+const NOT_OF_THE_REPORT = new Set(['unavailable', 'not_configured', 'conflict']);
 /** The project has no functions for the changes (its migration 0013), or 0012 took them back. */
 const areChangesOff = error =>
   error?.code === 'PGRST202' ||
@@ -185,6 +232,20 @@ function failureOf(error) {
   return databaseError(statusOf(state), { code: state, message });
 }
 
+const TICKETS = Object.freeze({ upload: 'sync', download: 'open', remove: 'clean' });
+/** The kind of a call. isHeld: its caller holds a place that all people share. */
+function kindOf(name, args, isHeld) {
+  if (isHeld || name === 'get_report') return 'open';
+  if (name === 'report_file_ticket') return TICKETS[args.p_action] ?? 'other';
+  if (name === 'my_versions') return 'sync';
+  if (name === 'publish_report') return 'publish';
+  return args.p?.q ? 'search' : 'other';
+}
+
+/** A parameter: pg sends an array as PostgreSQL's own, so what is JSON goes as its text. */
+const parameterOf = (type, value = null) =>
+  type === 'jsonb' && value !== null ? JSON.stringify(value) : value;
+
 /** { text, values } of a call: names and types from FUNCTIONS, everything else a parameter. */
 function statementOf(name, actor, args) {
   const types = FUNCTIONS[name];
@@ -194,7 +255,7 @@ function statementOf(name, actor, args) {
   const list = keys.map((key, n) => `, ${key} => $${n + 2}::${types[key]}`).join('');
   return {
     text: `SELECT public.threatlint_gw_${name}(p_actor => $1::bigint${list}) AS result`,
-    values: [actor, ...keys.map(key => args[key] ?? null)],
+    values: [actor, ...keys.map(key => parameterOf(types[key], args[key]))],
   };
 }
 
@@ -272,9 +333,9 @@ function createProjectLink({
   }
 
   /** The line in front of a pool. sending(questions) is what send() needs for them. */
-  function lineFor(what, { atOnce, waitMs }, sending) {
+  function lineFor(what, limits, sending) {
     const ask = createConnectionLine({
-      ...{ connections: CONNECTIONS[what], atOnce, waitMs, late: timedOut },
+      ...{ connections: CONNECTIONS[what], late: timedOut, full: tooMany, dropped, ...limits },
       async connect() {
         try {
           return await pools[what].connect();
@@ -287,24 +348,28 @@ function createProjectLink({
         await send(connection, entries, sending(entries.map(({ question }) => question)));
       },
     });
-    return async question => {
+    return async (question, whose) => {
       if (closed) throw closing();
-      return ask(question);
+      return ask(question, whose);
     };
   }
   const { waitMs, accessWaitMs } = settings;
-  const askWork = lineFor('work', { atOnce: 1, waitMs }, ([{ statement, ms }]) => ({
-    statement,
-    ms: ms(),
-  }));
+  const askWork = lineFor(
+    'work',
+    { atOnce: 1, waitMs, kinds: KINDS, perPerson: PER_PERSON },
+    ([{ statement, ms }]) => ({ statement, ms: ms() }),
+  );
   const askAccess = lineFor(
     'access',
     { atOnce: ACCESS_AT_ONCE, waitMs: accessWaitMs },
     questions => ({ statement: accessStatement(questions), ms: accessMs }),
   );
 
-  const call = (actor, name, args, ms = () => settings.callMs) =>
-    askWork({ statement: statementOf(name, actor, args), ms });
+  const call = (actor, name, args, ms = () => settings.callMs, { signal, isHeld } = {}) =>
+    askWork(
+      { statement: statementOf(name, actor, args), ms },
+      { person: actor, kind: kindOf(name, args, isHeld), signal },
+    );
 
   // ── The project's services ────────────────────────────────────────────────────────────────────
 
@@ -314,6 +379,7 @@ function createProjectLink({
   /**
    * One call of a service through its entrance for a web gateway: ticketOf(ms) asks the database for the
    * ticket, which goes on in json to the service called name. line says which calls wait for each other.
+   * An answer without a ticket is the answer: there is nothing to ask the service for.
    */
   async function throughEntrance(
     { line, name, ticketOf, json },
@@ -325,7 +391,9 @@ function createProjectLink({
     const answer = inLine(line, async () => {
       // Its caller has given up, and would not see what a late try to connect did.
       if (hasGivenUp) throw timedOut();
-      const { ticket } = await ticketOf(() => Math.min(settings.callMs, left()));
+      const given = await ticketOf(() => Math.min(settings.callMs, left()));
+      const { ticket } = given;
+      if (!ticket) return given;
       if (hasGivenUp || left() < settings.enoughMs) throw timedOut();
       return service.invoke(
         name,
@@ -412,10 +480,40 @@ function createProjectLink({
     );
   }
 
+  async function askReportFiles(actor, json, options) {
+    const { action, organization, id, version, origin, sizes } = json;
+    const args = {
+      ...{ p_org: organization, p_action: action, p_id: id, p_version: version },
+      ...{ p_origin: origin, p_sizes: sizes },
+    };
+    try {
+      return await throughEntrance(
+        {
+          ...{ line: `${actor} files ${action}`, name: REPORT_FILES_ENTRANCE, json: {} },
+          ticketOf: ms => call(actor, 'report_file_ticket', args, ms),
+        },
+        options,
+      );
+    } catch (error) {
+      // No refusal of the report or the person: the same is asked again later, and less and less often
+      // (perReport() in ../shared-library/repository-rows.cjs goes by the status).
+      if (isEntranceMissing(error) || NOT_OF_THE_REPORT.has(error?.code))
+        throw Object.assign(
+          unavailable(
+            `report_files_${error.code}`,
+            'The report files service of the project did not do what was asked',
+          ),
+          { status: 503 },
+        );
+      throw error;
+    }
+  }
+
   /** By the name of the service for the desktop app, which the modules use. */
   const SERVICES = {
     'threatlint-github': askGitHubAccess,
     'threatlint-credentials': askCredentials,
+    'threatlint-report-files': askReportFiles,
   };
 
   // ── One person ────────────────────────────────────────────────────────────────────────────────
@@ -429,7 +527,7 @@ function createProjectLink({
         if (twin && Object.hasOwn(CHANGES, twin)) return change(twin, args, options);
         if (!twin || !Object.hasOwn(FUNCTIONS, twin) || OWN.has(twin))
           throw new TypeError('A function that the web gateway may call is required');
-        return call(githubId, twin, args);
+        return call(githubId, twin, args, undefined, options);
       },
       async invoke(name, json, options) {
         if (!Object.hasOwn(SERVICES, name))
@@ -454,7 +552,7 @@ function createProjectLink({
     await Promise.allSettled(Object.values(pools).map(pool => pool.end()));
   }
 
-  return { forPerson, close };
+  return { forPerson, sendTo: service.sendTo, fetchFrom: service.fetchFrom, close };
 }
 
 module.exports = {

@@ -2,7 +2,7 @@
 
 /**
  * Acme on a real PostgreSQL server, with people, roles, a model connection and its choice, for the suites
- * about who may open and change what (shared-library-org-web-model-rls and -web-changes-rls).
+ * about who may open and change what (shared-library-org-web-model-rls, -web-changes-rls and -web-reports-rls).
  *
  * Alice made Acme and administers it, Bob is an analyst and Carol a viewer; Alice gave both their role in
  * the desktop app. Acme has a model connection with a sealed key and chose it. Eve is a stranger.
@@ -54,6 +54,7 @@ const EVES = Object.freeze({ id: 9002, login: 'eve-corp', installation: 7002 });
 const TYPES = Object.freeze({
   ...{ p_org: 'text', p_login: 'text', p_name: 'text', p_role: 'text', p_via: 'text' },
   ...{ p_purpose: 'text', p_ticket: 'text', p_action: 'text' },
+  ...{ p_id: 'text', p_version: 'text', p_origin: 'text' },
   ...{ p_request: 'uuid', p_link: 'uuid' },
   ...{ p_integration: 'uuid', p_revision: 'integer', p_from: 'bigint', p_choice: 'bigint' },
   ...{ p_actor: 'bigint', p_github_id: 'bigint', p_app: 'bigint', p_github_org: 'bigint' },

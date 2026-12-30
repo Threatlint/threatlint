@@ -162,6 +162,7 @@ function refusalReason(refusal) {
  * - unpublished(user) lists the signed-in member's own refused and repeatedly failing reports: "Not
  *   published: …" for a report the library does not hold, "Not updated: …" for a new version of one
  *   it holds (it still lists the earlier version).
+ * - waiting(user) counts what somebody has who may not publish it now (canPublish), for a notice.
  * - Every failure is logged with the member's profile id and the report id, never a path or token.
  *
  * The caller says how a worker is asked: fetchJson(worker, path, options) answers the parsed JSON and
@@ -221,6 +222,8 @@ function createLibrarySync({
         inFlight: new Map(),
         /** The trailing pass waiting for its time, joined by refreshes until it starts. */
         soon: null,
+        /** { scope, count, until }: the last count of waiting(), a promise, and how long it is good. */
+        counted: null,
       };
       members.set(id, entry);
     }
@@ -378,6 +381,60 @@ function createLibrarySync({
         entry[name] = null;
   }
 
+  const readManifest = async (worker, options) =>
+    manifestEntries(
+      await fetchJson(worker, '/internal/library/manifest', {
+        ...options,
+        maxBytes: settings.manifestBytes,
+      }),
+      settings.maxManifestEntries,
+    );
+
+  /**
+   * How many reports of the member's running worker the library does not have as they are there, without those
+   * that it refused for good, which unpublished() names. 0 when no
+   * worker runs, or when one of the two does not answer. Counted at most once every throttleMs, and once for
+   * all who ask meanwhile.
+   */
+  function waiting(user) {
+    const entry = member(user.id);
+    const scope = libraryScope(user);
+    if (entry.counted?.scope !== scope || now() >= entry.counted.until) {
+      const counted = { scope, count: countWaiting(user), until: Infinity };
+      void counted.count.then(() => (counted.until = now() + settings.throttleMs));
+      entry.counted = counted;
+    }
+    return entry.counted.count;
+  }
+
+  async function countWaiting(user) {
+    const lease = supported && !closed ? workers.leaseIfReady(user.id) : null;
+    if (!lease) return 0;
+    try {
+      const manifest = await readManifest(lease.worker, {
+        ...request,
+        timeoutMs: settings.waitMs,
+      });
+      const known = await library.versions(libraryScope(user), user.id);
+      const { refused } = member(user.id);
+      const isRefused = (id, version) => {
+        const record = refused.get(id);
+        const isThis = record?.scope === libraryScope(user) && record.version === version;
+        return isThis && record.retryAt === null;
+      };
+      const isWaiting = ([id, { version }]) =>
+        ![version, 'deleted'].includes(known.get(id)) && !isRefused(id, version);
+      return [...manifest].filter(isWaiting).length;
+    } catch (error) {
+      log(
+        `Report library: the waiting reports of profile ${user.id} could not be counted: ${error.message}`,
+      );
+      return 0;
+    } finally {
+      lease.release();
+    }
+  }
+
   /** One sync pass of user's worker. The caller holds the worker's lease (or the retirement slot). */
   async function syncWorker(user, worker) {
     const outcome = { published: 0, unchanged: 0, refused: 0, failed: 0, deferred: 0 };
@@ -393,13 +450,7 @@ function createLibrarySync({
     });
     let manifest;
     try {
-      manifest = manifestEntries(
-        await fetchJson(worker, '/internal/library/manifest', {
-          ...call(),
-          maxBytes: settings.manifestBytes,
-        }),
-        settings.maxManifestEntries,
-      );
+      manifest = await readManifest(worker, call());
     } catch (error) {
       // A worker image from before the shared library has no manifest: nothing to publish.
       if (error.code === 'worker_not_found') return { ...outcome, skipped: 'unsupported' };
@@ -778,6 +829,7 @@ function createLibrarySync({
     deleteLocal,
     exclusive,
     unpublished,
+    waiting,
     released,
     start,
     close,

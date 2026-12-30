@@ -51,10 +51,30 @@ class Counted:
         return self._sent.read(size)
 
 
+def memory(monkeypatch, soft, hard, refuse=None):
+    """A stand-in for the resource module, present on every system; the limits that were set."""
+    calls = []
+
+    def setrlimit(which, pair):
+        if refuse:
+            raise refuse
+        calls.append((which, pair))
+
+    fake = types.SimpleNamespace(
+        RLIMIT_AS=9, RLIM_INFINITY=-1, getrlimit=lambda which: (soft, hard), setrlimit=setrlimit
+    )
+    monkeypatch.setitem(sys.modules, "resource", fake)
+    return calls
+
+
 @pytest.fixture
 def run(monkeypatch, capsys):
-    """Run `threatlint binary-scan ...` with the given standard input; (exit code, stdout, stderr)."""
+    """Run `threatlint binary-scan ...` with the given standard input; (exit code, stdout, stderr).
+
+    The limits are a stand-in: a real one would stay on this process and on every test after it."""
     from threatlint import cli
+
+    memory(monkeypatch, -1, -1)
 
     def invoke(*argv, stdin: str | bytes | Counted = ""):
         monkeypatch.setattr(sys, "stdin", stdin if isinstance(stdin, Counted) else Counted(stdin))
@@ -254,22 +274,6 @@ def test_given_the_real_limit_when_a_binary_is_read_then_one_byte_more_than_100_
 
 
 # ── Its own memory limit, cancelling and failures ────────────────────────────────────────────────
-
-
-def memory(monkeypatch, soft, hard, refuse=None):
-    """A stand-in for the resource module, present on every system; the limits that were set."""
-    calls = []
-
-    def setrlimit(which, pair):
-        if refuse:
-            raise refuse
-        calls.append((which, pair))
-
-    fake = types.SimpleNamespace(
-        RLIMIT_AS=9, RLIM_INFINITY=-1, getrlimit=lambda which: (soft, hard), setrlimit=setrlimit
-    )
-    monkeypatch.setitem(sys.modules, "resource", fake)
-    return calls
 
 
 GIB = 1024**3

@@ -66,6 +66,8 @@
  *   - GET /object/authenticated/<bucket>/<name>: the row is selected through the policies.
  *   - DELETE /object/<bucket> { prefixes: [names] }: exactly those names (1 to 1000), through the
  *     policies; answers the deleted rows.
+ *   - With the secret key and no token a request runs as service_role, which passes every policy, and
+ *     signs addresses for uploads and downloads (signed-storage.cjs).
  *   - Errors are HTTP 400 (500 for a 500) with the real status in the body: { statusCode: '<real>',
  *     code, error, message }: InvalidJWT (400), AccessDenied (403, error Unauthorized), NoSuchKey (404,
  *     error not_found), Duplicate (409), EntityTooLarge (413), InvalidMimeType (415).
@@ -84,7 +86,7 @@
  *
  * Organizations (migration 0004, deploy/supabase/organizations-contract.md): supabaseDatabase(t,
  * { migrations: ['0001', '0002', '0003', '0004'] }) applies the listed migrations in order, then those
- * that came later (0005 to 0014), as a project of today has them, and the last one again. With
+ * that came later (0005 to 0015), as a project of today has them, and the last one again. With
  * later: false it stops at the list: for what a migration does by itself, or to a project that has
  * not got the next one yet, such as applying 0005 again, which 0009 refuses. Naming the migrations also stubs what 0004 relies on, as a project has it:
  * auth.identities (one row per sign-in provider of a user), auth.users' last_sign_in_at and metadata
@@ -116,6 +118,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { after } = require('node:test');
+const { signedStorage } = require('./signed-storage.cjs');
 
 const DATABASE_URL = process.env.THREATLINT_TEST_DATABASE_URL || '';
 
@@ -344,7 +347,7 @@ after(async () => {
 /** The migrations of organizations that came after 0004. */
 const LATER_MIGRATIONS = Object.freeze([
   ...['0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013'],
-  '0014',
+  ...['0014', '0015'],
 ]);
 
 /** The listed migrations, and after 0004 also the later ones, unless later is false. */
@@ -1042,12 +1045,18 @@ async function supabaseProject(
 
   // ── The role of a PostgREST or Storage request ──
 
+  const SERVICE = { role: 'service_role', claims: { iss: 'supabase', role: 'service_role' } };
+  /** Whether a request has the project's secret key, and no token. */
+  const isService = headers => headers.get('apikey') === SECRET_KEY && !bearer(headers);
+
   /**
    * { role, claims } of a request's token, or { error } for a token the service refuses (the caller
-   * answers it in its service's shape). No token: anon, as the API gateway sends the anon role.
+   * answers it in its service's shape). The secret key alone: service_role. No token: anon, as the API
+   * gateway sends the anon role.
    */
   function roleOf(headers) {
     const presented = bearer(headers);
+    if (isService(headers)) return SERVICE;
     if (!presented) return { role: 'anon', claims: { iss: 'supabase', role: 'anon' } };
     if (!presented.entry) return { error: 'unknown' };
     if (presented.expired) return { error: 'expired' };
@@ -1288,10 +1297,7 @@ async function supabaseProject(
   }
 
   async function rest(method, url, headers, body) {
-    const who =
-      headers.get('apikey') === SECRET_KEY && !bearer(headers)
-        ? { role: 'service_role', claims: { iss: 'supabase', role: 'service_role' } }
-        : roleOf(headers);
+    const who = roleOf(headers);
     if (who.error) return tokenRefused(who.error);
     const route = url.pathname.slice('/rest/v1'.length);
     const call = /^\/rpc\/([^/]+)$/.exec(route);
@@ -1476,7 +1482,16 @@ async function supabaseProject(
     return json(200, rows);
   }
 
+  const signed = signedStorage({
+    ...{ now, isService },
+    has: async name => (await project.objectNames(name)).includes(name),
+    upload: (name, headers, bytes) => upload(BUCKET, name, headers, bytes, SERVICE),
+    download: name => download(BUCKET, name, SERVICE),
+  });
+
   async function storage(method, url, headers, bytes) {
+    const answer = await signed(method, url, headers, bytes);
+    if (answer) return answer;
     const who = roleOf(headers);
     if (who.error)
       return storageError(
@@ -1539,7 +1554,8 @@ async function supabaseProject(
     const rpcName = /^\/rest\/v1\/rpc\/([^/]+)$/.exec(url.pathname)?.[1];
     if (!url.pathname.startsWith('/storage/v1/object/'))
       project.calls.push(rpcName ? `rpc:${rpcName}` : `${method} ${url.pathname}`);
-    if (![PUBLISHABLE_KEY, SECRET_KEY].includes(headers.get('apikey')))
+    const isSigned = url.pathname.startsWith('/storage/v1/') && url.searchParams.has('token');
+    if (!isSigned && ![PUBLISHABLE_KEY, SECRET_KEY].includes(headers.get('apikey')))
       return json(401, {
         message: 'Invalid API key',
         hint: 'Double check your Supabase `anon` or `service_role` API key.',

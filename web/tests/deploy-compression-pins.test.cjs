@@ -23,7 +23,8 @@
  *    Electron window and the PDF renderer. It counts how often each line stands in its file, so a
  *    second identical call fails too.
  *    What it still cannot see: a body piped or streamed into a response (the gateway's worker relay
- *    pipes the worker's answer; the worker runs server.js, whose calls are listed); a Content-Type
+ *    pipes the worker's answer; the worker runs server.js, whose calls are listed; and
+ *    held-answers.cjs pipes reports, whose types are listed at library-routes.cjs); a Content-Type
  *    given only in a headers object (res.set({...})) or under a computed header name; a response
  *    reached under one of the skipped names (so client.send(html) or webContents.send(html) is not
  *    reported), through a computed method (res[name]()) or a destructured one; Express's and its
@@ -167,7 +168,12 @@ const RESPONSE_CALLS = {
     'res.type(file.contentType);':
       'own type: text/markdown, application/pdf or the Word type, fixed by format in ' +
       'lib/data/library-model.cjs CONTENT_TYPES (never HTML, never a worker-supplied type)',
-    'res.send(file.content);': 'own type: the CONTENT_TYPES type set above, a Buffer body',
+    "res.type('json');": 'own type: application/json, the report that the page opens',
+  },
+  'lib/gateway/held-answers.cjs': {
+    'res.end();':
+      'empty body: the answer to HEAD. The body of a GET is piped, with the type that ' +
+      'lib/gateway/library-routes.cjs set above',
   },
   'lib/gateway/worker-proxy.cjs': {
     'res.writeHead(response.statusCode, relayedHeaders(response.headers, securityHeaders));':

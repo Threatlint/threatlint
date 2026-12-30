@@ -290,7 +290,7 @@ How long an upload may take: nginx waits 60 seconds between two pieces of a body
 
 Memory: a Workbench holds an uploaded binary once, while it waits and is analysed, and overwrites it with zeros when the analysis ends. It holds at most two at a time (one that is analysed and one that waits), so up to 200 MB of a profile's memory (`THREATLINT_PROFILE_MEMORY_GB`, 2 GB by default) beside the analysis itself. A third upload is refused before any of it is read, with "A binary is already being analysed. Wait for it to finish."
 
-Disk: the binary is never stored. What a finished analysis keeps is its report, saved in the profile's volume like every other report and shared only as every other saved report is, and its findings in the findings history. Downloads are made when they are asked for and are not kept. No database change comes with this.
+Disk: the binary is never stored. What a finished analysis keeps is its report, saved in the profile's volume like every other report and shared only as every other saved report is, and its findings in the findings history. Downloads are made when they are asked for and are not kept. Binary analysis itself needs no database change, but the release that brings it has others: see [Update to a release](#update-to-a-release).
 
 ## Updates and recovery
 
@@ -324,6 +324,8 @@ The reviewed script `scripts/update-app-server.sh` does all of this in one run, 
 sudo git -C /opt/threatlint/current fetch origin main
 sudo bash -c 'bash <(git -C /opt/threatlint/current show <commit>:scripts/update-app-server.sh) <commit>'
 ```
+
+The release that brings the reports of organizations and binary analysis to the web app needs three things **before** the script runs: [migration 0014](../deploy/supabase/README.md#sealed-reports-migration-0014), then [migration 0015 with its function](../deploy/supabase/README.md#reports-in-the-web-app-migration-0015), and the nginx block for [binary uploads](#binary-uploads). A server without organizations in Supabase needs only the nginx block.
 
 When a release changes `deploy/threatlint-web.service`, the script installs it before the start, keeps the unit from before as `threatlint-web.service.bak-*` beside it, and puts that back when it rolls the app back. Your own settings belong in a drop-in (`sudo systemctl edit threatlint-web`), which stays; a change made in the unit file itself is replaced. Every update also replaces the two units of the cleanup and switches its timer on.
 

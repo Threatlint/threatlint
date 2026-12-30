@@ -28,7 +28,8 @@
  * { code, message } in the form of the database's. None, and no log line, holds a secret, a token or
  * the key.
  *
- * What the web app's entrance (../threatlint-credentials-web/) does in the same way is exported.
+ * What the web app's entrances (../threatlint-credentials-web/, ../threatlint-report-files-web/) do in the
+ * same way is exported.
  */
 import { BINDINGS } from './bindings.mjs';
 
@@ -311,7 +312,7 @@ export async function askDatabase({ projectUrl, fetchImpl }, headers, name, args
 }
 
 /** A handler that answers a POST with what run(request) resolves to, or with its refusal. */
-export const answering = run =>
+export const answering = (run, service = 'credential service') =>
   async function handle(request) {
     try {
       if (request.method !== 'POST') throw refuse('invalid', 'only POST is answered', 405);
@@ -322,8 +323,8 @@ export const answering = run =>
     } catch (error) {
       if (error instanceof Refusal) return answer(error.status, error.body);
       // The error itself is not logged: it could name what was sent.
-      console.error('The credential service failed.');
-      return answer(500, { code: 'XX000', message: 'the credential service failed' });
+      console.error(`The ${service} failed.`);
+      return answer(500, { code: 'XX000', message: `the ${service} failed` });
     }
   };
 

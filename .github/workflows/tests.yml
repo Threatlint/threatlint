@@ -87,6 +87,7 @@ jobs:
           - part: end to end and documents
             files: >-
               tests/documents-postgres.test.cjs
+              tests/gateway-organization-reports.test.cjs
               tests/organization-changes-e2e.test.cjs
               tests/organization-count.test.cjs
               tests/shared-library-e2e.test.cjs
@@ -100,6 +101,7 @@ jobs:
               tests/shared-library-org-model-rls.test.cjs
               tests/shared-library-org-web-model-rls.test.cjs
               tests/shared-library-org-web-changes-rls.test.cjs
+              tests/shared-library-org-web-reports-rls.test.cjs
     services:
       postgres:
         image: postgres:17.6

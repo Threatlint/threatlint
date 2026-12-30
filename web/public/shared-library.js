@@ -35,7 +35,7 @@
 // this computer's reports; choosing, creating, joining and leaving them is shared-organizations.js,
 // which works through window.ThreatlintSharedLibrary (publish below), there only with GitHub.
 //
-// The web app has its own sign-in and keeps its reports on the server. Where it takes its organizations
+// The web app has its own sign-in, and its server publishes its reports. Where it takes its organizations
 // from the project (web-profile.js: sharedOrganizations), this script reads the status and hands it
 // over in the same way, and shows nothing itself.
 (async () => {
@@ -495,10 +495,9 @@
     const active = organization?.active;
     const name = text(active?.name) || 'this organization';
     if (!text(active?.id)) return '';
-    const results = onWeb
-      ? `Results go to ${name} on the web. Everyone in ${name} sees them in the web app. The desktop app has its own reports.`
-      : `Results go to ${name}. Everyone in ${name} sees them.`;
-    return text(organization.startRefused) || results;
+    return (
+      text(organization.startRefused) || `Results go to ${name}. Everyone in ${name} sees them.`
+    );
   }
 
   const isSuspended = ({ active, list }) =>

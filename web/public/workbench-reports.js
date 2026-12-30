@@ -407,11 +407,11 @@
    * one's (another tab switched, or access was lost). The status then decides: when it names
    * another organization than this page was loaded with, the page loads again with that one, so this
    * cannot repeat for the same difference. Otherwise the request is sent once more. An answer
-   * without the key (no organizations) is taken as it is.
+   * without the key (no organizations) is taken as it is. options are those of the request.
    */
-  async function libraryRequest(url) {
+  async function libraryRequest(url, options) {
     const open = organization();
-    if (!open) return request(url);
+    if (!open) return request(url, options);
     const differs = answer =>
       Boolean(answer) &&
       typeof answer === 'object' &&
@@ -420,7 +420,7 @@
     let refused = null;
     const ask = async () => {
       try {
-        return await request(url);
+        return await request(url, options);
       } catch (error) {
         // The local server refuses (409) what it asked for one organization when another opened.
         if (error?.status !== 409) throw error;
@@ -610,8 +610,8 @@
   };
 
   /** One page of a list: the answer, which must hold an array under the list's key. */
-  async function fetchPage(spec, offset, limit = PAGE_SIZE) {
-    const page = await libraryRequest(spec.url(offset, limit));
+  async function fetchPage(spec, offset, { limit = PAGE_SIZE, signal } = {}) {
+    const page = await libraryRequest(spec.url(offset, limit), { signal });
     if (!page || !Array.isArray(page[spec.key]))
       throw new Error(
         `the server answered without a ${spec.key} list. Reload the page; if this persists, the Workbench server is older than this page.`,
@@ -653,11 +653,15 @@
    * total may be the same) and the offsets no longer line up, so a row would show twice or never.
    * Then the list starts again from its first page, and its status line says why. A list a
    * background check marked changed stays marked after Load more appends (its first rows may be
-   * outdated), until it loads from its first page again.
+   * outdated), until it loads from its first page again. A load that is still on its way is dropped:
+   * a search that nobody waits for any more is not to hold up the next one.
    */
   async function loadPage(spec, { more = false } = {}) {
     const { list } = spec;
     const sequence = ++list.sequence;
+    list.dropped?.abort();
+    list.dropped = new AbortController();
+    const { signal } = list.dropped;
     const before = list.items.length;
     // The last row shown, which the next page must start with.
     const last = more && before ? spec.rowOf(list.items[before - 1]) : null;
@@ -670,13 +674,15 @@
     let restarted = false;
     try {
       let page =
-        last === null ? await fetchPage(spec, 0) : await fetchPage(spec, before - 1, PAGE_SIZE + 1);
+        last === null
+          ? await fetchPage(spec, 0, { signal })
+          : await fetchPage(spec, before - 1, { limit: PAGE_SIZE + 1, signal });
       if (sequence !== list.sequence) return;
       if (last !== null) {
         const [overlap, ...rest] = page[spec.key];
         if (overlap && spec.rowOf(overlap) === last) page = { ...page, [spec.key]: rest };
         else {
-          page = await fetchPage(spec, 0);
+          page = await fetchPage(spec, 0, { signal });
           if (sequence !== list.sequence) return;
           restarted = true;
           list.stale = false;
@@ -1376,10 +1382,11 @@
 
   /**
    * Owners delete their own reports; in web mode, members who manage findings delete any, and in an
-   * organization its administrators and analysts delete any, and a viewer none.
+   * organization of the shared list its administrators and analysts delete any, and a viewer none.
    */
   function canDelete(report) {
-    if (organization()) return ['administrator', 'analyst'].includes(organization().role);
+    const place = organization() ?? profile?.webOrganization;
+    if (place) return ['administrator', 'analyst'].includes(place.role);
     return report.mine === true || (web() && profile?.permissions?.manageFindings === true);
   }
 
@@ -1417,8 +1424,11 @@
     // The question named the organization, so the request does too: from a page left open after a
     // switch or a sign-out, the server deletes nothing (409). The status then decides, as for an
     // answer of the library.
-    const meant =
-      profile?.sharedLibrary?.schema === '0004' ? { organization: open?.id || 'none' } : {};
+    const isNamed =
+      profile?.sharedOrganizations === true || profile?.sharedLibrary?.schema === '0004';
+    const meant = isNamed
+      ? { organization: open?.id || profile.webOrganization?.id || 'none' }
+      : {};
     try {
       await request(query(libraryReaderUrl(report.id), meant), {
         method: 'DELETE',

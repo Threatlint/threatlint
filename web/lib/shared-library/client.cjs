@@ -10,7 +10,10 @@
  * - rest(path)     /rest/v1<path> (PostgREST);
  * - invoke(name)   POST /functions/v1/<name> (an Edge Function, answering in PostgREST's form); a
  *                  call may set its own timeout;
- * - upload, download, removeObjects   objects of the threatlint-reports bucket (Storage).
+ * - upload, download, removeObjects   objects of the threatlint-reports bucket (Storage);
+ * - sendTo, fetchFrom   a file by its signed address of the project's Storage, which an Edge Function
+ *                  gave (../web-organizations/report-files.cjs). Whoever has the address has the file, so
+ *                  it is a secret: no error repeats it.
  *
  * Every request carries the apikey header, adds Authorization: Bearer only with a token, refuses
  * redirects, has a timeout (30 s; an upload or a remote procedure 30 s plus 1 s per 128 KiB it sends,
@@ -233,6 +236,7 @@ const FUNCTION_NAMES = {
   'threatlint-credentials-web': 'credential service',
   'threatlint-github': 'GitHub access service',
   'threatlint-github-web': 'GitHub access service',
+  'threatlint-report-files-web': 'report files service',
 };
 
 /** The SupabaseError of an answer that is not a success; called is what the message calls the service. */
@@ -528,12 +532,56 @@ function createSupabaseClient({
     }
   }
 
+  /** The target and secrets of a signed address, which has to be one of this project's Storage. */
+  function signedTarget(address) {
+    const signed = typeof address === 'string' ? URL.parse(address) : null;
+    const isOurs = signed?.href.startsWith(`${origin}/storage/v1/object/`);
+    if (!isOurs || signed.href !== address)
+      throw new SupabaseError(
+        'unavailable',
+        'bad_address',
+        'The shared library gave an address that is not one of its file storage',
+      );
+    const target = address.slice(origin.length);
+    return { target, secrets: [address, target, signed.search, signed.searchParams.get('token')] };
+  }
+
+  /** What Storage says against an address is about the address, never about the person who has it. */
+  async function requestSigned(address, options) {
+    const { target, secrets } = signedTarget(address);
+    try {
+      return await request('storage', target, { secrets, ...options });
+    } catch (error) {
+      if (['unauthorized', 'forbidden'].includes(error.kind)) error.kind = 'unavailable';
+      throw error;
+    }
+  }
+
+  /** Stores buffer at a signed address for uploads. */
+  async function sendTo(address, buffer, { contentType }) {
+    await requestSigned(address, {
+      ...{ method: 'PUT', body: buffer, timeout: sendingTimeout(buffer.length) },
+      headers: { 'Content-Type': contentType, 'Cache-Control': 'max-age=0' },
+    });
+  }
+
+  /** The bytes at a signed address for downloads. */
+  async function fetchFrom(address) {
+    const { bytes } = await requestSigned(address, {
+      timeout: Math.max(timeoutMs, DOWNLOAD_TIMEOUT_MS),
+    });
+    return bytes;
+  }
+
   /** Aborts every request in flight; later requests fail at once as unavailable (closed). */
   function close() {
     shutdown.abort();
   }
 
-  return { origin, auth, rpc, rest, invoke, upload, download, removeObjects, close };
+  return {
+    ...{ origin, auth, rpc, rest, invoke, close },
+    ...{ upload, download, removeObjects, sendTo, fetchFrom },
+  };
 }
 
 module.exports = {

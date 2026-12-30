@@ -288,7 +288,8 @@ async function bootShell(options = {}) {
     } catch {
       /* keep the raw body */
     }
-    const request = { url: String(url), method, body, headers: init.headers };
+    const { headers, signal } = init;
+    const request = { url: String(url), method, body, headers, ...(signal && { signal }) };
     requests.push(request);
     return options.route?.(request) || defaultRoute(request, options);
   };
@@ -353,6 +354,7 @@ async function bootShell(options = {}) {
     fetch,
     URL,
     Blob,
+    AbortController,
     TextEncoder,
     Event,
     CustomEvent: DetailEvent,

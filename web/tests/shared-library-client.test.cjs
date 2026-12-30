@@ -20,6 +20,8 @@ const KEY = 'sb_publishable_example';
 const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJlLXRva2Vu';
 const UID = '11111111-1111-4111-8111-111111111111';
 const NAME = `${UID}/report-1/0123456789abcdef01234567/report.md`;
+const SIGNED_TOKEN = 'synthetic-signature-of-one-file';
+const SIGNED = `${URL_VALUE}/storage/v1/object/upload/sign/${BUCKET}/${NAME}?token=${SIGNED_TOKEN}`;
 /** The migration's own text of the ownerReports refusal (it starts with 'Not published:'). */
 const OWNER_REPORTS_TEXT =
   'Not published: you already keep 2000 reports in the library, the most one member may keep. Delete reports you no longer need from the Report library.';
@@ -165,6 +167,61 @@ describe('Feature: Storage objects of the threatlint-reports bucket', () => {
       `${URL_VALUE}/storage/v1/object/authenticated/threatlint-reports/${NAME}`,
     );
     assert.equal(calls[0].init.method, 'GET');
+  });
+
+  it('Scenario: Given signed addresses of the project’s Storage, when a file is sent and fetched there, then the bytes go with their type and no token of a person', async () => {
+    const { supabase, calls } = client((_url, { method }) =>
+      method === 'PUT' ? json(200, {}) : new Response('bytes'),
+    );
+    await supabase.sendTo(SIGNED, Buffer.from('# Report'), { contentType: 'text/markdown' });
+    assert.equal(String(await supabase.fetchFrom(SIGNED)), 'bytes');
+    assert.deepEqual(
+      calls.map(({ url, init }) => [init.method, url, init.redirect]),
+      ['PUT', 'GET'].map(method => [method, SIGNED, 'error']),
+    );
+    assert.equal(calls[0].headers['Content-Type'], 'text/markdown');
+    assert.equal(String(calls[0].init.body), '# Report');
+    assert.ok(calls.every(({ headers }) => headers.Authorization === undefined));
+  });
+
+  it('Scenario: Given an address that is not one of the project’s Storage, when a file is sent or fetched, then nothing is sent and the address is not in the error', async () => {
+    const { supabase, calls } = client();
+    for (const address of [
+      SIGNED.replace(URL_VALUE, 'https://elsewhere.example'),
+      SIGNED.replace(URL_VALUE, `${URL_VALUE}.elsewhere.example`),
+      SIGNED.replace('https:', 'http:'),
+      SIGNED.replace('/object/', '/object/../../rest/v1/'),
+      SIGNED.replace('/storage/v1/object/', '/rest/v1/'),
+      SIGNED.slice(URL_VALUE.length),
+      undefined,
+      null,
+    ])
+      for (const work of [
+        supabase.sendTo(address, Buffer.from('x'), { contentType: 'text/markdown' }),
+        supabase.fetchFrom(address),
+      ]) {
+        const error = await failure(work);
+        assert.deepEqual([error.kind, error.code], ['unavailable', 'bad_address']);
+        assert.ok(!`${error.message} ${error.detail}`.includes(SIGNED_TOKEN));
+      }
+    assert.deepEqual(calls, []);
+  });
+
+  it('Scenario: Given Storage or the network refuses a signed address and repeats it, when the error is read, then it says nothing about the person, and the address is not in it', async () => {
+    const refusal = (statusCode, code) => () =>
+      json(400, { statusCode, code, error: code, message: `not good: ${SIGNED}` });
+    for (const [answer, kind] of [
+      [refusal('400', 'InvalidJWT'), 'unavailable'],
+      [refusal('403', 'AccessDenied'), 'unavailable'],
+      [refusal('404', 'NoSuchKey'), 'not_found'],
+      [refusal('413', 'EntityTooLarge'), 'refused'],
+      [() => Promise.reject(new TypeError(`fetch failed for ${SIGNED}`)), 'unavailable'],
+    ]) {
+      const error = await failure(client(answer).supabase.fetchFrom(SIGNED));
+      assert.equal(error.kind, kind);
+      for (const text of [SIGNED_TOKEN, NAME])
+        assert.ok(!`${error.message} ${error.detail} ${error.stack}`.includes(text), error.detail);
+    }
   });
 
   it('Scenario: Given 2,500 names to remove when removed then exact names go in DELETE bodies of at most 1,000, duplicates once', async () => {
