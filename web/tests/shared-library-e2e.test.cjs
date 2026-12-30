@@ -26,7 +26,7 @@ const { sealedSessionTokens } = require('./helpers/supabase-fake.cjs');
 const { SCOPE } = require('../lib/shared-library/repository.cjs');
 const { OFFLINE_NOTICE, SIGNED_OUT_NOTICE } = require('../lib/shared-library/switch.cjs');
 const { TEXTS, NOTICES } = require('../lib/shared-library/session.cjs');
-const { SYNC_DEFAULTS } = require('../lib/gateway/library-sync.cjs');
+const { SYNC_DEFAULTS } = require('../lib/data/library-sync.cjs');
 
 const ALICE = Object.freeze({
   id: '11111111-1111-4111-8111-111111111111',

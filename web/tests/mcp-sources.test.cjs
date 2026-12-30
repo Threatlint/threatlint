@@ -10,8 +10,10 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 const { z } = require('zod');
 const { createStore } = require('../lib/store.cjs');
+const { createSourceService } = require('../lib/source-service.cjs');
 const { registerSourceRoutes } = require('../lib/routes/sources.cjs');
 const { registerSourceTools } = require('../lib/mcp-sources.cjs');
+const { noOrganization } = require('./helpers/saved-token-routes.cjs');
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-mcp-sources-'));
 process.env.THREATLINT_HOME = home;
@@ -91,7 +93,8 @@ function fixture() {
   const app = {};
   for (const method of ['get', 'post', 'delete'])
     app[method] = (route, handler) => routes.set(`${method} ${route}`, handler);
-  const sources = registerSourceRoutes(app, {
+  const sources = createSourceService({
+    ...noOrganization(scm),
     store,
     scm,
     integrations: {
@@ -102,6 +105,7 @@ function fixture() {
       },
     },
   });
+  registerSourceRoutes(app, { sources });
   return {
     sources,
     store,
@@ -332,8 +336,8 @@ it('MCP refreshes expiring GitHub App tokens and retries a revoked-token checkou
       };
     },
   };
-  const app = { get() {}, post() {}, delete() {} };
-  const sources = registerSourceRoutes(app, {
+  const sources = createSourceService({
+    ...noOrganization(scm),
     store,
     scm,
     integrations: {

@@ -42,6 +42,7 @@ const DOCUMENT_CHARS = 60_000;
 const TOTAL_CHARS = 200_000;
 const TTL_MS = 4 * 60 * 60_000;
 const MAX_BUNDLES = 50;
+const STRICT_BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 const IMAGE_TYPES = {
   '.png': 'image/png',
@@ -434,6 +435,31 @@ async function extract(name, buffer, readXml = xmlReader()) {
   return { kind: TEXT_KINDS[ext] || (ext ? `Source or text (${ext})` : 'Text'), text };
 }
 
+/** An upload {files: [{name, content (base64)}]}, by HTTP or MCP, as [{ name, content }] for create(). */
+function parseFiles(body) {
+  const files = body?.files;
+  if (!Array.isArray(files) || !files.length)
+    throw new HttpError('Send {files: [{name, content}]} with each file base64-encoded');
+  if (files.length > MAX_FILES)
+    throw new HttpError(`Add at most ${MAX_FILES} design inputs per review`);
+  let bytes = 0;
+  return files.map(file => {
+    const compact = typeof file?.content === 'string' ? file.content.replace(/\s+/g, '') : '';
+    if (!compact || compact.length % 4 !== 0 || !STRICT_BASE64.test(compact))
+      throw new HttpError('Each design input needs its content base64-encoded');
+    const decodedLength =
+      (compact.length / 4) * 3 - (compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0);
+    bytes += decodedLength;
+    if (decodedLength > MAX_FILE)
+      throw new HttpError('Each design input can be at most 10 MB', 413);
+    if (bytes > MAX_TOTAL) throw new HttpError('Design inputs can total at most 25 MB', 413);
+    const content = Buffer.from(compact, 'base64');
+    if (content.toString('base64') !== compact)
+      throw new HttpError('Each design input needs canonical base64 content');
+    return { name: typeof file.name === 'string' ? file.name : '', content };
+  });
+}
+
 /** Validates and extracts a set of uploads into a bundle: documents (text) and images, with limits disclosed. */
 async function buildBundle(files, maxElements = MAX_REQUEST_ELEMENTS) {
   if (!Array.isArray(files) || !files.length) fail('Add at least one design input');
@@ -557,6 +583,7 @@ function designContext(
 
 module.exports = {
   createDesignInputs,
+  parseFiles,
   buildBundle,
   extract,
   designContext,
@@ -565,6 +592,5 @@ module.exports = {
   threatDragon,
   openApi,
   MAX_TOTAL,
-  MAX_FILES,
   MAX_FILE,
 };

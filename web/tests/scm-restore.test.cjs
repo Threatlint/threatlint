@@ -2,7 +2,7 @@
 
 /**
  * Feature: a connected source gives the files of an earlier checkout again (lib/scm.cjs restore, and restore of
- * lib/routes/sources.cjs, which finds the connection). The source manager is the real one over the made-up providers
+ * lib/source-service.cjs, which finds the connection). The source manager is the real one over the made-up providers
  * of helpers/scm-fixture.cjs.
  */
 const { describe, it } = require('node:test');

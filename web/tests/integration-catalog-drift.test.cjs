@@ -114,8 +114,8 @@ describe('Feature: Workbench source provider copies match the integration catalo
     assert.deepEqual(strings(body), sourceProviderIds(catalog, 'xshellFleet'));
   });
 
-  it('Scenario: Given routes/sources.cjs SAVED_TOKEN_NAMES, when compared with the catalog, then every saved-token label is the short label of a catalog provider', () => {
-    const relative = 'lib/routes/sources.cjs';
+  it('Scenario: Given source-service.cjs SAVED_TOKEN_NAMES, when compared with the catalog, then every saved-token label is the short label of a catalog provider', () => {
+    const relative = 'lib/source-service.cjs';
     const body = declaration(
       relative,
       /const SAVED_TOKEN_NAMES = \{([^}]*)\}/,

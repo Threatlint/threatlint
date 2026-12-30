@@ -2,7 +2,7 @@
 
 /**
  * The gateway's pull of reports from profile workers into the shared library
- * (web/lib/gateway/library-sync.cjs) and its bounded worker transport (web/lib/gateway/worker-fetch.cjs),
+ * (web/lib/data/library-sync.cjs) and its bounded worker transport (web/lib/gateway/worker-fetch.cjs),
  * with a fake worker on loopback and the file repository.
  */
 const { describe, it } = require('node:test');
@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const { createLibrarySync, SYNC_DEFAULTS } = require('../lib/gateway/library-sync.cjs');
+const { createLibrarySync, SYNC_DEFAULTS } = require('../lib/data/library-sync.cjs');
 const { workerFetch, workerJson } = require('../lib/gateway/worker-fetch.cjs');
 const { createFileReportLibrary } = require('../lib/data/report-library-file.cjs');
 const { startLibraryWorker } = require('./helpers/library-worker.cjs');
@@ -26,6 +26,8 @@ const {
   NO_FINDING_FILTERS,
 } = require('./helpers/library-conformance.cjs');
 
+/** How the web gateway asks a worker. */
+const FETCHES = Object.freeze({ fetchJson: workerJson, fetchBinary: workerFetch });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const reportFetches = (fake, id) =>
   fake.fetched().filter(url => url === `/internal/library/report/${id}`).length;
@@ -78,6 +80,7 @@ async function setup(t, { users = [ALICE], ...options } = {}) {
   const sync = createLibrarySync({
     library: repository,
     workers,
+    ...FETCHES,
     log: line => lines.push(line),
     intervalMs: 0,
     ...options,
@@ -155,6 +158,7 @@ describe('Feature: a worker is never started to sync', () => {
     const sync = createLibrarySync({
       library: library(t),
       workers: { acquire: async () => assert.fail('never') },
+      ...FETCHES,
       intervalMs: 0,
     });
     await sync.refresh(ALICE);
@@ -171,6 +175,23 @@ describe('Feature: a worker is never started to sync', () => {
     await sync.syncMember(ALICE.id, ALICE, { force: true });
     assert.deepEqual(workers.leases.taken, [ALICE.id]);
     assert.deepEqual(workers.leases.released, [ALICE.id]);
+  });
+});
+
+describe('Feature: the caller says how a worker is asked', () => {
+  it('Scenario: Given a sync without fetchJson or fetchBinary, when it is made, then it is refused at once, not counted as a failure of each report', t => {
+    const repository = library(t);
+    for (const name of Object.keys(FETCHES))
+      assert.throws(
+        () =>
+          createLibrarySync({
+            library: repository,
+            workers: runningWorkers([]),
+            ...FETCHES,
+            [name]: undefined,
+          }),
+        { name: 'TypeError', message: 'The library sync needs fetchJson and fetchBinary' },
+      );
   });
 });
 
@@ -886,6 +907,7 @@ describe('Feature: one slow worker cannot hold the sync of everyone else', () =>
     const sync = createLibrarySync({
       library: library(t),
       workers,
+      ...FETCHES,
       fetchJson,
       log: () => {},
       intervalMs: 50,
@@ -915,6 +937,7 @@ describe('Feature: one slow worker cannot hold the sync of everyone else', () =>
     const sync = createLibrarySync({
       library: library(t),
       workers,
+      ...FETCHES,
       fetchJson,
       log: () => {},
       intervalMs: 0,

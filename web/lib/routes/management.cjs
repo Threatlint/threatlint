@@ -5,12 +5,12 @@ const { HttpError } = require('../http.cjs');
 const { canonicalAgentId } = require('../agents.cjs');
 const trackers = require('../issue-trackers.cjs');
 const {
-  createManagementStore,
   publicConnection,
   publicFinding,
   MAX_FINDINGS,
   SECRET_COLUMNS,
 } = require('../integration-management.cjs');
+const { createConnectionRegistries } = require('../connection-registries.cjs');
 const { closingDecisionForAll, closingFacts, structure } = require('../finding-disposition.cjs');
 const { field } = require('../reports.cjs');
 const { secretFromBody } = require('../secret-source.cjs');
@@ -67,8 +67,14 @@ function isAbout(names, body) {
   );
 }
 
+/**
+ * options.registries (connection-registries.cjs) are what these routes read and change. An app that reads the saved
+ * connections elsewhere too must pass its own, or it does not see what is saved here; without them the routes make
+ * theirs, kept through options.documents.
+ */
 function registerManagementRoutes(app, options = {}) {
-  const stores = new Map(),
+  const registries =
+      options.registries || createConnectionRegistries({ documents: options.documents }),
     integrations = options.integrations || {};
   // Every provider request: the test seams, and the private-network policy of a server a user typed
   // (allowed on desktop and local installs; on the hosted gateway only when the operator allows it).
@@ -97,13 +103,9 @@ function registerManagementRoutes(app, options = {}) {
   /** Whether error ends the whole request, and not only one of its items. */
   const isRefusal = error => refusals.has(error);
   async function storeFor(req) {
-    const directory = options.scopeDirectory
-      ? await options.scopeDirectory(req)
-      : options.directory || null;
-    const key = directory || 'memory';
-    if (!stores.has(key))
-      stores.set(key, createManagementStore(directory, { documents: options.documents }));
-    return stores.get(key);
+    return registries.at(
+      options.scopeDirectory ? await options.scopeDirectory(req) : options.directory || null,
+    );
   }
   function route(work) {
     return async (req, res) => {
@@ -940,7 +942,7 @@ function registerManagementRoutes(app, options = {}) {
       }),
     ),
   );
-  return { stores, storeFor };
+  return { stores: registries.stores, storeFor };
 }
 
 module.exports = { registerManagementRoutes };

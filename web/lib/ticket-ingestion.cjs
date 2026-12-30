@@ -2,7 +2,7 @@
 
 /**
  * Ticket ingestion shared by Finding triage and Metrics. Its connection is an Integrations connection
- * of the matching provider in the encrypted management store (routes/management.cjs), passed in as
+ * of the matching provider in the encrypted registry (connection-registries.cjs), passed in as
  * `connections`: the one triage names with ?connection=<id>, else the provider's default, else its first.
  * While an organization is open these are its connections, without a token until open() is called
  * (shared-library/organization-connections.cjs).
