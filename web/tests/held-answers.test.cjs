@@ -21,9 +21,10 @@ const { until, quiet } = require('./helpers/organization-library.cjs');
 
 const LARGE = 4 * MiB;
 const SMALL = 1000;
+const SIZES = new Map([SMALL, LARGE].map(bytes => [String(bytes), bytes]));
 
 /**
- * A server with atOnce places that answers /<person>/<bytes>, and:
+ * A server with atOnce places that answers /<person>/<bytes>, SMALL or LARGE, and:
  *
  *   made              whose answers were made, in order
  *   ask(path, more)   { status, headers, body() } of an answer that nobody reads until body(), and leave()
@@ -35,7 +36,7 @@ async function setup(t, { atOnce = 1, ...options } = {}) {
   const directory = path.join(root, 'answers');
   const made = [];
   const logs = [];
-  const answers = {};
+  const answers = new Map();
   const all = createHeldAnswers({ directory, log: line => logs.push(line), ...options });
   const hold = all.places(atOnce);
   const app = express();
@@ -43,7 +44,9 @@ async function setup(t, { atOnce = 1, ...options } = {}) {
     const { person, bytes } = req.params;
     hold(person, res, async () => {
       made.push(person);
-      return answers[req.path] ? answers[req.path](res) : Buffer.alloc(Number(bytes), person[0]);
+      const make = answers.get(req.path);
+      if (typeof make === 'function') return make(res);
+      return Buffer.alloc(SIZES.get(bytes), person[0]);
     }).catch(error => {
       if (!res.headersSent) res.status(error.status ?? 500).end(`${error.code}: ${error.message}`);
     });
@@ -123,7 +126,7 @@ describe('Feature: a whole report or file is made in a place and sent from the d
   it('Scenario: Given an answer that is being made and does not end, when others wait too long, then they are told to try again and nothing is made for them, another kind goes on for the same person too, and it goes on once the first failed', async t => {
     const { all, app, ask, send, made, answers, logs } = await setup(t, { waitMs: 100 });
     let fail;
-    answers['/alice/1'] = () => new Promise((_resolve, reject) => (fail = reject));
+    answers.set('/alice/1', () => new Promise((_resolve, reject) => (fail = reject)));
     const failing = send('/alice/1');
     await until(() => fail, 'the first');
     const other = all.places(1);
@@ -190,10 +193,10 @@ describe('Feature: a whole report or file is made in a place and sent from the d
     const { status, headers, body } = await ask(`/alice/${LARGE}`, { method: 'HEAD' });
     assert.deepEqual([status, headers['content-length']], [200, String(LARGE)]);
     assert.equal((await body()).length, 0);
-    answers['/alice/1'] = res => {
+    answers.set('/alice/1', res => {
       res.status(404).end('nothing there');
       return null;
-    };
+    });
     const missing = await ask('/alice/1');
     assert.deepEqual([missing.status, String(await missing.body())], [404, 'nothing there']);
     assert.equal((await (await ask(`/alice/${LARGE}`)).body()).length, LARGE);
