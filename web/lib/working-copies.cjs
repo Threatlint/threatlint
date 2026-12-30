@@ -30,7 +30,7 @@
  *   Review works on the report's own text; what reads source code is refused by requireRepository().
  *
  * The text comes from another person. It is checked against the hash it was published with
- * (organization-repository.cjs), its file and folder names are made here, and a model gets it as
+ * (organization-data/reports.cjs), its file and folder names are made here, and a model gets it as
  * evidence, like every other report.
  */
 const crypto = require('node:crypto');

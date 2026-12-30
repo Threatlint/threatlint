@@ -1,9 +1,10 @@
 'use strict';
 
 /**
- * Feature: the report library of one organization (web/lib/shared-library/organization-repository.cjs
- * over client.cjs and session.cjs), against the 0004 project in memory of
- * helpers/supabase-orgs-library-fake.cjs. Every call names its organization and its person, a refused
+ * Feature: the report library of one organization (web/lib/organization-data/reports.cjs) through the
+ * desktop's port (web/lib/shared-library/organization-repository.cjs over client.cjs and session.cjs),
+ * against the 0004 project in memory of helpers/supabase-orgs-library-fake.cjs, and what it asks of
+ * any port, over one made by hand. Every call names its organization and its person, a refused
  * upload is explained by a probe that records nothing, publishing stops when it may not go on, and a
  * file that is not the published one is never opened.
  *
@@ -21,6 +22,7 @@ const { agentIdsMatching } = require('../lib/agents.cjs');
 const { createSupabaseClient, SupabaseError } = require('../lib/shared-library/client.cjs');
 const { createSharedSession } = require('../lib/shared-library/session.cjs');
 const { callbackQuery } = require('../lib/shared-library/github-sign-in.cjs');
+const { createOrganizationReports } = require('../lib/organization-data/reports.cjs');
 const {
   createOrganizationRepository,
   organizationObjectName,
@@ -1058,18 +1060,23 @@ describe('Feature: deleting and cleaning up', () => {
     assert.equal(project.report(acme, second.id).deleted_at, null);
   });
 
-  it('Scenario: Given whose report it was cannot be read when it is deleted then it is deleted all the same and its files wait for a sweep', async t => {
-    const context = await setup(t);
-    const published = report();
-    await context.repository.upsert(context.at(), published, { md: MD });
-    failNext(context, VERSIONS, { status: 503, body: { message: 'x' } });
+  for (const [why, answer] of [
+    ['the project is down', { status: 503, body: { message: 'x' } }],
+    ['the access has just ended', sqlError(403, '42501', 'not_member: x')],
+  ])
+    it(`Scenario: Given whose report it was cannot be read, as ${why}, when it is deleted then it is deleted all the same, its files wait for a sweep and no lost access is told`, async t => {
+      const context = await setup(t);
+      const published = report();
+      await context.repository.upsert(context.at(), published, { md: MD });
+      failNext(context, VERSIONS, answer);
 
-    assert.deepEqual(await context.repository.remove(context.at(), published.id), {
-      id: published.id,
-      ownerId: null,
+      assert.deepEqual(await context.repository.remove(context.at(), published.id), {
+        id: published.id,
+        ownerId: null,
+      });
+      assert.equal(context.project.objects.size, 1);
+      assert.deepEqual(context.lost, []);
     });
-    assert.equal(context.project.objects.size, 1);
-  });
 
   it('Scenario: Given files left behind when an organization is swept then only the person’s own, unpublished, hour-old files of that organization go', async t => {
     const context = await setup(t);
@@ -1131,6 +1138,134 @@ describe('Feature: deleting and cleaning up', () => {
 
     assert.deepEqual(await repository.sweep(session.pin(), acme.id), { listed: 1, removed: 1 });
     assert.deepEqual(context.lost, []);
+  });
+});
+
+describe('Feature: what the library asks of the port of an app', () => {
+  const ORG = 'org_acme';
+
+  /**
+   * The library over a port that does each thing in one request. steps are what it was asked for, in
+   * order; publish(request) carries out the publish call, answer() is what the project says to it and
+   * put() what the storing of a version answers.
+   */
+  function over({
+    answer = () => ({ status: 'published' }),
+    put = () => null,
+    publish = request => request(),
+    mayPublish = () => true,
+  } = {}) {
+    const steps = [];
+    const library = createOrganizationReports({ log() {} }).of({
+      ...{ org: ORG, name: 'Acme', reader: OCTOCAT.githubId, origin: HERE, mayPublish },
+      async call(name, args, { sending }) {
+        return publish(() =>
+          sending(async () => {
+            steps.push([name, args]);
+            return answer();
+          }),
+        );
+      },
+      files: {
+        put: async (version, contents, sending) =>
+          sending(async () => {
+            steps.push(['put', version, contents]);
+            return put();
+          }),
+        clear: async ({ id, version, formats }) => void steps.push(['clear', id, version, formats]),
+      },
+    });
+    return { library, steps };
+  }
+  const refused = code => new SupabaseError('refused', code, 'The project says so.');
+
+  it('Scenario: Given a new version when it is published then all its files are handed over at once, it is recorded for the organization, and all files of the replaced version are cleared', async () => {
+    const previous = newVersion();
+    const { library, steps } = over({
+      answer: () => ({ status: 'published', previous_version: previous }),
+    });
+    const published = report();
+    const { id, version, createdAt } = published;
+
+    assert.deepEqual(await library.upsert(published, { md: MD, docx: DOCX }), {
+      status: 'published',
+      id,
+    });
+
+    const [stored, [name, args], cleared, ...more] = steps;
+    assert.deepEqual(stored, ['put', { id, version, createdAt }, { md: MD, docx: DOCX }]);
+    assert.deepEqual([name, args.p_org, args.p_report.id], ['publish_report', ORG, id]);
+    assert.deepEqual(cleared, ['clear', id, previous, ['md', 'pdf', 'docx']]);
+    assert.deepEqual(more, []);
+  });
+
+  for (const status of ['unchanged', 'deleted'])
+    it(`Scenario: Given the port answers ${status} instead of storing the files when a report is published then that is the answer, and nothing is recorded or cleared`, async () => {
+      const { library, steps } = over({ put: () => status });
+      const published = report();
+
+      assert.deepEqual(await library.upsert(published, ALL), { status, id: published.id });
+      assert.deepEqual(
+        steps.map(([name]) => name),
+        ['put'],
+      );
+    });
+
+  for (const odd of ['published', 'x', undefined])
+    it(`Scenario: Given the port answers the files with ${odd} when a report is published then it is tried again later as a bad answer, never told as delivered`, async () => {
+      const { library, steps } = over({ put: () => odd });
+
+      assert.deepEqual(verdict(await failure(library.upsert(report(), ALL))), {
+        code: 'bad_answer',
+        rejected: false,
+        perReport: true,
+      });
+      assert.equal(steps.length, 1);
+    });
+
+  it('Scenario: Given the project refuses the files for a quota when a report is published then it waits as over that quota, and the port is not asked to clear', async () => {
+    const { library, steps } = over({
+      put() {
+        throw refused('library_quota_exceeded:ownerBytes');
+      },
+    });
+
+    const error = await failure(library.upsert(report(), ALL));
+
+    assert.deepEqual(verdict(error), {
+      code: 'library_quota_exceeded',
+      rejected: true,
+      perReport: false,
+    });
+    assert.equal(error.quota, 'ownerBytes');
+    assert.equal(steps.length, 1);
+  });
+
+  it('Scenario: Given the publish call is refused for its token when publishing has stopped before it is sent again then it is not, and the stored files are cleared', async () => {
+    let asks = 0;
+    const published = report();
+    const { library, steps } = over({
+      mayPublish: () => ++asks < 3,
+      answer() {
+        throw new SupabaseError('unauthorized', 'http_401', 'The project refused the token.');
+      },
+      // As session.cjs does with a new token: this refusal alone proves that nothing was recorded.
+      publish: request =>
+        request().catch(error => {
+          if (error.kind !== 'unauthorized') throw error;
+          return request();
+        }),
+    });
+
+    const error = await failure(library.upsert(published, { md: MD, pdf: PDF }));
+
+    assert.equal(error.code, 'worker_aborted');
+    assert.equal(asks, 3);
+    assert.deepEqual(
+      steps.map(([name]) => name),
+      ['put', 'publish_report', 'clear'],
+    );
+    assert.deepEqual(steps.at(-1), ['clear', published.id, published.version, ['md', 'pdf']]);
   });
 });
 

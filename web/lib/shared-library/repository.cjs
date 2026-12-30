@@ -46,6 +46,7 @@ const {
   objectOf,
   perReport,
   definite,
+  badPublishAnswer,
   reportArgument,
   recordFrom,
   findingRecord,
@@ -248,15 +249,7 @@ function createSupabaseRepository({
     const status = ['published', 'unchanged', 'deleted'].includes(answer.status)
       ? answer.status
       : null;
-    if (!status)
-      throw Object.assign(
-        new SupabaseError(
-          'unavailable',
-          'bad_answer',
-          'The shared library answered a publish with something unexpected',
-        ),
-        { perReport: true },
-      );
+    if (!status) throw badPublishAnswer();
     if (status === 'deleted') await removeQuietly(uploaded, `deleted report ${published.id}`);
     const previous = typeof answer.previous_version === 'string' ? answer.previous_version : '';
     if (status === 'published' && VERSION.test(previous) && previous !== published.version)
