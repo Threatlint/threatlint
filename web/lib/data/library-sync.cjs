@@ -40,7 +40,10 @@ const DEFAULTS = Object.freeze({
 /** The "unpublished" notice: at most this many entries, titles and reasons at most this long. */
 const UNPUBLISHED = Object.freeze({ entries: 20, title: 200, reason: 300 });
 const QUOTA_CODE = 'library_quota_exceeded';
-/** Quotas no new report can fit while they are full (each report counts one against them). */
+/**
+ * Quotas no new report can fit while they are full (each report counts one against them): those of a
+ * Supabase project without migration 0014. No library of this release has one.
+ */
 const COUNT_QUOTAS = new Set(['ownerReports', 'scopeReports']);
 /** Upload states that change again soon: a refresh waits for a pass that may bring the next one. */
 const UPLOAD_IN_FLIGHT = new Set(['pending', 'uploading']);
@@ -212,7 +215,7 @@ function createLibrarySync({
          * refusal), so no new report can fit.
          */
         quotaFull: null,
-        /** { scope, until } after a byte or finding quota refused a report of the member. */
+        /** { scope, until } after any other quota refused a report of the member. */
         quotaTight: null,
         /** id → { scope, since } of reports whose published version has an upload in flight. */
         inFlight: new Map(),
@@ -436,7 +439,7 @@ function createLibrarySync({
         outcome.refused++;
         continue;
       }
-      // Near a byte or finding quota: a few new reports a pass are tried, the rest wait.
+      // Near any other quota: a few new reports a pass are tried, the rest wait.
       if (!item.held && entry.quotaTight && probes++ >= settings.quotaProbesPerPass) {
         outcome.deferred++;
         continue;
@@ -463,8 +466,8 @@ function createLibrarySync({
         ownFailures = own ? ownFailures + 1 : 0;
         if (refusal?.code === QUOTA_CODE) {
           const until = now() + settings.quotaRetryMs;
-          // No new report fits a full report-count quota; a smaller one may fit a byte or finding
-          // quota, so only this report waits.
+          // No new report fits a full report-count quota; a smaller one may fit any other, so only
+          // this report waits.
           if (COUNT_QUOTAS.has(refusal.quota)) entry.quotaFull = { scope, until, error: refusal };
           else entry.quotaTight = { scope, until };
           refuse(entry, scope, item, context.title, refusal, until);

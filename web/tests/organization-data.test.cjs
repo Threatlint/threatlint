@@ -417,6 +417,38 @@ describe('Feature: what was read is kept in memory, for whoever may read it', ()
     assert.equal(beta.count('metric_facts'), 1, 'it had to go');
   });
 
+  it('Scenario: Given one finding more than Metrics counts, when anybody reads it, then the reading stops and says so, also instead of older numbers, it is not read again until the library changes, and with one less it is counted', async () => {
+    const acme = project();
+    for (const id of ['a', 'b']) acme.publish(id, 'v1', 2);
+    acme.publish('c', 'v1', 0);
+    const facts = createMetricFacts({ mostCounted: 5, log: quietly });
+    const read = reader => facts.read({ ...placeOf(acme, reader), name: 'Acme' });
+    const tooMany = {
+      status: 409,
+      code: 'too_many_findings',
+      message:
+        /^Acme has more than 5 findings, and Metrics cannot count that many yet\. Its library/,
+    };
+    assert.equal((await read('1')).facts.length, 5, 'four findings, and a report without any');
+    acme.publish('d', 'v1', 2);
+    for (const id of ['e', 'f']) acme.publish(id, 'v1', 5);
+    acme.calls.length = 0;
+    await assert.rejects(read('1'), tooMany);
+    assert.equal(acme.count('metric_facts'), 1, 'the rest is not read');
+    acme.calls.length = 0;
+    for (const reader of ['1', '2']) await assert.rejects(read(reader), tooMany);
+    assert.deepEqual(
+      acme.calls.map(call => call.name),
+      ['organization_state', 'organization_state'],
+    );
+    acme.fail = refusal('not_member');
+    await assert.rejects(read('stranger'), { code: 'not_member' });
+    acme.fail = null;
+    for (const id of ['e', 'f']) acme.remove(id);
+    acme.publish('d', 'v2', 1);
+    assert.equal((await read('1')).facts.length, 6);
+  });
+
   it('Scenario: Given forget() while a reading runs, when it ends, then nothing of it is kept', async () => {
     const acme = project();
     acme.publish('a', 'v1');

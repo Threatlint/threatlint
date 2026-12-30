@@ -61,6 +61,10 @@ const { registerScanImportRoutes, scanImportBodyParsers } = require('./lib/route
 const { createOrganizationModel } = require('./lib/organization-model.cjs');
 const { createModelQuestions, createWorkerModel } = require('./lib/model-questions.cjs');
 const { createScanImports } = require('./lib/scan-import/jobs.cjs');
+const { createBinaryScans } = require('./lib/binary-scan.cjs');
+const { createBinaryScanFiling } = require('./lib/binary-scan-filing.cjs');
+const { registerBinaryScanRoutes, binaryScanBodyParsers } = require('./lib/routes/binary-scan.cjs');
+const { createUploadDeadline } = require('./lib/upload-deadline.cjs');
 const { createDesignInputs } = require('./lib/design-inputs.cjs');
 const {
   registerDesignInputRoutes,
@@ -169,6 +173,8 @@ function createWorkbench(options = {}) {
   // mixed-case paths it answers now (ui-preferences.test.cjs sends PUT /API/UI-PREFERENCES/).
   if (!host.handOff) app.set('case sensitive routing', true);
   const server = http.createServer(app);
+  // A binary of 100 MB may take longer to arrive than the server gives every other request.
+  const uploads = createUploadDeadline(server);
   const mcpAccess = createMcpAccess();
   const launch = createLaunchGuard({ secret: options.launchSecret, mcp: mcpAccess });
   const store = createStore(options.storageDir ?? defaultStorageDir());
@@ -260,6 +266,22 @@ function createWorkbench(options = {}) {
       intelligence.ledgerOf(scan.organization).ingest(ingestionFromScan(scan, session)),
     work,
     copies,
+  });
+  // An uploaded binary is never stored. The report of its analysis is saved, and its findings are posted
+  // to the findings history, for the organization the analysis was started in (lib/binary-scan-filing.cjs).
+  const binaryScans = createBinaryScans({
+    integrations: options.integrations,
+    work,
+    filing: createBinaryScanFiling({
+      store,
+      reports,
+      ledgerOf: organization => intelligence.ledgerOf(organization),
+      // The name is known for the organization that is open; an analysis says it with its saved report.
+      organizationName(organization) {
+        const open = shared?.openOrganization();
+        return open && open.id === organization?.org ? open.name : null;
+      },
+    }),
   });
   const conversations = createConversations({
     store: shownStore,
@@ -465,8 +487,10 @@ function createWorkbench(options = {}) {
     capabilities: host.capabilities,
   });
   app.use(access.middleware);
-  // Scan reports, design inputs and MCP support 25 MB uploads; other routes keep the 7 MB JSON limit.
+  // Scan reports, design inputs and MCP support 25 MB uploads, and a binary 100 MB as the bytes it is;
+  // other routes keep the 7 MB JSON limit.
   scanImportBodyParsers(app);
+  binaryScanBodyParsers(app, { binaryScans, uploads });
   designInputBodyParsers(app);
   app.use('/api/mcp', express.json({ limit: require('./lib/mcp.cjs').MAX_REQUEST_BYTES }));
   app.use(express.json({ limit: BODY_LIMIT }));
@@ -591,6 +615,7 @@ function createWorkbench(options = {}) {
   registerDesignInputRoutes(app, { designInputs });
   registerScannerRoutes(app, { scannerBatch, scannerRuns, integrations: secretIntegrations });
   registerSecurityScannerRoutes(app, { securityScanner });
+  registerBinaryScanRoutes(app, { binaryScans });
   const twoShellFleet = require('./lib/two-shell-fleet.cjs').createTwoShellFleet({
     diskLimits,
     sources,
@@ -663,6 +688,7 @@ function createWorkbench(options = {}) {
     registries,
     directory: store.directory,
     reports: shownReports,
+    binaryScans,
     integrations: secretIntegrations,
     activateSource: (_req, input, activation) => activateSavedSource(input, activation),
   });
@@ -679,6 +705,7 @@ function createWorkbench(options = {}) {
     scanImports.active ||
     twoShellFleet.active ||
     [...store.sessions.keys()].some(id => securityScanner.isBusy(id)) ||
+    binaryScans.isBusy ||
     sidekick.active ||
     runtime.active === true;
   // Only a worker has these, and only the gateway holds the credential that they need.
@@ -686,6 +713,7 @@ function createWorkbench(options = {}) {
     registerWorkerRoutes(app, {
       rows: gateway,
       reports,
+      binaryScans,
       activateSavedSource,
       fetchImpl: options.integrations?.fetchImpl,
       activity: () => ({
@@ -839,6 +867,7 @@ function createWorkbench(options = {}) {
       pipeline.close(),
       scanImports.close(),
       securityScanner.close(),
+      binaryScans.close(),
       twoShellFleet.close(),
     ]);
     await runtime.close?.();
@@ -854,6 +883,7 @@ function createWorkbench(options = {}) {
     close,
     scanImports,
     securityScanner,
+    binaryScans,
     intelligence,
     // Read-only view of every review set (ServiceNow, DefectDojo, SonarQube), e.g. for a desktop prompt before
     // quitting with sets running.

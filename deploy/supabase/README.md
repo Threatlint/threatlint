@@ -27,7 +27,7 @@ The first two create:
 | schema `threatlint_private` | Helper functions. Never add it to Exposed schemas. |
 | bucket `threatlint-reports` | Private. 32 MiB a file. Markdown, PDF and Word only. |
 
-A fourth migration, [migrations/0004_threatlint_organizations.sql](migrations/0004_threatlint_organizations.sql), applied after the first three (it does not need 0003), replaces this library with GitHub sign-in and organizations; once it is applied, 0001 and 0003 refuse to run again. Do not apply it to a project members use until a Threatlint release supports it: see [step 8](#8-organizations-migration-0004). A fifth, [migrations/0005_threatlint_organization_data.sql](migrations/0005_threatlint_organization_data.sql), adds the organizations' connections and settings to it: see [Connections and settings](#connections-and-settings-migration-0005). A sixth, [migrations/0006_threatlint_organization_decisions.sql](migrations/0006_threatlint_organization_decisions.sql), adds their triage decisions: see [Triage decisions](#triage-decisions-migration-0006). A seventh, [migrations/0007_threatlint_found_counts.sql](migrations/0007_threatlint_found_counts.sql), counts how often each finding was found: see [Found counts](#found-counts-migration-0007). An eighth, [migrations/0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql), lets the members of a GitHub organization into the Threatlint organization it is connected to: see [Members of a GitHub organization](#members-of-a-github-organization-migration-0008). A ninth, [migrations/0009_threatlint_organization_model.sql](migrations/0009_threatlint_organization_model.sql), lets an administrator choose the organization's model: see [The organization's model](#the-organizations-model-migration-0009). A tenth, [migrations/0010_threatlint_web_organizations.sql](migrations/0010_threatlint_web_organizations.sql), is for a web app that uses the same organizations: see [Organizations in the web app](#organizations-in-the-web-app-migration-0010). An eleventh, [migrations/0011_threatlint_web_model.sql](migrations/0011_threatlint_web_model.sql), lets an administrator allow such a web app to use the organization's model, and lets only confirmed people open saved keys: see [The organization's model in the web app](#the-organizations-model-in-the-web-app-migration-0011). A twelfth, [migrations/0012_threatlint_confirmed_configuration.sql](migrations/0012_threatlint_confirmed_configuration.sql), lets only confirmed administrators in the desktop app change connections and the model: see [Who may change connections and the model](#who-may-change-connections-and-the-model-migration-0012). A thirteenth, [migrations/0013_threatlint_web_changes.sql](migrations/0013_threatlint_web_changes.sql), lets administrators make these changes in the web app too, with their own sign-in: see [An administrator's changes in the web app](#an-administrators-changes-in-the-web-app-migration-0013).
+A fourth migration, [migrations/0004_threatlint_organizations.sql](migrations/0004_threatlint_organizations.sql), applied after the first three (it does not need 0003), replaces this library with GitHub sign-in and organizations; once it is applied, 0001 and 0003 refuse to run again. Do not apply it to a project members use until a Threatlint release supports it: see [step 8](#8-organizations-migration-0004). A fifth, [migrations/0005_threatlint_organization_data.sql](migrations/0005_threatlint_organization_data.sql), adds the organizations' connections and settings to it: see [Connections and settings](#connections-and-settings-migration-0005). A sixth, [migrations/0006_threatlint_organization_decisions.sql](migrations/0006_threatlint_organization_decisions.sql), adds their triage decisions: see [Triage decisions](#triage-decisions-migration-0006). A seventh, [migrations/0007_threatlint_found_counts.sql](migrations/0007_threatlint_found_counts.sql), counts how often each finding was found: see [Found counts](#found-counts-migration-0007). An eighth, [migrations/0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql), lets the members of a GitHub organization into the Threatlint organization it is connected to: see [Members of a GitHub organization](#members-of-a-github-organization-migration-0008). A ninth, [migrations/0009_threatlint_organization_model.sql](migrations/0009_threatlint_organization_model.sql), lets an administrator choose the organization's model: see [The organization's model](#the-organizations-model-migration-0009). A tenth, [migrations/0010_threatlint_web_organizations.sql](migrations/0010_threatlint_web_organizations.sql), is for a web app that uses the same organizations: see [Organizations in the web app](#organizations-in-the-web-app-migration-0010). An eleventh, [migrations/0011_threatlint_web_model.sql](migrations/0011_threatlint_web_model.sql), lets an administrator allow such a web app to use the organization's model, and lets only confirmed people open saved keys: see [The organization's model in the web app](#the-organizations-model-in-the-web-app-migration-0011). A twelfth, [migrations/0012_threatlint_confirmed_configuration.sql](migrations/0012_threatlint_confirmed_configuration.sql), lets only confirmed administrators in the desktop app change connections and the model: see [Who may change connections and the model](#who-may-change-connections-and-the-model-migration-0012). A thirteenth, [migrations/0013_threatlint_web_changes.sql](migrations/0013_threatlint_web_changes.sql), lets administrators make these changes in the web app too, with their own sign-in: see [An administrator's changes in the web app](#an-administrators-changes-in-the-web-app-migration-0013). A fourteenth, [migrations/0014_threatlint_sealed_reports.sql](migrations/0014_threatlint_sealed_reports.sql), encrypts the texts of the reports and ends the limits on their number: see [Sealed reports](#sealed-reports-migration-0014).
 
 ## 0. Before you start
 
@@ -245,7 +245,7 @@ Then select it in **Authentication → Hooks → Before User Created** (Postgres
   notify pgrst, 'reload config';
   ```
 
-- **Quotas**, the same as the web gateway's (`library-model.cjs` QUOTAS):
+- **Quotas** of this library ([migration 0004](#limits-and-organizations) has others):
 
   | Scope | Reports | Bytes (files plus report and finding text) | Findings |
   |---|---|---|---|
@@ -272,7 +272,7 @@ Nothing in these tables is ever deleted. A membership, an invitation or a report
 
 ### What happens to this library
 
-Nothing needs emptying. On its first run, the migration moves this library's three tables into the private schema as `threatlint_private.archive_0001_members`, `archive_0001_reports` and `archive_0001_findings`, unchanged, where no member, key or function reaches them. If you turned Realtime on for one of them (you added it to the `supabase_realtime` publication), it takes that table out of the publication first; a publication of every table, or of every table of schema `public`, is refused instead (see [Apply it](#apply-it)). Their files stay in the `threatlint-reports` bucket, where no policy reaches them either. Organizations start empty: nothing of this library is carried into them. Ask members to keep what they need; each Workbench keeps its own reports on its own computer.
+Nothing needs emptying. On its first run, the migration moves this library's three tables into the private schema as `threatlint_private.archive_0001_members`, `archive_0001_reports` and `archive_0001_findings`, unchanged, where no member, key or function reaches them. [Migration 0014](#sealed-reports-migration-0014) encrypts their texts and email addresses. If you turned Realtime on for one of them (you added it to the `supabase_realtime` publication), it takes that table out of the publication first; a publication of every table, or of every table of schema `public`, is refused instead (see [Apply it](#apply-it)). Their files stay in the `threatlint-reports` bucket, where no policy reaches them either. Organizations start empty: nothing of this library is carried into them. Ask members to keep what they need; each Workbench keeps its own reports on its own computer.
 
 ### Apply it
 
@@ -376,15 +376,15 @@ Database backups made before still hold the text for their retention period.
 
 ### Triage decisions (migration 0006)
 
-Migration 0006 keeps what an organization decided about the findings of its reports: the decision, who made it and when, the reason and the evidence. Administrators and analysts decide; viewers read. Apply it after 0005, as the `postgres` role, the same way: paste [0006_threatlint_organization_decisions.sql](migrations/0006_threatlint_organization_decisions.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0006_threatlint_organization_decisions.sql`. Without 0005 it refuses and changes nothing. It ends with the same checks, and `schema_version` then has a row `0006`. You can apply it again at any time, and 0005 until [0009](#the-organizations-model-migration-0009) is applied, and a project that took an earlier version of either is brought up to date by that.
+Migration 0006 keeps what an organization decided about the findings of its reports: the decision, who made it and when, the reason and the evidence. Administrators and analysts decide; viewers read. Apply it after 0005, as the `postgres` role, the same way: paste [0006_threatlint_organization_decisions.sql](migrations/0006_threatlint_organization_decisions.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0006_threatlint_organization_decisions.sql`. Without 0005 it refuses and changes nothing. It ends with the same checks, and `schema_version` then has a row `0006`. You can apply it again at any time, and 0005 until [0009](#the-organizations-model-migration-0009) is applied, and a project that took an earlier version of either is brought up to date by that. Once [0014](#sealed-reports-migration-0014) is applied, apply 0006 only [together with it](#applying-older-migrations-again).
 
-Reasons and quotes of evidence may hold source code. They are stored as they are, like the reports ([why](organizations-contract.md#what-is-stored-as-it-is)), and a decision is never changed or deleted. Someone who writes a secret into one has to revoke it at the service it belongs to.
+Reasons and quotes of evidence may hold source code. They are stored as they are, also with [migration 0014](#sealed-reports-migration-0014) ([why](organizations-contract.md#what-is-stored-as-it-is)), and a decision is never changed or deleted. Someone who writes a secret into one has to revoke it at the service it belongs to.
 
 ### Found counts (migration 0007)
 
 Migration 0007 counts in how many reports of an organization a finding was found: `found_count`, a column of `threatlint_private.found_findings`. It is 1 the first time and goes up by one for each other report that has the finding again. Publishing a report again does not count twice, and deleting a report takes its findings back. Members see it as **Times found** in **Findings** and as metrics in **Metrics**. [The contract](organizations-contract.md#13-found-counts-migration-0007) says which finding is the same one.
 
-Apply it after 0006, as the `postgres` role, the same way: paste [0007_threatlint_found_counts.sql](migrations/0007_threatlint_found_counts.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0007_threatlint_found_counts.sql`. Without 0006 it refuses and changes nothing. It counts the reports that are there already, and nobody can publish or delete a report while it runs. `schema_version` then has a row `0007`. You can apply it and 0006 again at any time, and 0005 until [0009](#the-organizations-model-migration-0009) is applied; it then works every count out again.
+Apply it after 0006, as the `postgres` role, the same way: paste [0007_threatlint_found_counts.sql](migrations/0007_threatlint_found_counts.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0007_threatlint_found_counts.sql`. Without 0006 it refuses and changes nothing. It counts the reports that are there already, and nobody can publish or delete a report while it runs. `schema_version` then has a row `0007`. You can apply it and 0006 again at any time, and 0005 until [0009](#the-organizations-model-migration-0009) is applied; it then works every count out again. Once [0014](#sealed-reports-migration-0014) is applied, apply 0006 and 0007 only [together with it](#applying-older-migrations-again).
 
 It keeps a SHA-256 hash of each finding's workspace, rule (or title) and file, which no API role can read. A hash can confirm a guess of what it was made from. After you removed the texts of a deleted report [as below](#deleted-reports), replace its hashes too, in one transaction, with `<org_id>` and `<report id>` replaced. Every row stays:
 
@@ -413,7 +413,7 @@ With this, an organization in Threatlint can be connected to one GitHub organiza
 
 It has three parts: migration 0008, a GitHub App that you register once for the whole project, and the Edge Function `threatlint-github`, which holds the App's private key. The other functions of this project can read that key too, as Supabase gives a project's secrets to all of them; only `threatlint-github-web` ([migration 0010](#organizations-in-the-web-app-migration-0010)) uses it. The App can read who is a member of an organization that installed it, and nothing else: no code, no repository. It is neither the OAuth App of [GitHub sign-in](#9-github-sign-in-in-the-desktop-releases) nor the App that connects repositories ([docs/github-app.md](../../docs/github-app.md)); do not reuse either.
 
-**Apply the migration.** Apply it after 0007, as the `postgres` role, the same way: paste [0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0008_threatlint_github_access.sql`. Without 0007 it refuses and changes nothing, and so it does after 5 seconds when the project is too busy: apply it again. `schema_version` then has a row `0008`. Use 0005, 0006 and 0007 from the same version of this repository when you apply them again: earlier copies refuse to run after 0008. 0005 can be applied again until [0009](#the-organizations-model-migration-0009) is. Until the function below is set up too, members notice nothing.
+**Apply the migration.** Apply it after 0007, as the `postgres` role, the same way: paste [0008_threatlint_github_access.sql](migrations/0008_threatlint_github_access.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0008_threatlint_github_access.sql`. Without 0007 it refuses and changes nothing, and so it does after 5 seconds when the project is too busy: apply it again. `schema_version` then has a row `0008`. Use 0005, 0006 and 0007 from the same version of this repository when you apply them again: earlier copies refuse to run after 0008. 0005 can be applied again until [0009](#the-organizations-model-migration-0009) is. Once [0014](#sealed-reports-migration-0014) is applied, apply 0006, 0007 and 0008 only [together with it](#applying-older-migrations-again). Until the function below is set up too, members notice nothing.
 
 **Register the App.** On GitHub, as an owner of the organization that is to own the App. Choose one without an IP allow list (see **IP allow lists** below):
 
@@ -508,7 +508,7 @@ After a leak, delete the old key right after step 1 (GitHub does not delete an A
 
 Migration 0009 lets an administrator choose which model an organization reviews with: in **Settings → Integrations**, a connection to a model service names its model, and one of these connections is the organization's choice. Every member sees it. Each person can still use a model of their own.
 
-Apply it after 0008, as the `postgres` role, the same way: paste [0009_threatlint_organization_model.sql](migrations/0009_threatlint_organization_model.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0009_threatlint_organization_model.sql`. Without 0008 it refuses and changes nothing. If the project took an earlier version of 0005, apply the current 0005 first: 0005 refuses to run once 0009 is applied, because it would bring back functions that 0009 replaced. It ends with the same checks, and `schema_version` then has a row `0009`. You can apply it, 0006, 0007 and 0008 again at any time. It changes no connection and chooses nothing.
+Apply it after 0008, as the `postgres` role, the same way: paste [0009_threatlint_organization_model.sql](migrations/0009_threatlint_organization_model.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0009_threatlint_organization_model.sql`. Without 0008 it refuses and changes nothing. If the project took an earlier version of 0005, apply the current 0005 first: 0005 refuses to run once 0009 is applied, because it would bring back functions that 0009 replaced. It ends with the same checks, and `schema_version` then has a row `0009`. You can apply it, 0006, 0007 and 0008 again at any time. With [0014](#applying-older-migrations-again) applied, 0006, 0007 and 0008 only together with it. It changes no connection and chooses nothing.
 
 Until it is applied, no model can be chosen for the organization, and everything else works as before. The choice ends when its connection is removed, is turned off, or loses its model or its key, and no other connection takes its place. Threatlint releases from before 0009 do not know the model of a connection: when an administrator saves a model connection with one, its model is lost, and so is the choice. Update every administrator's app first.
 
@@ -533,7 +533,7 @@ Migration 0010 is the database's part of using these organizations in the web ap
 
 It adds what the web gateway may ask: what somebody's access to an organization is at this moment, the connection with a GitHub organization, and **tickets**. The web app has no Supabase sign-in of a person, so the [function of 0008](#members-of-a-github-organization-migration-0008) could not know who asks. A ticket of the database tells it: good once, for a minute, for one person and one action. The migration also lets the role `threatlint_gateway` call the functions for invitations by email, so that a gateway needs no secret key of the project for them.
 
-**Apply the migration.** Apply it after 0009, as the `postgres` role, the same way: paste [0010_threatlint_web_organizations.sql](migrations/0010_threatlint_web_organizations.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0010_threatlint_web_organizations.sql`. Without 0009 it refuses and changes nothing. It ends with the same checks, and `schema_version` then has a row `0010`. You can apply it again at any time, and 0002 and 0006 to 0009 after it.
+**Apply the migration.** Apply it after 0009, as the `postgres` role, the same way: paste [0010_threatlint_web_organizations.sql](migrations/0010_threatlint_web_organizations.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0010_threatlint_web_organizations.sql`. Without 0009 it refuses and changes nothing. It ends with the same checks, and `schema_version` then has a row `0010`. You can apply it again at any time, and 0002 and 0006 to 0009 after it. With [0014](#applying-older-migrations-again) applied, 0006, 0007 and 0008 only together with it.
 
 **Deploy the web app's function.** `threatlint-github-web` does the same as `threatlint-github`, with the same App and key, which it finds in the project's secrets. Set up [that one](#members-of-a-github-organization-migration-0008) first.
 
@@ -572,7 +572,7 @@ Apply it to every project that has migration 0010, also when no organization wil
 
 **Before you apply it**, let the administrators update the desktop app to a release that has this. An older one shows no **Confirm** button, and tells people who are not confirmed only that their role does not allow it.
 
-**Apply the migration.** Apply it after 0010, as the `postgres` role, the same way: paste [0011_threatlint_web_model.sql](migrations/0011_threatlint_web_model.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0011_threatlint_web_model.sql`. Without 0010 it refuses and changes nothing, and so it does after 5 seconds when the project is too busy: apply it again. It ends with the same checks, and `schema_version` then has a row `0011`. You can apply it again at any time, and 0002 and 0006 to 0010 after it. Use 0009 from the same version of this repository: an earlier copy can refuse to run after 0011.
+**Apply the migration.** Apply it after 0010, as the `postgres` role, the same way: paste [0011_threatlint_web_model.sql](migrations/0011_threatlint_web_model.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0011_threatlint_web_model.sql`. Without 0010 it refuses and changes nothing, and so it does after 5 seconds when the project is too busy: apply it again. It ends with the same checks, and `schema_version` then has a row `0011`. You can apply it again at any time, and 0002 and 0006 to 0010 after it. With [0014](#applying-older-migrations-again) applied, 0006, 0007 and 0008 only together with it. Use 0009 from the same version of this repository: an earlier copy can refuse to run after 0011.
 
 **Confirm people.** Nothing recorded through which app a role was given. So administrators and analysts who were added, invited or given a higher role since you applied 0010 start as not confirmed, those of the desktop app too. So do those who joined through a GitHub organization that was connected since then. They cannot use saved connections until somebody confirms them. This lists them. It only reads:
 
@@ -624,7 +624,7 @@ Since 0012 only an administrator whose role is [confirmed](#the-organizations-mo
 
 On a computer where somebody has not used the desktop app yet, it opens the organization that they opened last. Since 0012 only their own desktop app sets that, not the web app: otherwise the gateway's login could make it an organization of a stranger, with the same name and a model of the stranger.
 
-**Apply the migration.** Apply it after 0011, as the `postgres` role, the same way: paste [0012_threatlint_confirmed_configuration.sql](migrations/0012_threatlint_confirmed_configuration.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0012_threatlint_confirmed_configuration.sql`. Without 0011 it refuses and changes nothing. You can apply it while people work: it waits for the requests that have begun, and new ones wait for it. When one takes longer than 5 seconds, or somebody is signing in at that moment, it fails (`lock timeout` or `could not obtain lock`) and changes nothing: apply it again. It ends with a check of its functions, and `schema_version` then has a row `0012`. The first time, it also forgets which organization each person opened last, because the gateway could set that too: a desktop app on a new computer then asks once which one to open. You can apply it again at any time, and 0002 and 0006 to 0011 after it. No app and no function has to be updated for it. **Once you have applied 0013, applying 0012 again stops the changes in the web app**: that is the way to turn them off, and 0013 again turns them on.
+**Apply the migration.** Apply it after 0011, as the `postgres` role, the same way: paste [0012_threatlint_confirmed_configuration.sql](migrations/0012_threatlint_confirmed_configuration.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0012_threatlint_confirmed_configuration.sql`. Without 0011 it refuses and changes nothing. You can apply it while people work: it waits for the requests that have begun, and new ones wait for it. When one takes longer than 5 seconds, or somebody is signing in at that moment, it fails (`lock timeout` or `could not obtain lock`) and changes nothing: apply it again. It ends with a check of its functions, and `schema_version` then has a row `0012`. The first time, it also forgets which organization each person opened last, because the gateway could set that too: a desktop app on a new computer then asks once which one to open. You can apply it again at any time, and 0002 and 0006 to 0011 after it. With [0014](#applying-older-migrations-again) applied, 0006, 0007 and 0008 only together with it. No app and no function has to be updated for it. **Once you have applied 0013, applying 0012 again stops the changes in the web app**: that is the way to turn them off, and 0013 again turns them on.
 
 **If it fails again and again**, a connection of the web gateway may hold a transaction open. End its connections, and apply the migration right after. The web gateway connects again by itself:
 
@@ -707,7 +707,7 @@ The gateway's database login still can do none of this. The web server sends the
 
 **Stop the changes in the web app at once:** apply [0012](migrations/0012_threatlint_confirmed_configuration.sql) again. Then only the desktop app changes connections and the model. In the web app a confirmed administrator is also refused when they add, invite or connect somebody, because that would confirm them. The web app then says that the project is not set up to change organizations on the web. Everything can still be read there, reviews go on, and any administrator can end the model on the web. Nothing that was changed before is undone. Apply 0013 again to turn them on again.
 
-**After you apply 0011 or 0012 again for any other reason, apply 0013 again.** After 0002 and 0006 to 0010 nothing is needed.
+**After you apply 0011 or 0012 again for any other reason, apply 0013 again.** After 0002, 0009 and 0010 nothing is needed, and after 0006, 0007 and 0008 only what [0014](#applying-older-migrations-again) needs, once that is applied.
 
 **Go back to a release of the web server from before this one:** apply 0012 again **first**, then update the server. The old server lets the process that runs reviews also deliver the page, and the function would take a sign-in from such a page. The rollback that the update in step 3 makes by itself needs nothing, because the function is not there yet.
 
@@ -727,6 +727,124 @@ order by e.id desc;
 ```
 
 A web server from before this release writes the same mark, for what it still can do.
+
+### Sealed reports (migration 0014)
+
+With migration 0014 the database holds the texts of the reports encrypted: title, workspace, source label, summary, quality notes, conversion note and upload record of every version, and title, rule, location, body and evidence of every finding. So does the archive of the first library, with its members' email addresses. A copy of the database opens none of them without the key. The apps go on as before, in every release that works with 0013.
+
+It also ends the limits on how many reports, findings and versions are kept. What is left is a limit for each day: see [Limits and organizations](#limits-and-organizations).
+
+**What it does not protect.** Whoever may run SQL in the project as `postgres`, and whoever has the gateway's login or a member's sign-in, still reads what they could read before. Not encrypted are:
+
+- the files of the reports (Markdown, PDF and Word), which stay in the bucket as they were uploaded and say the same as the texts;
+- what filters, order and counts need: ids, times, severity, confidence, disposition, CWE, scanner, fingerprint, label and agent;
+- triage decisions, with their reasons and quotes;
+- what the project's own log keeps of requests. If you let it write statements with their parameters, a report that is published is in it, but never the key.
+
+**Before you start:**
+
+1. Make a backup. Nothing undoes this migration, and no older function reads the encrypted texts. With a plan that has daily backups, look under **Database → Backups** that the last one is from after the last report that matters. The free plan has none: make a dump with `pg_dump` of the project's PostgreSQL version or newer, and check that it holds the reports. It asks for the database password; do not write that into the command. The dump holds the plain texts, so keep it encrypted:
+
+   ```sh
+   pg_dump "<direct connection string without the password>" -n public -n threatlint_private -Fc -f before-0014.dump
+   pg_restore --list before-0014.dump | grep "TABLE DATA.*threatlint_findings"
+   ```
+
+2. Look under **Database → Extensions** that `pgcrypto` (in the schema `extensions`) and `supabase_vault` are on. Without them it refuses and changes nothing.
+3. Look at how much room the project has: until the last step below, the texts take their room twice. Compare it with your plan too: from now on that is all that bounds the library, together with the limit for each day. **What the database may grow in a day is about a tenth of `daily_upload_bytes`, and some 20% more with its indexes, so about 2.4 GiB with the default. On a small plan, lower it first** ([Limits and organizations](#limits-and-organizations)).
+4. If you gave organizations a `byte_quota`, look who is near it: `select slug, byte_quota from threatlint_private.organizations where byte_quota is not null`. From now on texts count as they are stored encrypted, so many short ones count for several times what they did, and long ones for less. Raise it where it is nearly full, or the next report there is refused.
+5. If you turned on `auto_explain.log_nested_statements`, turn it off until the migration has run: the log would hold the key while Vault stores it.
+
+**Apply the migration** after 0013, as the `postgres` role, the same way: paste [0014_threatlint_sealed_reports.sql](migrations/0014_threatlint_sealed_reports.sql) into the SQL editor, call the MCP's `apply_migration`, or `psql --single-transaction -v ON_ERROR_STOP=1 -f 0014_threatlint_sealed_reports.sql`. Without 0013 it refuses and changes nothing. While it runs nobody can read or publish a report: about 7 seconds for 20,000 findings. For a large library use `psql`, as the SQL editor stops after some time. If it says `lock timeout`, nothing was changed: apply it again. It compares every encrypted text of a report and a finding with what it was before it empties a column, and fails and changes nothing if one differs. (The archive of the first library is not compared.) `schema_version` then has a row `0014`.
+
+A report that somebody published in just those seconds can show as not accepted by the library. Nothing of it was stored. The app sends it again after it is restarted.
+
+**Check it.** This opens every title. Both pairs have to be equal, and `plain` has to be 0:
+
+```sql
+select
+  (select count(*) from public.threatlint_report_versions) as versions,
+  (select count(*) from threatlint_private.opened_versions where title <> '') as versions_opened,
+  (select count(*) from public.threatlint_findings) as findings,
+  (select count(*) from threatlint_private.finding_texts) as findings_sealed,
+  (select count(*) from public.threatlint_findings where title <> '' or body <> '') as plain;
+```
+
+Then open a report from before in the desktop app, also in the oldest release that somebody still uses.
+
+**Keep a copy of the key, now.** The migration made it, and it is only in Supabase Vault, as the secret `threatlint_report_texts`. **Without it the texts are lost**: Vault encrypts it with a key that Supabase keeps outside the database, so a dump that you restore into another project does not open it. In the Dashboard, open **Integrations → Vault**, show that secret and save it in a password manager, outside Supabase and away from the backups. Never send it by email or chat.
+
+Then check the copy, as a wrong one shows only when it is too late. The project keeps the SHA-256 of the key, which gives nothing away:
+
+```sql
+select encode(text_key_sha256, 'hex') from threatlint_private.settings;
+```
+
+It has to be the same as that of your copy. In Git Bash or a Linux shell, run this, paste the copy from the password manager and press Enter. It shows no key and leaves none in the history (on a Mac, `shasum -a 256` in place of `sha256sum`):
+
+```sh
+read -rs KEY; printf %s "$KEY" | sha256sum; unset KEY
+```
+
+**Remove what is left of the plain texts.** PostgreSQL keeps emptied rows and samples of them until this ran. Run each line by itself, as none can run in a transaction. Each locks its table and needs room for a copy of it, so do it when nobody works.
+
+First note the numbers that this shows, one for each table's file:
+
+```sql
+select oid::regclass as table_name, relfilenode from pg_class
+where oid in ('public.threatlint_findings'::regclass, 'public.threatlint_report_versions'::regclass,
+  'threatlint_private.archive_0001_members'::regclass,
+  'threatlint_private.archive_0001_reports'::regclass,
+  'threatlint_private.archive_0001_findings'::regclass)
+order by 1;
+```
+
+Then run the lines:
+
+```sql
+vacuum (full, analyze) public.threatlint_findings;
+vacuum (full, analyze) public.threatlint_report_versions;
+vacuum (full, analyze) threatlint_private.archive_0001_members;
+vacuum (full, analyze) threatlint_private.archive_0001_reports;
+vacuum (full, analyze) threatlint_private.archive_0001_findings;
+```
+
+Then run the first query again: every number has to be another one. Where it is the same, the table still has its old file: run its line again. Look at the samples of these columns too. This has to answer no row. If it names a table, run its line again:
+
+```sql
+select tablename, attname from pg_stats
+where schemaname in ('public', 'threatlint_private')
+  and tablename in ('threatlint_findings', 'threatlint_report_versions', 'archive_0001_members',
+    'archive_0001_reports', 'archive_0001_findings')
+  and attname in ('title', 'rule', 'location', 'body', 'evidence', 'workspace', 'source_label',
+    'summary', 'quality', 'conversion_note', 'upload', 'email')
+  and (histogram_bounds is not null
+    or most_common_vals::text not in ('{""}', '{-}', '{---}', '{{}}', '{"{}"}', '{[]}'));
+```
+
+A copy of the database's files, which only Supabase has, can still hold some of the samples until PostgreSQL writes over them. A dump does not.
+
+Backups from before still hold the plain texts until they expire. Delete the one that you made yourself once you are sure that you do not need it.
+
+#### If the key is missing
+
+Then no report can be read or published, and the project's log says `the key of the sealed texts, threatlint_report_texts, is missing in Vault or is not the right one`. Nothing is stored unencrypted or with another key instead, and the apps try again by themselves. Put your copy back: **Integrations → Vault**, a new secret with the name `threatlint_report_texts` and the copy as its value, without a space or a line break before or after it. If there is one of that name already, change its value. Do not do that with SQL: statements are logged. As long as it is not the right key, the message stays; 0014 never makes a second one.
+
+The same is needed after you restore a dump into another project. A backup that Supabase restores in the same project keeps Vault as it was.
+
+If you go back to your own dump from before 0014 in the same project, Vault still has the key of the texts encrypted since then, and 0014 refuses: `Vault already has a secret threatlint_report_texts`. In **Integrations → Vault** give that secret another name and keep it for as long as you keep a later backup. Then apply 0014 again. It makes a new key, so store a copy of that one too.
+
+Do not change the key: the texts that are there open with that one only.
+
+#### Applying older migrations again
+
+You can apply 0014 again at any time: it encrypts only what is not encrypted yet. 0002 and 0009 to 0013 can be applied again after it, alone.
+
+**Apply 0006, 0007 and 0008 only together with 0014, in one transaction.** Each brings back functions that look for the texts where they no longer are. With one of them alone, every report that is published gets wrong keys for [Times found](#found-counts-migration-0007), and every decision a wrong digest. Neither can be corrected afterwards. In the SQL editor paste both files, one after the other, and run them at once. With `psql`:
+
+```sh
+psql --single-transaction -v ON_ERROR_STOP=1 -f 0007_threatlint_found_counts.sql -f 0014_threatlint_sealed_reports.sql
+```
 
 ### Sign-in with GitHub only
 
@@ -760,32 +878,48 @@ To remove the texts of one deleted report, for example one published with a secr
 
 ```sql
 select r.org_id, r.id, v.title from public.threatlint_reports r
-  join public.threatlint_report_versions v
+  join threatlint_private.opened_versions v
     on v.org_id = r.org_id and v.report_id = r.id and v.version = r.version
   join threatlint_private.organizations o on o.id = r.org_id
 where o.slug = 'acme' and r.deleted_at is not null;
 ```
 
-Then run this in the SQL editor, with `<org_id>` and `<report id>` replaced, in one transaction. It turns the triggers that keep versions and findings unchanged off and on again, and changes the versions and findings of a deleted report only; every row stays:
+Then run this in the SQL editor, with `<org_id>` and `<report id>` replaced, in one transaction. It turns the triggers that keep versions, findings and their texts unchanged off and on again, and changes those of a deleted report only; every row stays. It needs [migration 0014](#sealed-reports-migration-0014):
 
 ```sql
 begin;
 alter table public.threatlint_report_versions disable trigger threatlint_report_versions_append_only;
 alter table public.threatlint_findings disable trigger threatlint_findings_append_only;
+alter table threatlint_private.report_texts disable trigger report_texts_append_only;
+alter table threatlint_private.finding_texts disable trigger finding_texts_append_only;
+update threatlint_private.report_texts t
+set title = threatlint_private.seal_text('Deleted report'),
+  workspace = null, source_label = null, summary = null, quality = null, conversion_note = null,
+  upload = null
+where (t.org_id, t.report_id) in (
+  select r.org_id, r.id from public.threatlint_reports r
+  where r.org_id = '<org_id>' and r.id = '<report id>' and r.deleted_at is not null
+);
 update public.threatlint_report_versions v
-set title = 'Deleted report', label = '', source_label = '', workspace = '', summary = '',
-  quality = '{}', conversion_note = '', upload = null, local = null
+set label = '', local = null
 where (v.org_id, v.report_id) in (
   select r.org_id, r.id from public.threatlint_reports r
   where r.org_id = '<org_id>' and r.id = '<report id>' and r.deleted_at is not null
 );
+update threatlint_private.finding_texts t
+set title = null, rule = null, location = null, body = null, evidence = null
+where (t.org_id, t.report_id) in (
+  select r.org_id, r.id from public.threatlint_reports r
+  where r.org_id = '<org_id>' and r.id = '<report id>' and r.deleted_at is not null
+);
 update public.threatlint_findings f
-set title = '', body = '', evidence = '[]', rule = '', cwe = '', scanner = '', location = null,
-  fingerprint = '', disposition = ''
+set cwe = '', scanner = '', fingerprint = '', disposition = ''
 where (f.org_id, f.report_id) in (
   select r.org_id, r.id from public.threatlint_reports r
   where r.org_id = '<org_id>' and r.id = '<report id>' and r.deleted_at is not null
 );
+alter table threatlint_private.finding_texts enable always trigger finding_texts_append_only;
+alter table threatlint_private.report_texts enable always trigger report_texts_append_only;
 alter table public.threatlint_findings enable always trigger threatlint_findings_append_only;
 alter table public.threatlint_report_versions enable always trigger threatlint_report_versions_append_only;
 commit;
@@ -943,7 +1077,7 @@ To change the password without a leak, set a new one, update the gateway, then r
 
 ### Limits and organizations
 
-The limits live in one row of `threatlint_private.settings`. The defaults: 200 reports and 500 MiB for each organization, 2,000 reports and 2 GiB for each person across all their organizations, 10 organizations per creator (3 a day), 500 members and 200 pending invitations per organization, 100 additions per organization an hour, 500 new organizations and 5,000 new people a day across the project, and 20 GiB of uploads a day. A person's own limits leave out the reports of organizations that someone else created and that they left, were removed from or only view now. They count the reports of organizations the person created also after deleting the organization: nobody can delete those reports any more, so if they fill a person's quota, only you can make room, by raising `person_report_quota` or `person_byte_quota`. The 10 organizations count deleted ones that ever held a report. Change one with, for example:
+The limits live in one row of `threatlint_private.settings`. The defaults: 10 organizations per creator (3 a day), 500 members and 200 pending invitations per organization, 100 additions per organization an hour, 500 new organizations and 5,000 new people a day across the project, and 20 GiB a day for reports. The 10 organizations count deleted ones that ever held a report. Change one with, for example:
 
 ```sql
 update threatlint_private.settings set members_per_org = 1000;
@@ -953,13 +1087,25 @@ Migration 0005 adds three to the same row: `integrations_per_org` (50 connection
 
 To stop people creating organizations, set `organizations_enabled = false`. Existing organizations keep working.
 
-Anyone with a GitHub account can create an organization, so the default is low, and reports arrive by themselves as members work: raise both quotas for each organization you know, before it fills.
+With [migration 0014](#sealed-reports-migration-0014) there is no limit on how many reports, findings or versions anybody keeps, and nothing that was published is ever deleted. So **the size of the project is yours to watch**: your plan's room for the database and for files. What slows down somebody who fills it is a limit for each day, `daily_upload_bytes`:
+
+- It counts the files that are uploaded, and ten times what a report takes in the database (its encrypted texts, and 1 KiB for the report and for each finding and file). So the database can grow by about a tenth of it in a day, and some 20% more with its indexes.
+- One person may publish a quarter of it, in all their organizations together: 5 GiB with the default.
+- An organization stops when the project has taken three quarters of it. The last quarter is for organizations with a `byte_quota` above `org_byte_quota` (500 MiB).
+- The day is the last 24 hours. What does not fit waits on the member's computer and is published later by itself.
+- Files that were uploaded and that no report shows, those of replaced versions and deleted reports too until they are removed: 1,000 for each person, and `person_byte_quota` (2 GiB).
 
 ```sql
-update threatlint_private.organizations
-set report_quota = 1000, byte_quota = 5368709120
-where slug = 'acme';
+update threatlint_private.settings set daily_upload_bytes = 2147483648;
 ```
+
+An organization has a limit of its own only where you set one, before 0014 or after. It counts the current versions of the reports that are not deleted. A value above 500 MiB also gives the organization the last quarter of the day:
+
+```sql
+update threatlint_private.organizations set byte_quota = 5368709120 where slug = 'acme';
+```
+
+`org_report_quota`, `person_report_quota` and `person_history_rows` in the settings, and `report_quota` of an organization, are not used any more. A project without 0014 still has these limits, 200 reports for each organization among them.
 
 Suspend an organization so that nobody can publish to it (members still read; `suspended_at = null` ends it):
 
@@ -967,11 +1113,7 @@ Suspend an organization so that nobody can publish to it (members still read; `s
 update threatlint_private.organizations set suspended_at = now() where slug = 'acme';
 ```
 
-Nothing published is deleted, so what every version keeps is bounded as well: a person may have ten times their report quota in reports, deleted ones included, `person_history_rows` findings and file records of every version (a million unless you change it), and texts of every version and of its findings up to ten times their byte quota; the texts of every version of an organization's reports and of their findings may take up to ten times its byte quota. One member's share of an organization's bound, the texts of every version of their reports there and of their findings, deleted ones included, is twice its byte quota, a fifth of the bound, so no one member (a hostile one, or one whose GitHub account was taken over) can fill it and stop the others publishing there. Every new version counts its texts, with findings or without, as they are stored: every text and jsonb column of the version and of its findings (the ids, title, label, source label, workspace, summary, conversion note, quality notes, upload and local records, and each finding's texts and evidence) at its stored size, compressed or not, which the database knows without reading the texts. The quotas above still measure a report's current version as the Workbench does. Publishing an earlier version again adds nothing. A publish past one of these bounds is refused (`ownerRows` or `scopeRows`); a report deleted or republished, or a member removed, frees none of it. Only you can free them: raise `person_report_quota`, `person_history_rows` or `person_byte_quota` in `threatlint_private.settings` for a person's bounds, or an organization's `byte_quota` (above), which raises each member's share too. Redacting deleted reports ([Deleted reports](#deleted-reports)) frees the bytes of their texts, not their rows.
-
-Uploads stop for organizations on the default quotas, or with either quota lowered, once the project has stored three quarters of the day's upload allowance, so the last quarter stays for organizations with a quota you raised above the default and neither lowered below it. This compares with the current defaults: if you lower a default below a quota you set to throttle an organization, lower that organization's quota too.
-
-These allowances are counted as files come and go. After a restore, or anything else that changed `storage.objects` with triggers off, count them again:
+The uploads are counted as files come and go. After a restore, or anything else that changed `storage.objects` with triggers off, count them again:
 
 ```sql
 select threatlint_private.recount_uploads();
@@ -1084,11 +1226,11 @@ Only the publishable key belongs in the repository, and only as the Actions secr
 | "Too many requests" | Supabase's Auth rate limits: wait, or raise the email limit with custom SMTP (step 0). |
 | "… you are not a member of this library yet" | The user exists but has no `threatlint_members` row: step 3, item 2. |
 | A report stays unpublished with a quota message | The member or library is at a quota (step 7): delete reports that are no longer needed. |
-| "… counting the … you deleted" (migration 0004: "… counting deleted ones …") | The member has 20,000 rows with their deleted reports: purge old deleted reports (step 7, Deleted reports). With migration 0004, deleted reports are never purged (the purge is refused) and the member may have ten times `person_report_quota` reports, deleted ones included: raise `person_report_quota` in `threatlint_private.settings` (step 8, [Limits and organizations](#limits-and-organizations)). |
-| "… findings and files of yours …" (migration 0004) | The member's findings and file records of every version, deleted reports included, reached `person_history_rows` (step 8, [Limits and organizations](#limits-and-organizations)): raise `person_history_rows` in `threatlint_private.settings`. Redacting deleted reports does not free it, as their rows stay. |
-| "… of your reports, deleted ones included … one person may keep" (migration 0004) | The texts of every version the member published, in every organization and deleted reports included, reached ten times `person_byte_quota` (step 8, [Limits and organizations](#limits-and-organizations)): raise `person_byte_quota` in `threatlint_private.settings`, or redact the member's deleted reports ([Deleted reports](#deleted-reports)). |
-| "… one member may keep there" (migration 0004) | The texts of every version the member published in that organization, deleted reports included, reached their share, twice its byte quota (step 8, [Limits and organizations](#limits-and-organizations)): raise the organization's `byte_quota`, which raises every member's share, or redact the member's deleted reports there ([Deleted reports](#deleted-reports)). |
-| "… of this organization's reports …" (migration 0004) | The texts of every version of the organization's reports, deleted ones included, reached ten times its byte quota (step 8, [Limits and organizations](#limits-and-organizations)): raise the organization's `byte_quota`, or redact deleted reports there ([Deleted reports](#deleted-reports)). |
-| "… you already keep … reports across your organizations", "… this organization already holds … reports", "… would take your reports past …" or "… would take this organization past …" (migration 0004) | A quota on the current versions of live reports (step 8, [Limits and organizations](#limits-and-organizations)): members delete reports they no longer need, or you raise `person_report_quota` or `person_byte_quota` in `threatlint_private.settings`, or the organization's `report_quota` or `byte_quota`. The reports of an organization the person created and deleted keep counting toward their own quotas, and only raising those makes room for them. |
+| "… counting the … you deleted" | The member has 20,000 rows with their deleted reports: purge old deleted reports (step 7, Deleted reports). |
+| "… it would be more than one person may publish in a day, in all organizations together" (migration 0004) | The member published a quarter of `daily_upload_bytes` in the last 24 hours (step 8, [Limits and organizations](#limits-and-organizations)). It is published later by itself. If this happens in normal work, raise `daily_upload_bytes`. |
+| "… has taken as much as it may in a day" (migration 0004), or "… storage refused its files" | The whole project took three quarters of `daily_upload_bytes` in the last 24 hours, or all of it (step 8, [Limits and organizations](#limits-and-organizations)). The storage also refuses files when the person has reached one of their own limits. Look who published so much, before you raise it: `select github_id, sum(file_bytes + 10 * row_bytes) from threatlint_private.publish_hours where hour > now() - interval '1 day' group by 1 order by 2 desc`. |
+| "… it would take the library of … past the space it may use" (migration 0004) | You gave the organization a `byte_quota`, and its reports take that much (step 8, [Limits and organizations](#limits-and-organizations)): members delete reports they no longer need, or you raise it. |
+| "… or your reports, past a limit" (migration 0004) | The project does not have [migration 0014](#sealed-reports-migration-0014) yet, which ends the limits on a number of reports, findings and files: apply it. |
+| "the key of the sealed texts, threatlint_report_texts, is missing in Vault or is not the right one" in the project's log (migration 0004), while no report can be read or published | Put your copy of the key back ([If the key is missing](#if-the-key-is-missing)). |
 | "Your access to … has to be confirmed first", or "Your role in … does not allow this" from an older release (migrations 0011 and 0012), also when an administrator changes a connection | The person's role was given in the web app, made higher, or given since 0010 was applied, or they were invited by username and signed in to the web app before the desktop app, and nobody has confirmed it: an administrator does that in the desktop app, or in the web app with migration 0013 ([Confirm people](#the-organizations-model-in-the-web-app-migration-0011)). |
 | "Verification failed: … is in the supabase_realtime publication" (migration 0004) | A table of 0002 or 0004 is in Realtime's publication: take it out (`alter publication supabase_realtime drop table <table>`) and apply 0004 again (step 8, [Apply it](#apply-it)). |

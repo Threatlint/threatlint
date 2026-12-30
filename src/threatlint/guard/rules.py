@@ -150,8 +150,12 @@ RULES: list[Rule] = [
         (ANY,),
         # The header alone is UI copy or a redaction fixture; a key has a base64 body after it, on the
         # same line (an escaped \n, a concatenation) or on the lines below (past any Proc-Type/DEK-Info).
+        # A key has at most those two header lines. Each is read once, up to where a body starts or
+        # 200 characters, and is never given back, so text that repeats them takes one pass.
         r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"
-        r"(?:\s|\\[rn]|['\"`+,]|(?:Proc-Type|DEK-Info):[^\n]*)*[A-Za-z0-9+/]{40,}",
+        r"(?:\s|\\[rn]|['\"`+,])*"
+        r"(?:(?:Proc-Type|DEK-Info):(?:(?![A-Za-z0-9+/]{40})[^\n]){0,200}+(?:\s|\\[rn]|['\"`+,])*){0,2}"
+        r"[A-Za-z0-9+/]{40,}",
         "A private key is embedded in source.",
         "Remove and rotate the key; mount it from a secrets manager or a file outside the repository.",
         "CWE-321",

@@ -297,3 +297,30 @@ def test_suppression_patterns_reject_a_repeated_rule_prefix_quickly(pattern, mar
     started = time.perf_counter()
     assert not pattern.search(marker + "TL-A-" * 24 + "\nnot\none line")
     assert time.perf_counter() - started < 0.5
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        PEM + "Proc-Type:" * 1600,
+        PEM + "\n" + "DEK-Info: x\n" * 1600,
+        ("Proc-Type:" + PEM) * 440,
+        ("Proc-Type:" + PEM + "\n") * 440,
+        PEM + "Proc-Type:" + ("A" * 39 + " ") * 400,
+        PEM + " " * 16_000,
+    ],
+    ids=[
+        "header lines without a line end",
+        "header lines",
+        "headers inside one header line",
+        "headers inside header lines",
+        "runs one short of a body",
+        "blanks",
+    ],
+)
+def test_the_private_key_pattern_rejects_repeated_header_lines_quickly(text):
+    # Each repeated "Proc-Type:" used to double the time: 24 of them took seconds, 40 took days.
+    pattern = RULES_BY_ID["TL-SECRET-PRIVATE-KEY"].compiled()
+    started = time.perf_counter()
+    assert not pattern.search(text)
+    assert time.perf_counter() - started < 0.5

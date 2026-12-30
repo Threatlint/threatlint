@@ -76,6 +76,7 @@
     <script src="/scanners.js" defer></script>
     <script src="/design-inputs.js" defer></script>
     <script src="/security-platform.js" defer></script>
+    <script src="/binary-scan.js" defer></script>
     <script src="/two-shell.js" defer></script>
     <script src="/finding-intelligence.js" defer></script>
     <script src="/unified-workflows.js" defer></script>
@@ -960,6 +961,191 @@
           <details class="platform-history">
             <summary>Previous scans in this workspace</summary>
             <div id="security-history"></div>
+          </details>
+        </section>
+
+        <section class="view" id="view-binary" aria-labelledby="binary-title" hidden>
+          <div class="page-heading compact">
+            <div>
+              <div class="eyebrow">TEST · COMPILED BINARIES</div>
+              <h1 id="binary-title">Review code · Scan a binary</h1>
+              <p class="page-description">
+                Check a compiled binary for missing hardening, risky code and secrets. No source
+                code and no model are needed.
+              </p>
+            </div>
+          </div>
+          <section class="panel binary-scan-panel">
+            <form id="binary-scan-form">
+              <div class="scanimport-drop" id="binary-drop" aria-describedby="binary-file-note">
+                <span class="scanimport-drop-symbol" aria-hidden="true">↥</span>
+                <strong>Drop the binary to analyse<span data-tip="binary-file"></span></strong>
+                <span class="small subtle" id="binary-file-note"
+                  >ELF, PE and Mach-O files · ZIP-based packages such as JAR, APK and IPA · up to
+                  100 MB</span
+                >
+                <div class="scanimport-file-row">
+                  <button
+                    class="button secondary small-button"
+                    type="button"
+                    id="binary-choose"
+                    aria-describedby="binary-file-note binary-error"
+                  >
+                    Choose file…</button
+                  ><span class="small scanimport-file-name" id="binary-file-name" aria-live="polite"
+                    >No file selected</span
+                  ><button
+                    class="icon-button"
+                    type="button"
+                    id="binary-file-clear"
+                    aria-label="Remove selected binary"
+                    hidden
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+              <p class="scanimport-error" id="binary-error" role="alert" aria-atomic="true"></p>
+              <input type="file" id="binary-file" aria-label="Binary file" hidden />
+              <p class="small subtle" id="binary-memory-note">
+                Threatlint keeps the binary in memory only while it is analysed and never stores it.
+                The report and the findings are saved automatically.
+              </p>
+              <p class="results-line" data-organization-results hidden></p>
+              <button id="binary-scan-start" type="submit" class="button primary" disabled>
+                Start analysis</button
+              ><button
+                id="binary-scan-cancel"
+                type="button"
+                class="button secondary"
+                hidden
+                disabled
+              >
+                Cancel
+              </button>
+            </form>
+          </section>
+          <output id="binary-status" class="operations-status" aria-live="polite"
+            >No binary has been analysed yet.</output
+          >
+          <div class="binary-saved">
+            <p class="small" id="binary-saved-note" role="status"></p>
+            <button class="text-button" type="button" id="binary-saved-open" hidden>
+              Open the report</button
+            ><button
+              class="button secondary small-button"
+              type="button"
+              id="binary-saved-retry"
+              data-needs="review"
+              hidden
+            >
+              Retry
+            </button>
+          </div>
+          <section class="panel binary-tracker" aria-labelledby="binary-tracker-title">
+            <h2 id="binary-tracker-title">Defect tracker<span data-tip="binary-tracker"></span></h2>
+            <p id="binary-tracker-note"></p>
+            <button
+              class="button primary"
+              type="button"
+              id="binary-tracker-connect"
+              data-needs="manageSettings"
+              hidden
+            >
+              Connect a defect tracker
+            </button>
+            <div id="binary-send-row" data-needs="manageFindings" hidden>
+              <label for="binary-tracker-select">Tracker</label>
+              <select id="binary-tracker-select"></select>
+              <button class="button primary" type="button" id="binary-send" disabled>
+                Send selected findings to the tracker
+              </button>
+              <span class="small subtle" id="binary-send-count"></span>
+              <div class="binary-send-confirm" id="binary-send-confirm-row" hidden>
+                <p id="binary-send-question"></p>
+                <button class="button primary" type="button" id="binary-send-confirm">
+                  Send findings</button
+                ><button class="button secondary" type="button" id="binary-send-back">Back</button>
+              </div>
+              <output class="small" id="binary-send-status" aria-live="polite"></output>
+            </div>
+          </section>
+          <div id="binary-result" hidden>
+            <dl class="binary-facts" id="binary-subject"></dl>
+            <div class="binary-summary" id="binary-summary" aria-label="Findings by severity"></div>
+            <div class="binary-export" id="binary-export" hidden>
+              <a class="button secondary small-button" id="binary-export-pdf">Download PDF</a
+              ><a class="button secondary small-button" id="binary-export-sarif">Download SARIF</a
+              ><a class="button secondary small-button" id="binary-export-json">Download JSON</a>
+              <p class="small subtle">
+                Generated now and not stored. Available until you remove the scan or the Workbench
+                stops. The saved report stays in the Report library.
+              </p>
+            </div>
+            <div class="section-heading">
+              <div>
+                <h2 id="binary-hardening-title">Hardening</h2>
+                <p>Every protection that was checked, also the ones that passed.</p>
+              </div>
+            </div>
+            <table class="binary-table" aria-labelledby="binary-hardening-title">
+              <thead>
+                <tr>
+                  <th scope="col">Check</th>
+                  <th scope="col">Result</th>
+                  <th scope="col">Detail</th>
+                  <th scope="col">File</th>
+                </tr>
+              </thead>
+              <tbody id="binary-hardening"></tbody>
+            </table>
+            <div class="section-heading">
+              <div>
+                <h2>Findings</h2>
+                <p>
+                  Highest severity first. Tick the findings to send to your defect tracker.
+                  <span id="binary-findings-count"></span>
+                </p>
+              </div>
+              <div class="binary-filter">
+                <label for="binary-severity-filter">Severity</label>
+                <select id="binary-severity-filter">
+                  <option value="">All severities</option>
+                  <option value="CRITICAL">Critical</option>
+                  <option value="HIGH">High</option>
+                  <option value="MEDIUM">Medium</option>
+                  <option value="LOW">Low</option>
+                  <option value="INFO">Info</option>
+                  <option value="UNKNOWN">Unknown</option>
+                </select>
+              </div>
+            </div>
+            <div id="binary-findings" class="platform-findings"></div>
+            <div class="section-heading">
+              <div>
+                <h2 id="binary-components-title">Components</h2>
+                <p>Libraries and runtimes whose version was found in the binary.</p>
+              </div>
+            </div>
+            <table class="binary-table" aria-labelledby="binary-components-title">
+              <thead>
+                <tr>
+                  <th scope="col">Component</th>
+                  <th scope="col">Version</th>
+                  <th scope="col">File</th>
+                  <th scope="col">Evidence</th>
+                </tr>
+              </thead>
+              <tbody id="binary-components"></tbody>
+            </table>
+            <details class="platform-coverage-limits" id="binary-coverage"></details>
+          </div>
+          <details class="platform-history">
+            <summary>Scans still in memory</summary>
+            <p class="small subtle">
+              Removing a scan takes it off this list. The saved report and the posted findings stay.
+            </p>
+            <div id="binary-history"></div>
           </details>
         </section>
 

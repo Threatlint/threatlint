@@ -74,6 +74,7 @@ const EXPORTS = {
     ['close', 'function'],
     ['scanImports', 'object'],
     ['securityScanner', 'object'],
+    ['binaryScans', 'object'],
     ['intelligence', 'object'],
     ['reviewSets', 'object'],
     ['generateReport', 'function'],

@@ -766,6 +766,10 @@ const API = Object.freeze({
   'GET /api/library/reports': { reports: [], total: 0, offset: 0, limit: 50, unpublished: [] },
   // Finding triage's review-sets list reads the scan imports (its report sets) when it opens.
   'GET /api/scan-import': [],
+  // Scan a binary lists the scans still in memory when it opens: none, as after a start.
+  'GET /api/binary-scans': [],
+  // Its tracker row reads the connections: none, so the page recommends connecting a tracker.
+  'GET /api/management/connections': { connections: [], providers: [] },
 });
 
 /**
@@ -951,6 +955,117 @@ const FINDINGS_API = Object.freeze({
   },
 });
 
+// Scan a binary with two finished analyses still in memory (local-binary): the first saved its
+// report and posted its findings, the second did neither and offers Retry. Every string an analysis
+// takes from a binary carries the payload. One tracker can take a ticket, so the send row shows.
+const BINARY_SUBJECT = {
+  name: `firmware ${PAYLOAD}.elf`,
+  sha256: 'ab'.repeat(32),
+  bytes: 2048,
+  format: 'elf',
+  architecture: 'x86_64',
+  bits: 64,
+  kind: 'executable',
+};
+const binaryFinding = (letter, severity) => ({
+  id: letter.repeat(24),
+  fingerprint: letter.repeat(64),
+  source: 'threatlint-binary',
+  category: 'binary',
+  ruleId: `TL-BIN-PROOF-${letter.toUpperCase()}`,
+  title: `Synthetic finding ${PAYLOAD}`,
+  severity,
+  confidence: 'PATTERN_MATCH',
+  path: BINARY_SUBJECT.name,
+  line: 1,
+  cwe: ['CWE-693'],
+  snippet: PAYLOAD,
+  impact: `Synthetic impact ${PAYLOAD}`,
+  recommendation: `Synthetic recommendation ${PAYLOAD}`,
+});
+const BINARY_RESULT = {
+  schemaVersion: 1,
+  kind: 'binary-scan',
+  status: 'partial',
+  observedAt: '2026-12-29T10:00:00Z',
+  subject: BINARY_SUBJECT,
+  hardening: [
+    {
+      id: 'TL-BIN-ELF-NX',
+      check: 'Non-executable stack',
+      state: 'fail',
+      detail: PAYLOAD,
+      path: BINARY_SUBJECT.name,
+    },
+    {
+      id: 'TL-BIN-ELF-PIE',
+      check: 'Position independent',
+      state: 'pass',
+      detail: '',
+      path: BINARY_SUBJECT.name,
+    },
+  ],
+  components: [
+    { name: 'zlib', version: '1.2.11', path: BINARY_SUBJECT.name, evidence: `deflate ${PAYLOAD}` },
+  ],
+  findings: [binaryFinding('a', 'HIGH'), binaryFinding('b', 'LOW')],
+  coverage: {
+    status: 'partial',
+    members: { listed: 3, analysed: 2, skipped: 1 },
+    limits: { maxBytes: 104857600, maxMembers: 200, maxFindings: 2000 },
+    findingLimitReached: false,
+    limitations: [`Synthetic limitation ${PAYLOAD}`],
+  },
+  summary: { CRITICAL: 0, HIGH: 1, MEDIUM: 0, LOW: 1, INFO: 0, UNKNOWN: 0 },
+  engine: { id: 'threatlint-binary', version: '0.0.0' },
+};
+const binaryScan = (id, filing) => ({
+  id,
+  status: 'partial',
+  startedAt: Date.UTC(2026, 11, 29, 10),
+  endedAt: Date.UTC(2026, 11, 29, 10, 0, 5),
+  subject: BINARY_SUBJECT,
+  summary: BINARY_RESULT.summary,
+  upload: { destroyed: true, at: Date.UTC(2026, 11, 29, 10, 0, 5) },
+  ...filing,
+});
+const BINARY_SCANS = [
+  binaryScan('00000000-0000-4000-8000-0000000000b1', {
+    saved: {
+      reportId: 'proof-binary-report',
+      at: Date.UTC(2026, 11, 29, 10, 0, 6),
+      shared: false,
+    },
+    posted: { findings: 2, at: Date.UTC(2026, 11, 29, 10, 0, 6) },
+  }),
+  binaryScan('00000000-0000-4000-8000-0000000000b2', {
+    saveError: 'The report could not be saved. Try again.',
+    postError: 'The findings could not be added to the findings history. Try again.',
+  }),
+];
+const BINARY_API = Object.freeze({
+  'GET /api/binary-scans': BINARY_SCANS,
+  ...Object.fromEntries(
+    BINARY_SCANS.map(scan => [
+      `GET /api/binary-scans/${scan.id}`,
+      { ...scan, result: BINARY_RESULT },
+    ]),
+  ),
+  'GET /api/management/connections': {
+    connections: [
+      {
+        id: 'proof-tracker',
+        name: `Proof board ${PAYLOAD}`,
+        kind: 'tracker',
+        provider: 'jira',
+        enabled: true,
+        isDefault: true,
+      },
+    ],
+    providers: [{ id: 'jira', label: 'Jira Cloud' }],
+  },
+});
+
 const HOSTED_USER = {
   id: 'auth0|render-proof-user',
   email: 'analyst@render-proof.test',
@@ -975,6 +1090,8 @@ const AUTH_CONFIG = {
  * - local-findings: the local answers plus FINDINGS_API (a workspace with saved reports, the
  *   example report and a Finding triage setup check), for the report library, reader, false-positive
  *   dialog and setup checklist pages;
+ * - local-binary: the local answers plus BINARY_API (two finished binary analyses still in memory,
+ *   one saved and posted, one that offers Retry, and a tracker that can take a ticket);
  * - hosted: a signed-in analyst of a company with a hostile display name;
  * - login: signed out (/auth/session 401);
  * - login-chooser: signed in without a company, two organizations to choose from (one hostile).
@@ -989,6 +1106,7 @@ const FIXTURE_PROFILES = Object.freeze([
   'login-company',
   'login-chooser',
   'local-findings',
+  'local-binary',
 ]);
 
 function forProfile(name) {
@@ -1013,7 +1131,9 @@ function forProfile(name) {
     };
   }
   if (name === 'local-findings') Object.assign(api, FINDINGS_API);
-  if (name === 'local' || name === 'desktop' || name === 'local-findings') return { api, auth: {} };
+  if (name === 'local-binary') Object.assign(api, BINARY_API);
+  if (['local', 'desktop', 'local-findings', 'local-binary'].includes(name))
+    return { api, auth: {} };
   const companyConfig = {
     ...AUTH_CONFIG,
     company: HOSTED_USER.company,

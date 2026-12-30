@@ -49,15 +49,18 @@ async function fixture(t, options = {}) {
     }
     fs.rmSync(root, { recursive: true, force: true });
   });
-  async function call(route, { method = 'GET', json, secret = token } = {}) {
+  /** `json` is sent as JSON; `bytes` (a Buffer) as the body it is. */
+  async function call(route, { method = 'GET', json, bytes, secret = token } = {}) {
     const response = await fetch(`${base}${route}`, {
       method,
       headers: {
         Origin: base,
         ...(secret === null ? {} : { 'x-threatlint-worker': secret }),
         ...(json === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(bytes === undefined ? {} : { 'Content-Type': 'application/octet-stream' }),
       },
       ...(json === undefined ? {} : { body: JSON.stringify(json) }),
+      ...(bytes === undefined ? {} : { body: bytes }),
     });
     return { status: response.status, body: await response.json() };
   }
@@ -238,6 +241,41 @@ for (const cancel of [false, true])
       completion.resolve({ code: 1, stdout: '', stderr: '' });
     }
   });
+
+it('keeps a cancelled binary analysis busy until its subprocess settles', async t => {
+  const entered = deferred(),
+    completion = deferred();
+  const f = await fixture(t, {
+    integrations: {
+      semgrepVersion: async () => '1.99.0',
+      binaryScanCli: async () => {
+        entered.resolve();
+        return completion.promise;
+      },
+    },
+  });
+  try {
+    const started = await f.call('/api/binary-scans?filename=fw.bin', {
+      method: 'POST',
+      bytes: Buffer.from('\u007fELF'),
+    });
+    assert.equal(started.status, 202);
+    await entered.promise;
+    assert.deepEqual((await f.call('/internal/activity')).body, { busy: true, working: true });
+    const route = `/api/binary-scans/${started.body.id}`;
+    assert.equal((await f.call(`${route}/cancel`, { method: 'POST', json: {} })).status, 200);
+    assert.deepEqual(
+      (await f.call('/internal/activity')).body,
+      { busy: true, working: true },
+      'Cancellation must keep the worker alive until its subprocess has settled',
+    );
+    completion.resolve({ code: 1, stdout: '', stderr: '' });
+    await eventually(async () => !(await f.call('/internal/activity')).body.busy);
+    assert.equal((await f.call(route)).body.status, 'cancelled');
+  } finally {
+    completion.resolve({ code: 1, stdout: '', stderr: '' });
+  }
+});
 
 it('keeps disconnected pipeline cleanup busy after its WebSocket lease ends', async t => {
   const started = deferred(),

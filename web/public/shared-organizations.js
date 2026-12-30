@@ -72,7 +72,7 @@
     paused: name => `GitHub could not confirm that you are still a member of ${name}`,
     viewer: name => `you are a viewer in ${name} now`,
     suspended: name => `${name} is suspended by the library owner`,
-    full: name => `the library of ${name} is full, or your own limit is reached`,
+    full: name => `the library of ${name} is full, or the limit of a day is reached`,
     refused: name => `refused by the library of ${name}. The Report library says why`,
     offline: name => `${name} cannot be reached`,
     sending: () => 'the next delivery is due soon',

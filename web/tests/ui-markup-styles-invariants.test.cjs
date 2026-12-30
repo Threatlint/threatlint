@@ -206,6 +206,7 @@ describe('Feature: scripts and stylesheets load in a fixed order', () => {
         '/scanners.js',
         '/design-inputs.js',
         '/security-platform.js',
+        '/binary-scan.js',
         '/two-shell.js',
         '/finding-intelligence.js',
         '/unified-workflows.js',
@@ -431,7 +432,7 @@ describe('Feature: only the default view is visible when the page loads', () => 
       ['view-workbench'],
     );
     assert.ok(classes(shown[0]).includes('active'));
-    assert.equal(viewSections().length, 31);
+    assert.equal(viewSections().length, 32);
   });
 
   it('Scenario: Given every dialog when read then none is open', () => {
