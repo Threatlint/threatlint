@@ -31,7 +31,8 @@ async function slowServer(t, ms) {
     const refusedAfter = /^\/refused-(\d+)$/.exec(req.url)?.[1];
     if (refusedAfter) {
       uploads.allow(req, res);
-      return void setTimeout(() => res.writeHead(429).end(), Number(refusedAfter));
+      // The wait is in the address; no more than a second of it is taken.
+      return void setTimeout(() => res.writeHead(429).end(), Math.min(Number(refusedAfter), 1000));
     }
     if (req.url === '/slow') uploads.allow(req, res);
     let bytes = 0;

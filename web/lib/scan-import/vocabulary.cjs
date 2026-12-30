@@ -240,7 +240,10 @@ const MAX_PARTS = 40;
 function parseMultipart(body, contentType) {
   const boundary = /boundary=(?:"([^"]{1,70})"|([^\s;]{1,70}))/i.exec(contentType || '');
   if (!boundary) throw new HttpError('multipart/form-data upload without a boundary');
-  if (!Buffer.isBuffer(body) || !body.length) throw new HttpError('The upload is empty');
+  // A body that a JSON or form parser read is a string, an array or an object, never the bytes of a form.
+  if (typeof body === 'string' || Array.isArray(body) || !Buffer.isBuffer(body))
+    throw new HttpError('The upload is empty');
+  if (!body.length) throw new HttpError('The upload is empty');
   const delimiter = Buffer.from(`--${boundary[1] || boundary[2]}`);
   const fields = {};
   let file = null,
