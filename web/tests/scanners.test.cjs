@@ -483,6 +483,26 @@ describe('Scanner Workbench routes', () => {
     assert.equal(fs.readFileSync(file, 'utf8'), before);
   });
 
+  it('Scenario: Given a masked save for the saved DefectDojo URL, when the CLI saves another server and its token meanwhile, then the save is refused and that token is not stored for the first URL', async t => {
+    const other = { url: 'https://other.example.test', token: 'other-token-0123456789' };
+    const { readConfig } = scanners;
+    scanners.writeConfig('dojo', { url: DOJO, token: 'dojo-token-0123456789' });
+    t.mock.method(
+      scanners,
+      'readConfig',
+      (...args) => {
+        const read = readConfig(...args);
+        scanners.writeConfig('dojo', other);
+        return read;
+      },
+      { times: 1 },
+    );
+    const masked = await api('/api/scanners/dojo/settings', { url: DOJO });
+    assert.equal(masked.status, 400);
+    assert.deepEqual(readConfig('dojo'), other);
+    scanners.writeConfig('dojo', { url: DOJO, token: 'dojo-token-0123456789' });
+  });
+
   it('reviews findings from a filter, saves each report, and posts nothing until confirmed', async () => {
     events.length = 0;
     cliCalls.length = 0;

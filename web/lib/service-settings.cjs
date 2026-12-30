@@ -50,11 +50,6 @@ function createServiceSettings({ integrations }) {
     serviceNow: () => threatlintConfig.publicServiceNow(),
     /** Saves the instance, client ID and secret once the instance has issued a token for them; an empty body clears. */
     async saveServiceNow(body) {
-      // Only the file's own secret is kept: a secret from the environment is used, never written.
-      // The saved secret is opened only when it is kept or when it decides a refusal.
-      const saved = threatlintConfig.readServiceNow({ environment: false, secret: false });
-      const savedSecret = () =>
-        threatlintConfig.readServiceNow({ environment: false }).clientSecret;
       const instance = body.instance ? servicenow.validateInstanceUrl(body.instance) : '';
       const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
       const sent = await secretFromBody(body, 'clientSecret', secrets);
@@ -63,14 +58,20 @@ function createServiceSettings({ integrations }) {
       // sent somewhere new. A secret from the environment belongs to THREATLINT_SNOW_INSTANCE: it is
       // tested only against that instance (or any, when no instance is pinned).
       const typed = sent === null ? '' : sent.trim();
-      const sameInstance = !!instance && instance === saved.instance;
       const environmentSecret =
         !!process.env.THREATLINT_SNOW_CLIENT_SECRET && environmentInstanceMatches(instance);
-      if (!typed && !environmentSecret && instance && !sameInstance && savedSecret())
+      // Only the file's own secret is kept: a secret from the environment is used, never written.
+      // The saved secret is opened only when it is kept or when it decides a refusal, and its instance is that of the
+      // same read: another save, or the CLI, may change the file in between.
+      const saved = threatlintConfig.readServiceNow({ environment: false, secret: false });
+      const needed = !typed && !!instance && (!environmentSecret || instance === saved.instance);
+      const own = needed ? threatlintConfig.readServiceNow({ environment: false }) : saved;
+      const sameInstance = !!instance && instance === own.instance;
+      if (!environmentSecret && instance && !sameInstance && own.clientSecret)
         throw new HttpError(
           'Enter the client secret again, or choose its Parameter Store reference, to connect to a new instance.',
         );
-      const kept = !typed && sameInstance ? savedSecret() : '';
+      const kept = sameInstance ? own.clientSecret : '';
       const clientSecret =
         typed || (environmentSecret ? threatlintConfig.readServiceNow().clientSecret : kept);
       if (clientId.length > 500 || clientSecret.length > 2000)

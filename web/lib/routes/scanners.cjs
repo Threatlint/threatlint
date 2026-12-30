@@ -33,7 +33,6 @@ function registerScannerRoutes(app, { scannerBatch, scannerRuns, integrations = 
     handle(async req => {
       const { id, label } = scanners.tool(req.params.tool);
       const body = req.body || {};
-      const saved = scanners.readConfig(id, { secret: false });
       // A token read from a Parameter Store reference (tokenParameter) counts as typed.
       const typed = ((await secretFromBody(body, 'token', secrets)) || '').trim();
       if (!String(body.url || '').trim() && !typed) {
@@ -42,11 +41,14 @@ function registerScannerRoutes(app, { scannerBatch, scannerRuns, integrations = 
       }
       const url = scanners.validateBaseUrl(body.url, id);
       // An omitted token keeps the saved one, so the masked field can be left untouched; it is never
-      // re-sent to another URL, so changing the URL needs the token again.
-      const token = typed || (url === saved.url ? scanners.readConfig(id).token : '');
+      // re-sent to another URL, so changing the URL needs the token again. Its URL is that of the same read: the
+      // CLI may save another connection in between.
+      const saved = scanners.readConfig(id, { secret: false });
+      const own = !typed && url === saved.url ? scanners.readConfig(id) : saved;
+      const token = typed || (url === own.url ? own.token : '');
       if (!token)
         throw new HttpError(
-          saved.url && url !== saved.url
+          own.url && url !== own.url
             ? `Enter the ${label} API token again to change the URL`
             : `Enter the ${label} API token`,
         );
