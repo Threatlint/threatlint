@@ -18,7 +18,7 @@
 // Mount behind the server's same-origin loopback securityHeaders middleware.
 const { handle, sendError, HttpError } = require('../http.cjs');
 const { MAX_BINARY } = require('../binary-scan.cjs');
-const { parseMultipart, MAX_FIELD } = require('./scan-import.cjs');
+const { parseMultipart, MAX_FIELD } = require('../scan-import/vocabulary.cjs');
 
 const ROUTE = '/api/binary-scans';
 const TOO_LARGE = `The binary exceeds the ${MAX_BINARY / 1024 / 1024} MB limit`;

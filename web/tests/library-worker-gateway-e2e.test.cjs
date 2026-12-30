@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * End to end: the web gateway's report library sync (lib/gateway/library-sync.cjs) pulls the saved
+ * End to end: the web gateway's report library sync (lib/data/library-sync.cjs) pulls the saved
  * reports of a REAL profile worker into the shared library.
  *
  * The worker is a Workbench started with THREATLINT_PROFILE_WORKER=1 and a launch token, so its
@@ -29,7 +29,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { startWorkbench } = require('./helpers/workbench.cjs');
 const onePager = require('../lib/one-pager.cjs');
-const { createLibrarySync } = require('../lib/gateway/library-sync.cjs');
+const { createLibrarySync } = require('../lib/data/library-sync.cjs');
+const { workerFetch, workerJson } = require('../lib/gateway/worker-fetch.cjs');
 const { createFileReportLibrary } = require('../lib/data/report-library-file.cjs');
 const { createPgReportLibrary } = require('../lib/data/report-library-pg.cjs');
 const { createDatabase } = require('../lib/data/database.cjs');
@@ -349,12 +350,16 @@ const FINDING_QUERIES = [
   'offset=1&limit=2',
 ];
 
+/** The sync as the web gateway makes it: it asks a worker over the private transport. */
+const gatewaySync = options =>
+  createLibrarySync({ fetchJson: workerJson, fetchBinary: workerFetch, ...options });
+
 function libraryScenarios(create) {
   it('Scenario: Given a running worker with two reports and an AVIT review, when the gateway syncs it, then both reports are published once and the AVIT review never is', async t => {
     const library = await create(t);
     const workers = runningWorkers();
     const logs = [];
-    const sync = createLibrarySync({ library, workers, log: line => logs.push(line) });
+    const sync = gatewaySync({ library, workers, log: line => logs.push(line) });
     t.after(() => sync.close());
     const first = await sync.syncMember(ALICE.id, ALICE, { force: true });
     assert.deepEqual(first, { published: 2, unchanged: 0, refused: 0, failed: 0, deferred: 0 });
@@ -378,7 +383,7 @@ function libraryScenarios(create) {
 
   it("Scenario: Given the synced library, when the owner lists reports, findings and facets, then each answer is the worker's own answer with the owner stamped", async t => {
     const library = await create(t);
-    const sync = createLibrarySync({ library, workers: runningWorkers(), log: () => {} });
+    const sync = gatewaySync({ library, workers: runningWorkers(), log: () => {} });
     t.after(() => sync.close());
     await sync.syncMember(ALICE.id, ALICE, { force: true });
     for (const search of REPORT_QUERIES) {
@@ -417,7 +422,7 @@ function libraryScenarios(create) {
 
   it('Scenario: Given the synced library, when the scan-import report is listed, then it carries the ISST upload that succeeded in the worker', async t => {
     const library = await create(t);
-    const sync = createLibrarySync({ library, workers: runningWorkers(), log: () => {} });
+    const sync = gatewaySync({ library, workers: runningWorkers(), log: () => {} });
     t.after(() => sync.close());
     await sync.syncMember(ALICE.id, ALICE, { force: true });
     const { reports } = await library.list(
@@ -448,7 +453,7 @@ function libraryScenarios(create) {
 
   it("Scenario: Given the synced library, when another member of the company lists and reads, then the reports are someone else's and open from the library copy", async t => {
     const library = await create(t);
-    const sync = createLibrarySync({ library, workers: runningWorkers(), log: () => {} });
+    const sync = gatewaySync({ library, workers: runningWorkers(), log: () => {} });
     t.after(() => sync.close());
     await sync.syncMember(ALICE.id, ALICE, { force: true });
     const own = await library.list(SCOPE, ALICE.id, model.parseReportFilters({}));
@@ -519,7 +524,7 @@ function libraryScenarios(create) {
 
   it("Scenario: Given the synced library, when each file is downloaded, then the bytes, the type and the file name are the worker's", async t => {
     const library = await create(t);
-    const sync = createLibrarySync({ library, workers: runningWorkers(), log: () => {} });
+    const sync = gatewaySync({ library, workers: runningWorkers(), log: () => {} });
     t.after(() => sync.close());
     await sync.syncMember(ALICE.id, ALICE, { force: true });
     for (const id of [worker.threatModel.id, worker.scanReportId]) {

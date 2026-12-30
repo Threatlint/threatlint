@@ -11,6 +11,7 @@ const { createConversations } = require('../lib/chat.cjs');
 const { createTwoShellFleet, COLLECTION_SCHEMA } = require('../lib/two-shell-fleet.cjs');
 const { createStore } = require('../lib/store.cjs');
 const { loadPatched } = require('./helpers/patched-module.cjs');
+const { until } = require('./helpers/wait.cjs');
 
 const LIB = path.join(__dirname, '..', 'lib');
 
@@ -138,11 +139,8 @@ describe('Feature: a failed model run never shows the key it was given', () => {
     });
     t.after(() => fleet.close());
     const { id } = await fleet.start({ ...REQUEST, connections: [{ connectionId: 'github-1' }] });
-    let job = fleet.get(id);
-    for (let round = 0; round < 2000 && job.status === 'running'; round++) {
-      await new Promise(resolve => setImmediate(resolve));
-      job = fleet.get(id);
-    }
+    await until(() => fleet.get(id).status !== 'running', 'the review to settle');
+    const job = fleet.get(id);
     assert.equal(job.status, 'failed');
     assert.deepEqual(calls[0], { provider: 'gemini', key: ENV_KEY });
     assert.equal(job.analysis.error, REDACTED);

@@ -38,8 +38,10 @@ const {
   registerModelQuestionRoutes,
 } = require('./lib/routes/organization-model.cjs');
 const { registerUiPreferenceRoutes } = require('./lib/routes/ui-preferences.cjs');
+const { createSourceService } = require('./lib/source-service.cjs');
 const { registerSourceRoutes } = require('./lib/routes/sources.cjs');
-const { registerRuntimeRoutes, createRuntimeHistory } = require('./lib/routes/runtime.cjs');
+const { createRuntimeHistory } = require('./lib/runtime-history.cjs');
+const { registerRuntimeRoutes } = require('./lib/routes/runtime.cjs');
 const { registerInsightRoutes } = require('./lib/routes/insights.cjs');
 const {
   registerMetricsRoutes,
@@ -70,6 +72,7 @@ const {
 } = require('./lib/routes/design-inputs.cjs');
 const { createScannerBatch } = require('./lib/scanner-batch.cjs');
 const { registerScannerRoutes } = require('./lib/routes/scanners.cjs');
+const { createConnectionRegistries } = require('./lib/connection-registries.cjs');
 const { registerManagementRoutes } = require('./lib/routes/management.cjs');
 const {
   registerOrganizationIntegrationRoutes,
@@ -85,7 +88,6 @@ const {
   azureOrganizations,
   handedInputs,
   handoffFor,
-  NO_HANDOFF,
 } = require('./lib/scm-handoff.cjs');
 const { privateHostsAllowed } = require('./lib/pinned-https.cjs');
 const { sealSecretsAtStart } = require('./lib/seal-at-start.cjs');
@@ -373,8 +375,10 @@ function createWorkbench(options = {}) {
     });
   }
   const issueTrackers = require('./lib/ticket-ingestion.cjs');
-  // The Integrations registry (routes/management.cjs), registered below; read only when a request runs.
-  let management = null;
+  // The Integrations registry of this computer, which routes/management.cjs changes. Ask it only while a request
+  // runs, never while this Workbench is made: the first question opens it (connection-registries.cjs).
+  const registries = createConnectionRegistries();
+  const ownConnections = () => registries.at(store.directory);
   // The source-control hand-off of each CLI run that reaches a repository (scm-handoff.cjs): a local
   // Workbench resolves its own Integrations rows for every run, minting Entra and GitHub App tokens in this
   // process; a profile worker uses the rows the gateway resolved and handed over (gateway-rows.cjs).
@@ -391,8 +395,7 @@ function createWorkbench(options = {}) {
         );
         return scmHandoff(opened, { resolve: row => activationInput(row, auth), only: true });
       }
-      if (!management) return NO_HANDOFF;
-      return scmHandoff((await management.storeFor({})).liveConnections(), {
+      return scmHandoff(ownConnections().liveConnections(), {
         resolve: row => activationInput(row, auth),
       });
     });
@@ -401,9 +404,7 @@ function createWorkbench(options = {}) {
     if (gateway) return azureOrganizations(gateway.scm().map(row => ({ ...row, kind: 'scm' })));
     const rows = await organizationRows({ kind: 'scm' });
     if (rows) return azureOrganizations(rows) ?? [];
-    return management
-      ? azureOrganizations((await management.storeFor({})).liveConnections())
-      : null;
+    return azureOrganizations(ownConnections().liveConnections());
   };
   const runIntegrations = { ...options.integrations, scmCredentials, sourceOrganizations };
   const scannerBatch = createScannerBatch({
@@ -529,15 +530,18 @@ function createWorkbench(options = {}) {
   registerModelPreferenceRoutes(app, { store });
   registerOrganizationModelRoutes(app, { organizationModel });
   registerUiPreferenceRoutes(app, { store });
-  // The local Integrations rows the source routes connect from, or null while they are unknown: the registry
-  // loads on its first request, and a profile worker's rows stay with the gateway. Only an array lets the
-  // source routes disconnect the session of a row that is gone.
+  // The local Integrations rows the source service connects from, or null while they are unknown: the registry
+  // cannot be opened, or this is a profile worker, whose rows stay with the gateway. Only an array lets the
+  // source service disconnect the session of a row that is gone.
   const managedSources = () => {
-    if (gateway || !management) return null;
-    void management.storeFor({}).catch(() => {});
-    return management.stores.get(store.directory || 'memory')?.liveConnections() || null;
+    if (gateway) return null;
+    try {
+      return ownConnections().liveConnections();
+    } catch {
+      return null;
+    }
   };
-  const sources = registerSourceRoutes(app, {
+  const sources = createSourceService({
     store: shownStore,
     scm,
     activateSavedSource,
@@ -551,23 +555,24 @@ function createWorkbench(options = {}) {
       if (gateway) return handedInputs(gateway.scm(), provider);
       const rows =
         (await organizationRows({ kind: 'scm', purpose: 'checkout', work: started })) ??
-        (await management.storeFor({})).liveConnections();
+        ownConnections().liveConnections();
       return checkoutInputs(rows, provider, activationAuth(network));
     },
     organizationName: id =>
       shared?.status().organization?.list.find(item => item.id === id)?.name ?? null,
   });
+  registerSourceRoutes(app, { sources });
   registerRuntimeRoutes(app, { runtime, history });
-  // Ticket triage and Metrics use the encrypted Integrations connections (routes/management.cjs,
-  // registered below). A profile worker cannot read its organization's registry, which the gateway
-  // keeps: before each request that may need a tracker, the gateway hands the worker the rows triage and
-  // Metrics use (gateway-rows.cjs). A legacy tracker-<id>.json is still read when there is no row.
+  // Ticket triage and Metrics use the encrypted Integrations connections. A profile worker cannot
+  // read its organization's registry, which the gateway keeps: before each request that may need a
+  // tracker, the gateway hands the worker the rows triage and Metrics use (gateway-rows.cjs). A legacy
+  // tracker-<id>.json is still read when there is no row.
   const trackerConnections = async ({ provider, work: started } = {}) => {
     if (gateway) return gateway.trackers();
     const asked = { kind: 'tracker', provider, purpose: 'tickets', work: started };
     const rows = await organizationRows(asked);
     if (rows) return rows;
-    return management ? (await management.storeFor({})).state.connections : [];
+    return ownConnections().state.connections;
   };
   registerInsightRoutes(app, {
     conversations,
@@ -675,11 +680,12 @@ function createWorkbench(options = {}) {
   if (shared)
     registerOrganizationIntegrationRoutes(app, {
       configuration: shared.configuration,
-      localConnections: async () => (await management.storeFor({})).listConnections().length,
+      localConnections: async () => ownConnections().listConnections().length,
       activateSource: sources.activateShared,
       network,
     });
-  management = registerManagementRoutes(app, {
+  registerManagementRoutes(app, {
+    registries,
     directory: store.directory,
     reports: shownReports,
     binaryScans,

@@ -11,6 +11,8 @@
  * reaches the network. What the project itself refuses is in organizations-conformance.cjs.
  */
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { describe, it } = require('node:test');
 const { sealBinding } = require('../lib/organization-data/integration-providers.cjs');
 const { ALICE_GITHUB, OCTOCAT } = require('./helpers/supabase-auth-stub.cjs');
@@ -793,6 +795,15 @@ describe('Feature: this computer’s own connections while an organization is op
 
     await harness.api('/api/shared-library/sign-out', {});
     assert.deepEqual((await harness.api(BASE)).body, before);
+  });
+
+  it('Scenario: Given connections of this computer that cannot be read, when Acme is open, then its own are listed all the same, and how many are saved here is unknown', async t => {
+    const { harness, api, save } = await inAcme(t);
+    fs.writeFileSync(path.join(harness.storage, 'integration-management.json'), '{');
+    assert.equal((await save({})).status, 200);
+    const { status, body } = await api(BASE);
+    assert.equal(status, 200);
+    assert.deepEqual([body.connections.length, body.organization.localConnections], [1, null]);
   });
 
   it('Scenario: Given a page that shows another place than the one open, when it saves, then nothing is saved in either', async t => {

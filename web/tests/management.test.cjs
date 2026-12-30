@@ -8,6 +8,7 @@ const path = require('node:path');
 const express = require('express');
 const { createManagementStore } = require('../lib/integration-management.cjs');
 const trackers = require('../lib/issue-trackers.cjs');
+const { createConnectionRegistries } = require('../lib/connection-registries.cjs');
 const { registerManagementRoutes } = require('../lib/routes/management.cjs');
 const { parseReport } = require('../lib/reports.cjs');
 const { templateFinding } = require('./helpers/finding-review-template.cjs');
@@ -659,6 +660,20 @@ test('scope directories isolate credentials and tracked tickets', async t => {
   assert.equal(second.listConnections()[0].provider, 'azure-boards');
   assert.throws(() => second.connection(first.listConnections()[0].id), /not found/);
   assert.equal(await service.storeFor({ scope: 'company-a' }), first);
+});
+
+test('the registries an app gives the routes hold what they save, and nothing is opened before the first question', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-registries-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const directory = path.join(root, 'own');
+  const registries = createConnectionRegistries();
+  const { call } = await createFixture(t, { directory, registries });
+  assert.equal(fs.existsSync(directory), false);
+  const { connection } = (await call('/connections', github)).body;
+  assert.equal(registries.at(directory).connection(connection.id).token, github.token);
+  // What the app reads and what the routes answer is one state, not two copies of a file.
+  registries.at(directory).upsert(jira);
+  assert.equal((await call('/connections')).body.connections.length, 2);
 });
 
 test('acknowledged closure survives failed readback and a restart, then same proof confirms FP without another mutation', async t => {

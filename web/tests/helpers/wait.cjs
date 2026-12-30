@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Polling waits for scenarios that hold the ServiceNow update lane. Shared by manual-writes and
- * scan-import-record-upload.
+ * Polling waits: until() by the clock, for work that ends when it ends, and holdLane() for scenarios that hold the
+ * ServiceNow update lane.
  */
 
 /** Waits, 5ms at a time, until condition() holds; fails naming `what` after 5 seconds. */

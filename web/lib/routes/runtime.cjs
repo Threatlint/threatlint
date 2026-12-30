@@ -4,38 +4,7 @@
 
 const { handle } = require('../http.cjs');
 
-const HISTORY_LIMIT = 25;
 const EXPORT_FORMATS = ['json', 'md', 'html'];
-
-function createRuntimeHistory(runtime) {
-  const ids = [];
-  const snapshot = id => {
-    try {
-      return runtime.get(id);
-    } catch {
-      return null;
-    }
-  };
-  return {
-    add(id) {
-      ids.push(id);
-      if (ids.length > HISTORY_LIMIT) ids.shift();
-    },
-    summaries: () =>
-      ids
-        .map(snapshot)
-        .filter(Boolean)
-        .reverse()
-        .map(scan => ({
-          id: scan.id,
-          status: scan.status,
-          target: scan.target,
-          startedAt: scan.startedAt,
-          findings: scan.findings.length,
-        })),
-    finished: () => ids.map(snapshot).filter(scan => scan && scan.status !== 'running'),
-  };
-}
 
 function registerRuntimeRoutes(app, { runtime, history }) {
   app.post(
@@ -87,4 +56,4 @@ function registerRuntimeRoutes(app, { runtime, history }) {
   );
 }
 
-module.exports = { registerRuntimeRoutes, createRuntimeHistory };
+module.exports = { registerRuntimeRoutes };
