@@ -1731,9 +1731,11 @@ given(
       await side.quotas(acme, {});
     }
     assert.deepEqual(await side.counts(), before);
-    // A full organization still takes a new version of what is there, and another one's room is its own.
+    // A full organization still takes a smaller version of what is there, and another one's room is its own.
+    // Not one of the same size: a sealed text holds the time, and is a byte longer in some seconds.
     await side.quotas(acme, { bytes: 500 });
-    assert.equal((await octocat.publish(acme, report('r-1'))).body.status, 'published');
+    const smaller = report('r-1', { summary: '' });
+    assert.equal((await octocat.publish(acme, smaller)).body.status, 'published');
     const beta = await create(alice, 'Beta');
     await join(side, alice, beta, OCTOCAT);
     assert.equal((await octocat.publish(beta, next)).body.status, 'published');
