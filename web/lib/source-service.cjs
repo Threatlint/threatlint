@@ -225,6 +225,14 @@ function createSourceService({
       appFailure = failureReason(error, 'installation token could not be minted');
     }
   }
+  /** One connectApp() at a time; what it connected goes again when an organization was opened meanwhile. */
+  function appConnected() {
+    appConnecting ||= connectApp().finally(() => {
+      appConnecting = null;
+      dropUnused();
+    });
+    return appConnecting;
+  }
   // Why each saved source last failed. Reasons are fixed phrases chosen here, never provider or token text.
   const failureReasons = new Map();
   let appFailure = '';
@@ -398,11 +406,9 @@ function createSourceService({
     managedFailed = failed;
   }
   async function connectSaved() {
-    if (ownSources()) {
-      await connectApp();
-      await connectManaged();
-      await connectSavedTokens();
-    }
+    // Asked before each: an organization may be opened during any of them.
+    for (const connectOwn of [appConnected, connectManaged, connectSavedTokens])
+      if (ownSources()) await connectOwn();
     // Also when an organization was opened meanwhile.
     dropUnused();
   }
@@ -495,10 +501,7 @@ function createSourceService({
     }
     const previous = scm.list().find(item => item.id === id);
     if (previous && appConnection?.id === id) {
-      appConnecting ||= connectApp().finally(() => {
-        appConnecting = null;
-      });
-      await appConnecting;
+      await appConnected();
       if (!appConnection || appConnection.expiresAt <= Date.now())
         throw Object.assign(
           new HttpError(
@@ -540,7 +543,7 @@ function createSourceService({
   }
   async function reconnect({ provider } = {}) {
     if (provider !== 'github') throw new HttpError('Choose the saved GitHub App to reconnect.');
-    if (connecting) await connecting;
+    while (connecting || appConnecting) await Promise.all([connecting, appConnecting]);
     appFailedAt = 0;
     if (appConnection) appConnection.expiresAt = 0;
     githubApp.clearTokens?.();
