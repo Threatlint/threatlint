@@ -389,6 +389,8 @@ describe('Feature: a call of the project', () => {
     return {
       ...{ asked, end },
       list: n => as(n).rpc('threatlint_members', org),
+      clean: n =>
+        as(n).invoke('threatlint-report-files', { action: 'remove', organization: 'org_a' }),
       search: (n, options) =>
         as(n).rpc('threatlint_list_findings', { ...org, p: { q: 'x' } }, options),
       publish: n =>
@@ -432,6 +434,18 @@ describe('Feature: a call of the project', () => {
     await until(() => here.asked('report_state').length === 1, 'the other one');
     here.end('report_state');
     assert.equal((await Promise.all(calls)).length, 4);
+  });
+
+  it('Scenario: Given somebody whose two lists hang, when a third one has waited its time, then their own calls are the reason, and a file that is to be removed was asked for at once', async t => {
+    const here = held(t, { waitMs: 60 });
+    const calls = [here.list(0), here.list(0)];
+    await until(() => here.asked('members').length === 2, 'the lists');
+    const third = failed(here.list(0));
+    calls.push(here.clean(0));
+    await until(() => here.asked('report_file_ticket').length === 1, 'the clean-up');
+    assert.deepEqual(await third, ['unavailable', 'busy']);
+    for (const name of ['members', 'members', 'report_file_ticket']) here.end(name);
+    assert.equal((await Promise.all(calls)).length, 3);
   });
 
   it('Scenario: Given searches of one person that wait, when their readers go, then these are not asked, and a tenth search is refused only while eight wait', async t => {

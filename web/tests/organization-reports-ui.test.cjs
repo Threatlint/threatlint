@@ -165,6 +165,26 @@ describe('Feature: an answer for another organization is never shown as the open
     assert.doesNotMatch(page.node('report-list').textContent, /Checkout code review/);
   });
 
+  it('Scenario: Given a list that is still on its way, when it is asked for again, then the earlier request is dropped, and its end shows nothing', async () => {
+    const page = await open();
+    const since = page.requests.length;
+    page.live.route = ({ url, signal }) =>
+      asked(page, '/api/library/reports?', since).length === 1 && url.includes('/reports?')
+        ? new Promise((_resolve, reject) =>
+            signal.addEventListener('abort', () => reject(signal.reason)),
+          )
+        : undefined;
+    await press(page, 'refresh-reports');
+    await press(page, 'refresh-reports');
+    const requests = asked(page, '/api/library/reports?', since);
+    assert.deepEqual(
+      requests.map(({ signal }) => signal.aborted),
+      [true, false],
+    );
+    assert.equal(page.node('report-list').children.length, 2);
+    assert.doesNotMatch(page.node('report-list').textContent, /Could not load/);
+  });
+
   it('Scenario: Given the local server refuses an answer because the organization changed (409), when the status names another, then the page loads again; when it does not, its reason shows', async () => {
     const page = await open();
     page.live.route = request =>

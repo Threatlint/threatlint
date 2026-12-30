@@ -139,7 +139,7 @@ module.exports = [
   {
     // The Workbench shell modules take every page capability from env or from app.js's shell, so
     // no-undef proves each module's dependency list: no browser global but window (for its one
-    // registration, which ui-workbench-architecture checks) and CustomEvent, URL and Blob.
+    // registration, which ui-workbench-architecture checks) and CustomEvent, URL, Blob and AbortController.
     files: ['web/public/workbench-*.js', 'web/public/model-settings.js'],
     languageOptions: {
       globals: {
@@ -148,6 +148,7 @@ module.exports = [
         CustomEvent: 'readonly',
         URL: 'readonly',
         Blob: 'readonly',
+        AbortController: 'readonly',
       },
     },
   },

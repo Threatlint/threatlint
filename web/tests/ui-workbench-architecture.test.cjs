@@ -6,7 +6,7 @@
 // to the IIFE as its argument (app.js's own shape, so code moved out of app.js keeps the
 // indentation it had there) and the IIFE holds nothing but the registration. The factory takes
 // every page capability from env and every shell name from shell: the only global a module names
-// is window, once, for the registration, plus the DOM constructors CustomEvent, URL and Blob. A
+// is window, once, for the registration, plus the DOM constructors CustomEvent, URL, Blob and AbortController. A
 // module never exports itself to Node and never declares a name outside its IIFE (in a page that
 // would be a window global). index.html lists every module before /app.js, directly before it.
 
@@ -25,7 +25,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const PUBLIC = path.join(__dirname, '..', 'public');
 const MODULE = /^(?:workbench-([a-z]+(?:-[a-z]+)*)|(model-settings))\.js$/;
 /** The globals a module body may name besides window (which only the registration names). */
-const DOM_GLOBALS = ['Blob', 'CustomEvent', 'URL'];
+const DOM_GLOBALS = ['AbortController', 'Blob', 'CustomEvent', 'URL'];
 
 /** { namespace, factory } a module file must define. */
 const namesFor = file => {
@@ -307,7 +307,7 @@ describe('Feature: a Workbench shell module registers one frozen factory and nam
 
   it(
     'Scenario: Given the lint configuration, when it is resolved for a workbench module, then ' +
-      'every browser global is off except window, CustomEvent, URL and Blob',
+      'every browser global is off except window, CustomEvent, URL, Blob and AbortController',
     async () => {
       const eslint = new ESLint({ cwd: ROOT });
       const config = await eslint.calculateConfigForFile(path.join(PUBLIC, 'workbench-example.js'));

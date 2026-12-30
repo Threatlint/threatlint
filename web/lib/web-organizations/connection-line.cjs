@@ -11,7 +11,8 @@
  *     send(connection, entries)   answers each { question, resolve, reject } and gives the connection back.
  *                    There may be none: another connection was quicker. It never rejects
  *     waitMs         how long a question waits for its turn before it is refused with late(). That is for a
- *                    database that hangs: one that answers is through with everybody long before
+ *                    database that hangs: one that answers is through with everybody long before. Whoever
+ *                    waits only for calls of their own is refused with full()
  *     person, kind   whose question it is, and of which kind. Each kind of each person is a lane, and the lanes
  *                    take turns, so somebody with many questions waits for their own and nobody else does
  *     kinds          by name what holds for a kind: ofAll of it are asked at a time, ofOne of them for one
@@ -57,13 +58,15 @@ function createConnectionLine({
     return lanes.get(key) ?? { key, person, kind, limits, waiting: [], asked: 0 };
   }
 
-  function mayGo({ person, kind, limits, waiting, asked }) {
-    const { ofAll = Infinity, ofOne = Infinity, isApart = false } = limits;
+  /** Whether the person has as many asked as one person may, of this kind or of all. */
+  function waitsForOwn({ person, limits: { ofOne = Infinity, isApart = false }, asked }) {
+    return asked >= ofOne || (!isApart && (askedOfPerson.get(person) ?? 0) >= perPerson);
+  }
+
+  function mayGo(lane) {
+    const { ofAll = Infinity } = lane.limits;
     return (
-      waiting.length > 0 &&
-      asked < ofOne &&
-      (askedOfKind.get(kind) ?? 0) < ofAll &&
-      (isApart || (askedOfPerson.get(person) ?? 0) < perPerson)
+      lane.waiting.length > 0 && !waitsForOwn(lane) && (askedOfKind.get(lane.kind) ?? 0) < ofAll
     );
   }
 
@@ -151,7 +154,7 @@ function createConnectionLine({
         reject(why());
       }
       const drop = () => leave(dropped);
-      const timer = setTimeout(leave, waitMs, late);
+      const timer = setTimeout(() => leave(waitsForOwn(lane) ? full : late), waitMs);
       function stopWaiting() {
         clearTimeout(timer);
         signal?.removeEventListener('abort', drop);

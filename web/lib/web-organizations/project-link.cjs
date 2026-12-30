@@ -85,13 +85,14 @@ const TIMINGS = Object.freeze({
 });
 /** Connections: the login may have 20 (deploy/supabase/README.md). */
 const CONNECTIONS = Object.freeze({ work: 8, access: 2 });
-/** Of the work connections, how many one person's calls use at a time, without what opens a report. */
+/** Of the work connections, how many one person's calls use at a time, without what others wait for (isApart). */
 const PER_PERSON = 2;
 /**
  * The kinds of calls, as connection-line.cjs has them.
  *   search    opens every sealed text of the organization
  *   publish   records a report with all its findings
- *   sync      goes before and after a publish. The clean-up of files holds up an organization's publishes
+ *   sync      goes before a publish
+ *   clean     removes files that no report shows. The publishes of the organization wait for it
  *   open      is asked while the gateway holds one of the few places in which reports are opened for everybody
  *             (../gateway/held-answers.cjs), once at a time for a person in each kind of place. Nothing else of
  *             theirs may hold it up, or that place would be kept from the others
@@ -100,6 +101,7 @@ const KINDS = Object.freeze({
   search: { ofAll: 2, ofOne: 1, waiting: 8 },
   publish: { ofAll: 3, ofOne: 1, waiting: 100 },
   sync: { waiting: 100 },
+  clean: { ofOne: 1, waiting: 100, isApart: true },
   open: { ofOne: 2, waiting: 100, isApart: true },
   other: { waiting: 100 },
 });
@@ -230,10 +232,11 @@ function failureOf(error) {
   return databaseError(statusOf(state), { code: state, message });
 }
 
+const TICKETS = Object.freeze({ upload: 'sync', download: 'open', remove: 'clean' });
 /** The kind of a call. isHeld: its caller holds a place that all people share. */
 function kindOf(name, args, isHeld) {
   if (isHeld || name === 'get_report') return 'open';
-  if (name === 'report_file_ticket') return args.p_action === 'download' ? 'open' : 'sync';
+  if (name === 'report_file_ticket') return TICKETS[args.p_action] ?? 'other';
   if (name === 'my_versions') return 'sync';
   if (name === 'publish_report') return 'publish';
   return args.p?.q ? 'search' : 'other';
