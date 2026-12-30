@@ -132,10 +132,27 @@ function linkEntry(file) {
  * command waits, and calls update() when the command may write, such as in the update lane. update() resolves when
  * the command has ended, however it ended. Until then the signal stops the command, and the time it waits is not
  * counted; from then on the update finishes, with the time limit anew. When turn rejects, the command is stopped.
+ *
+ * `input` goes to the command on standard input. A string is followed by a newline. A Buffer is written as it is,
+ * with nothing added and never as text: it is the caller's own bytes, not copied here, and this function keeps no
+ * reference to it once it is handed to the pipe. A command that stops reading a Buffer early is not stopped for
+ * it: its exit code and what it printed say why.
+ *
+ * `maxOutput`, when given, bounds what the command may print on each of standard output and standard error, in
+ * characters: one that prints more is stopped, and what came after the bound is not kept.
  */
 function runCli(
   args,
-  { env = {}, signal, input, onStdout, turn, spawnImpl = spawn, timeoutMs = CLI_TIMEOUT_MS } = {},
+  {
+    env = {},
+    signal,
+    input,
+    onStdout,
+    turn,
+    maxOutput,
+    spawnImpl = spawn,
+    timeoutMs = CLI_TIMEOUT_MS,
+  } = {},
 ) {
   if (signal?.aborted)
     return Promise.reject(Object.assign(new Error('Run cancelled'), { name: 'AbortError' }));
@@ -179,7 +196,9 @@ function runCli(
     let stdout = '',
       stderr = '',
       line = '',
-      waiting = false;
+      waiting = false,
+      tooMuch = false;
+    const bytes = Buffer.isBuffer(input);
     const lifecycle = superviseChild(child, {
       signal,
       timeoutMs,
@@ -199,8 +218,17 @@ function runCli(
         () => {},
       );
     };
+    // Whether `printed` passed maxOutput: the command is then stopped, and nothing more of it is kept.
+    const over = printed => {
+      if (maxOutput === undefined || printed.length <= maxOutput) return false;
+      tooMuch = true;
+      lifecycle.stop(new Error('The Python workflow printed too much output'));
+      return true;
+    };
     child.stdout.on('data', chunk => {
+      if (tooMuch) return;
       stdout += chunk;
+      if (over(stdout)) return;
       onStdout?.(stdout);
       if (!turn || waiting) return;
       // Only the end is looked at, because the lines before it are one for each AVIT.
@@ -216,13 +244,20 @@ function runCli(
         );
     });
     child.stderr.on('data', chunk => {
+      if (tooMuch) return;
       stderr += chunk;
+      over(stderr);
     });
-    child.stdin.on?.('error', () =>
-      lifecycle.stop(new Error('The Python workflow could not receive its input')),
-    );
+    child.stdin.on?.('error', () => {
+      // A command that closed its input before all the bytes were written (EPIPE) says why as it ends.
+      if (bytes) return;
+      lifecycle.stop(new Error('The Python workflow could not receive its input'));
+    });
     // A secret such as a PAT goes to the CLI on stdin, never in argv.
-    if (input !== undefined) child.stdin.end(`${input}\n`);
+    if (bytes) child.stdin.end(input);
+    else if (input !== undefined) child.stdin.end(`${input}\n`);
+    // The pipe holds the bytes until the command has read them; nothing here does after that.
+    input = undefined;
   });
   return running;
 }

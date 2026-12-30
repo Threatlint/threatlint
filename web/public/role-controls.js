@@ -15,6 +15,8 @@
       'add-design-inputs',
       'start-run',
       'security-scan-start',
+      'binary-choose',
+      'binary-scan-start',
       'twoshell-start',
       'chain-submit',
       'scm-add-connection',

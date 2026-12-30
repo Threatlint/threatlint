@@ -77,6 +77,9 @@ const ROUTES = {
     GET /api/triage/scanner-tuning
     GET /api/security-scanner/scans
     GET /api/security-scanner/scans/:id
+    GET /api/binary-scans
+    GET /api/binary-scans/:id
+    GET /api/binary-scans/:id/export
     GET /api/detect-xshell/scans
     GET /api/detect-2shell/scans
     GET /api/detect-xshell/scans/:id
@@ -185,6 +188,10 @@ const ROUTES = {
     POST /api/security-scanner/scans/:id/cancel +
     POST /api/security-scanner/scans/:id/fixes *
     POST /api/security-scanner/fixes/:id/apply
+    POST /api/binary-scans
+    POST /api/binary-scans/:id/cancel +
+    POST /api/binary-scans/:id/retry
+    DELETE /api/binary-scans/:id +
     POST /api/detect-xshell/scans *
     POST /api/detect-2shell/scans *
     POST /api/detect-xshell/scans/:id/cancel +
@@ -206,6 +213,7 @@ const ROUTES = {
     POST /api/management/findings/pull *
     POST /api/management/findings/import *
     POST /api/management/findings/create *
+    POST /api/management/findings/create-from-binary-scan *
     POST /api/management/findings/sync *
     POST /api/management/findings/:id/close *
   `,

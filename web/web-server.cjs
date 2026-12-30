@@ -49,6 +49,7 @@ const { createGitHubNames } = require('./lib/web-organizations/github-number.cjs
 const { createModuleSets } = require('./lib/web-organizations/module-sets.cjs');
 const { createUsersConfig, createSupabaseUsers } = require('./lib/supabase-users.cjs');
 const { createWorkerProxy } = require('./lib/gateway/worker-proxy.cjs');
+const { createUploadDeadline } = require('./lib/upload-deadline.cjs');
 const { webOrigin, originAllowed } = require('./lib/gateway/origin-policy.cjs');
 const { requestPath, withoutParameter } = require('./lib/gateway/request-path.cjs');
 const { registerPageFiles, registerPageShell } = require('./lib/routes/page-files.cjs');
@@ -383,15 +384,16 @@ function createWebApp(options = {}) {
   app.disable('x-powered-by');
   const server = http.createServer(app);
   server.headersTimeout = 15_000;
+  // A binary of 100 MB may take longer to arrive than the server gives every other request.
+  const uploads = createUploadDeadline(server);
   // Every open connection, for close(): the HTTP server forgets one that asks for an upgrade.
   const sockets = new Set();
   server.on('connection', socket => {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
   });
-  const { limit, admitSignIn } = createRateLimiter({
-    trustProxy: options.trustProxy ?? process.env.THREATLINT_WEB_TRUST_PROXY === '1',
-  });
+  const trustProxy = options.trustProxy ?? process.env.THREATLINT_WEB_TRUST_PROXY === '1';
+  const { limit, admitSignIn } = createRateLimiter({ trustProxy });
   let closing = false;
   // live-sessions.cjs and account-routes.cjs read the flag through this function, never a copy.
   const isClosing = () => closing;
@@ -626,6 +628,8 @@ function createWebApp(options = {}) {
     trackTunnel,
     allowed,
     origin,
+    uploads,
+    behindProxy: trustProxy,
     securityHeaders: { ...securityHeaders, ...transportSecurity },
     // Review and scanner sets started from the page arrive over the WebSocket, which skips the
     // management middleware: the worker is handed the organization's source-control connections first.

@@ -289,6 +289,7 @@
       designreviews: 'Design & threats',
       specialistreviews: 'Specialist reviews',
       security: 'Security scanner',
+      binary: 'Scan a binary',
       twoshell: '*-Shell exposure',
       intelligence: 'Repository risk',
       management: 'Issue management',
@@ -331,7 +332,7 @@
       item.setAttribute('aria-current', item.dataset.view === name ? 'page' : 'false');
     }
     // Sidekick capabilities live on their own landing page now; keep the Sidekick nav item lit while inside one.
-    if (['sources', 'security'].includes(name))
+    if (['sources', 'security', 'binary'].includes(name))
       document.querySelector('[data-view="workbench"]')?.classList.add('active');
     if (name === 'intelligence')
       document.querySelector('[data-view="reports"]')?.classList.add('active');

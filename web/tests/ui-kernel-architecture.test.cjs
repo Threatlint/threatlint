@@ -636,6 +636,12 @@ const URL_SINKS = [
     "window.open('', 'threatlint-sign-in', 'width=400,height=600')",
     'an empty window, which the Auth0 SDK sends to the sign-in page',
   ],
+  ['binary-scan.js', 'link.href = window.ThreatlintProfile?.url?.(url) || url', SERVER_PATH],
+  [
+    'binary-scan.js',
+    'label.href = href',
+    "the ticket a finding was sent as: the kernel's checkedHttpsUrl",
+  ],
   [
     'codex-login.js',
     "$('codex-verification-url').href = url",

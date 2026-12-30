@@ -139,7 +139,11 @@ const EXCEPTIONS = [
   },
   {
     ...{ part: 'functions', only: 'web', step: 10 },
-    what: ['pull-tickets', 'import-tickets', 'create-ticket', 'sync-tickets', 'close-ticket'],
+    what: [
+      ...['pull-tickets', 'import-tickets', 'create-ticket', 'sync-tickets', 'close-ticket'],
+      // Opens a ticket as create-ticket does, from a binary analysis: it came with that route.
+      'create-ticket-from-binary-scan',
+    ],
     why: 'With an organization open the desktop app has no ticket inbox. That of the web app works with its own registry.',
   },
   {
@@ -194,7 +198,7 @@ const EXCEPTIONS = [
   },
 ];
 /** How many names EXCEPTIONS may have. A step lowers it; a change that raises it needs a reason. */
-const AT_MOST = 56;
+const AT_MOST = 57;
 
 /** Who asks. Alice is there twice: at last the owner of the library has suspended the organization. */
 const STATES = {

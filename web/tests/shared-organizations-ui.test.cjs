@@ -891,7 +891,13 @@ describe('Feature: the page says where results go, and asks nothing', () => {
       );
       places.push(id);
     }
-    assert.deepEqual(places.toSorted(), ['scanimport-start', 'start-run', 'twoshell-start']);
+    // A binary scan saves its report and posts its findings for the open organization by itself.
+    assert.deepEqual(places.toSorted(), [
+      'binary-scan-start',
+      'scanimport-start',
+      'start-run',
+      'twoshell-start',
+    ]);
     assert.deepEqual(
       starts.map(match => match[1]).toSorted(),
       [...places, ...LATER, ...OTHER].toSorted(),

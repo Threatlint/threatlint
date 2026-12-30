@@ -207,6 +207,9 @@ describe('Feature: what the page asks of the server fits the role and the open o
     for (const [file, start, length] of [
       ['app.js', "action: 'run_avit_batch'", 200],
       ['app.js', "action: 'retry_avit_writeback'", 200],
+      // The upload names it in its address, beside the file's name: its body is the file.
+      ['binary-scan.js', 'const named = new URLSearchParams({', 200],
+      ['binary-scan.js', 'request(`${scanPath(id)}/retry`, {', 200],
       ['chat.js', "action: 'chat',", 200],
       ['runtime-scan.js', "api('/api/runtime/scans', {", 200],
       ['security-platform.js', "request('/api/security-scanner/scans', {", 200],

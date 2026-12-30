@@ -119,6 +119,10 @@ The virtual environment is not active in this terminal. Run `cd threatlint`, the
 
 **Not applicable** means the repository is not detected as an Android or iOS app; the card says which file is missing. **Unavailable** means mobsfscan is not installed: run `python3 -m pip install mobsfscan`, then restart Threatlint. See [Scan mobile apps with MobSF](mobsf.md).
 
+## A binary is refused, or its scan is partial
+
+**Scan a binary** reads ELF, PE and Mach-O files and ZIP-based packages of up to 100 MB, judged by their content and not by their name. **Partial** means a part was left out, for example a packed file or a package inside a package; the coverage notes say which. Files of a package that are no binaries do not make a scan partial. A partial scan is still saved: its report is in **Findings** and its findings are posted. If saving failed, the scan page says why and shows **Retry**. The binary itself is never stored. On the hosted web app, "This server is not set up for binary uploads yet." means that the web server in front of it lacks its block for binary uploads; its operator applies [Binary uploads](web-vps-deployment.md#binary-uploads). See [Scan a compiled binary](binary-analysis.md#troubleshooting).
+
 ## The OWASP ABAP scan fails
 
 Point `--scanner` at the folder that contains the scanner's `main.py`, and install its requirements into the Python you use (`--python`). See [OWASP ABAP Code Scanner](integrations/owasp-abap.md#troubleshooting).

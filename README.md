@@ -186,6 +186,7 @@ For Codex, local models, cloud providers, and client-specific setup, use the
 | Your question | Start here | The useful outcome |
 | --- | --- | --- |
 | "Where should I start securing this code?" | Guided mode → Security scanner | Ranked findings, visible coverage, supported fixes and a rescan |
+| "What is inside this binary I was handed?" | Review code → Scan a binary, or `threatlint binary-scan` | Missing hardening, risky imports, embedded secrets and end-of-life components, with no source needed. Up to 100 MB; the binary is never stored, and its bytes are overwritten with zeros when the scan ends. In the Workbench the report is saved and the findings are posted automatically, with PDF, SARIF or JSON on demand |
 | "What are my scanners missing?" | `threatlint code-scan` | Model-reported, quote-checked findings added to your scanner results, with pass agreement |
 | "Could these findings combine?" | Repository risk → reviewed chain | A causal path with final impact, difficulty, evidence and preserved individual decisions |
 | "Are we improving?" | Metrics → repository progress | Historical observations, verified remediation and coverage context |
@@ -286,6 +287,7 @@ engineering handoff without overstating what was verified.
 | Install for Claude, Copilot, Codex, or terminal use | [Setup](docs/setup.md) |
 | Review code visually or inspect authorized runtime evidence | [Workbench](docs/workbench.md) |
 | Add non-deterministic, model-driven findings to your existing scanners | [Code scanning](docs/code-scanning.md) |
+| Check a compiled ELF, PE or Mach-O file, or a JAR, APK or IPA, without its source | [Binary analysis](docs/binary-analysis.md) |
 | Collect an SBOM (CycloneDX or SPDX) or an AIBOM of models, AI services and MCP servers, stored in any folder | [SBOM and AIBOM](docs/bom.md) |
 | Choose one of the 26 specialists | [Agent guide](docs/agents.md) |
 | Learn AI, agentic workflows, parallelism, and AppSec through practical exercises | [Learning path](docs/learning.md) |
