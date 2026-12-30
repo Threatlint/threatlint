@@ -191,6 +191,7 @@ function createSourceService({
     );
     return imported ? null : { config, ...endpoints };
   }
+  /** Connects the App or renews its session's token; a session never outlives the App, host included, it was for. */
   async function connectApp() {
     const saved = cliApp();
     if (!saved) {
@@ -198,14 +199,17 @@ function createSourceService({
       return;
     }
     const { config, kind, apiUrl } = saved;
-    const live = appConnection && scm.list().some(item => item.id === appConnection.id);
-    if (live && appConnection.expiresAt - 5 * 60_000 > Date.now()) return;
+    const app = JSON.stringify([apiUrl, config.appId, config.installationId]);
+    if (appConnection && appConnection.app !== app) dropAppConnection();
+    const current = appConnection;
+    const live = current && scm.list().some(item => item.id === current.id);
+    if (live && current.expiresAt - 5 * 60_000 > Date.now()) return;
     if (Date.now() - appFailedAt < SAVED_RETRY_MS) return;
     try {
       const { token, expiresAt } = await githubApp.installationToken(config);
       const preserving = live && typeof scm.refreshCredential === 'function';
       const connected = preserving
-        ? await scm.refreshCredential(appConnection.id, { token })
+        ? await scm.refreshCredential(current.id, { token })
         : await scm.connect({
             provider: APP_PROVIDERS[kind],
             token,
@@ -213,7 +217,7 @@ function createSourceService({
             ...(kind === 'github' ? {} : { baseUrl: apiUrl }),
           });
       if (appConnection && !preserving) scm.disconnect(appConnection.id);
-      appConnection = { id: connected.id, expiresAt };
+      appConnection = { id: connected.id, app, expiresAt };
       appFailedAt = 0;
       appFailure = '';
     } catch (error) {

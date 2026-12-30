@@ -317,6 +317,7 @@ describe('Workbench Sources with the GitHub App the CLI saved', () => {
         const item = connected.find(entry => entry.id === id && !entry.closed);
         assert.ok(item);
         item.token = token;
+        item.renewed = (item.renewed || 0) + 1;
         return { id };
       },
       checkout: async () => {
@@ -434,6 +435,35 @@ describe('Workbench Sources with the GitHub App the CLI saved', () => {
       400,
     );
   });
+
+  for (const { apiUrl, provider, asked, ask } of [
+    {
+      apiUrl: 'https://api.example.ghe.com',
+      provider: 'github-enterprise-cloud',
+      asked: 'listed',
+      ask: () => call('GET', '/api/scm/connections'),
+    },
+    {
+      apiUrl: CONFIG.apiUrl,
+      provider: 'github',
+      asked: 'reconnected',
+      ask: () => call('POST', '/api/scm/reconnect', { provider: 'github' }),
+    },
+  ])
+    it(`Scenario: Given a session of the App, when the CLI saves the App of ${new URL(apiUrl).host} and sources are ${asked}, then the old session ends without a new token and that host gets its own`, async () => {
+      const old = connected.find(item => !item.closed);
+      const renewed = old.renewed;
+      fs.writeFileSync(configPath(), JSON.stringify({ ...CONFIG, apiUrl }), { mode: 0o600 });
+      const result = await ask();
+      assert.equal(result.status, 200, result.text);
+      const [live, ...more] = connected.filter(item => !item.closed);
+      assert.deepEqual([old.closed, old.renewed, more], [true, renewed, []]);
+      assert.deepEqual(
+        [live.provider, live.baseUrl],
+        [provider, provider === 'github' ? undefined : apiUrl],
+      );
+      assertNoSecrets(result.text);
+    });
 
   it('Scenario: Given the CLI removed its App, when sources are listed, then the App connection is closed and the Workbench has no settings route for it', async () => {
     fs.rmSync(configPath());
