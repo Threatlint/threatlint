@@ -58,6 +58,19 @@ describe('Feature: a saved or provided ServiceNow secret goes only where it belo
     assert.equal(fileText(), before);
   });
 
+  it('Scenario: Given a masked save for the saved instance has begun, when another save puts a new instance and its secret into the file, then the first is refused and that secret is sent nowhere', async () => {
+    saveOwn('first');
+    const masked = settings.saveServiceNow({
+      instance: instanceOf('first'),
+      clientId: 'client-id',
+    });
+    saveOwn('second');
+    const second = fileText();
+    await assert.rejects(masked, { status: 400, message: /^Enter the client secret again/ });
+    assert.deepEqual(sent, []);
+    assert.equal(fileText(), second);
+  });
+
   for (const { pinned, to } of [
     { pinned: instanceOf('corp'), to: 'another instance' },
     { pinned: 'https://not-servicenow.example', to: 'an instance, but the pin is none' },

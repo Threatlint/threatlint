@@ -50,14 +50,15 @@ function createServiceSettings({ integrations }) {
     serviceNow: () => threatlintConfig.publicServiceNow(),
     /** Saves the instance, client ID and secret once the instance has issued a token for them; an empty body clears. */
     async saveServiceNow(body) {
-      // Only the file's own secret is kept: a secret from the environment is used, never written.
-      // The saved secret is opened only when it is kept or when it decides a refusal.
-      const saved = threatlintConfig.readServiceNow({ environment: false, secret: false });
-      const savedSecret = () =>
-        threatlintConfig.readServiceNow({ environment: false }).clientSecret;
       const instance = body.instance ? servicenow.validateInstanceUrl(body.instance) : '';
       const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
       const sent = await secretFromBody(body, 'clientSecret', secrets);
+      // Only the file's own secret is kept: a secret from the environment is used, never written.
+      // The saved secret is opened only when it is kept or when it decides a refusal. No await may come between the
+      // two reads: another save could change the file, and its secret would go to this instance.
+      const saved = threatlintConfig.readServiceNow({ environment: false, secret: false });
+      const savedSecret = () =>
+        threatlintConfig.readServiceNow({ environment: false }).clientSecret;
       // An omitted secret keeps the saved one, so the masked field can be left untouched, but only for
       // the instance it was saved for: a new instance needs the secret again, so a saved secret is never
       // sent somewhere new. A secret from the environment belongs to THREATLINT_SNOW_INSTANCE: it is
