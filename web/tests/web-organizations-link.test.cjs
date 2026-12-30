@@ -367,12 +367,11 @@ describe('Feature: a call of the project', () => {
   });
 
   /** A link whose calls wait for end(name), which answers the oldest one of that name. asked() counts by name. */
-  function held(t, timings) {
+  function held(t) {
     const open = [];
     // The only lists of findings here are searches.
     const nameOf = ({ text }) => /gw_(\w+)/.exec(text)[1].replace('list_findings', 'search');
     const { link } = linked(t, {
-      ...{ timings },
       answer: query =>
         new Promise(resolve => open.push({ name: nameOf(query), actor: query.values[0], resolve })),
     });
@@ -436,16 +435,17 @@ describe('Feature: a call of the project', () => {
     assert.equal((await Promise.all(calls)).length, 4);
   });
 
-  it('Scenario: Given somebody whose two lists hang, when a third one has waited its time, then their own calls are the reason, and a file that is to be removed was asked for at once', async t => {
-    const here = held(t, { waitMs: 60 });
+  it('Scenario: Given somebody whose lists take all they may, when they delete a report, then the clean-up of its files is asked for at once', async t => {
+    const here = held(t);
     const calls = [here.list(0), here.list(0)];
     await until(() => here.asked('members').length === 2, 'the lists');
-    const third = failed(here.list(0));
-    calls.push(here.clean(0));
+    calls.push(here.list(0), here.clean(0));
     await until(() => here.asked('report_file_ticket').length === 1, 'the clean-up');
-    assert.deepEqual(await third, ['unavailable', 'busy']);
-    for (const name of ['members', 'members', 'report_file_ticket']) here.end(name);
-    assert.equal((await Promise.all(calls)).length, 3);
+    assert.equal(here.asked('members').length, 2);
+    for (const name of ['report_file_ticket', 'members', 'members']) here.end(name);
+    await until(() => here.asked('members').length === 1, 'the third list');
+    here.end('members');
+    assert.equal((await Promise.all(calls)).length, 4);
   });
 
   it('Scenario: Given searches of one person that wait, when their readers go, then these are not asked, and a tenth search is refused only while eight wait', async t => {
