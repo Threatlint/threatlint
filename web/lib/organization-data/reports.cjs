@@ -17,13 +17,15 @@
  *     origin      this installation: a row's local reference is kept only for the one that made it
  *     mayPublish  () => boolean: whether this very place may still be published to. Only upsert asks it.
  *                 It answers at once: a promise counts as no
- *     call(name, args, { sending, quiet })   a function of the project as that person, named without
+ *     call(name, args, { sending, quiet, isHeld })   a function of the project as that person, named without
  *                 its prefix ('list_reports')
  *       sending(request)   runs request() and answers what it does: called each time the request is
  *                 ready to go out. When it throws instead, nothing is sent and the call ends with that.
  *                 Only after a refusal that proves nothing was recorded (the desktop: 'unauthorized')
  *                 may a call go out again: the files of a publish are kept or removed by its last try
  *       quiet     a refusal of this call proves nothing about the person's membership
+ *       isHeld    it is asked while a file is opened. The web app holds something for that which all people
+ *                 share, so no other call of the person may hold this one up
  *     files       the files of the reports, each version's apart:
  *       put({ id, version, createdAt }, contents, sending)   stores all files of a version
  *                 ({ md, pdf, docx }, a Buffer each) and answers null, or 'unchanged' or 'deleted' when
@@ -316,10 +318,10 @@ function createOrganizationReports({
      * The same for whoever needs only the version, the title and the files: { row } or null. The project opens one
      * text for it and not every finding. One before migration 0015 answers the whole report.
      */
-    async function stateOf(id) {
+    async function stateOf(id, options) {
       if (!model.REPORT_ID.test(String(id))) return null;
       try {
-        const row = objectOf(await call('report_state', { p_id: id }));
+        const row = objectOf(await call('report_state', { p_id: id }, options));
         return row.id === id ? { row } : null;
       } catch (error) {
         if (error?.code !== 'PGRST202') throw error;
@@ -464,7 +466,7 @@ function createOrganizationReports({
     /** { content, contentType, filename } of a download, or null when the report has no such file. */
     async function artifact(id, format) {
       if (!model.FORMATS.includes(format)) return null;
-      const found = await withFile(id, format, stateOf);
+      const found = await withFile(id, format, each => stateOf(each, { isHeld: true }));
       if (!found) return null;
       if (!found.bytes)
         throw coded(

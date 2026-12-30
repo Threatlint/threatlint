@@ -3,25 +3,21 @@
 /**
  * Feature: what the web app takes care of when many people use the reports of organizations at once, which
  * no single request shows: a clean-up of files never runs beside a publish of the same organization
- * (lib/web-organizations/report-files.cjs), and publishes, searches and opened reports leave connections to the
- * project for everybody else (lib/gateway/organization-reports.cjs). The project is made by hand. The way through
+ * (lib/web-organizations/report-files.cjs), and the library says what the line in front of the project has to know
+ * (lib/gateway/organization-reports.cjs). That line itself is in web-organizations-link.test.cjs. The project is
+ * made by hand. The way through
  * the whole gateway is gateway-organization-reports.test.cjs, and files that nobody takes are in
  * held-answers.test.cjs.
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const { createOrganizationPlaces } = require('../lib/gateway/organization-place.cjs');
 const { createOrganizationLibrary } = require('../lib/gateway/organization-reports.cjs');
 const { createReportFiles } = require('../lib/web-organizations/report-files.cjs');
 const { SupabaseError } = require('../lib/shared-library/client.cjs');
-const { organizationFailure } = require('../lib/shared-library/organizations.cjs');
-const {
-  publishedReport,
-  files,
-  reportId,
-  NO_REPORT_FILTERS,
-} = require('./helpers/library-conformance.cjs');
-const { until, quiet } = require('./helpers/organization-library.cjs');
+const { files, NO_REPORT_FILTERS } = require('./helpers/library-conformance.cjs');
+const { until } = require('./helpers/organization-library.cjs');
 
 const [ACME, BETA] = ['org_acme', 'org_beta'];
 const [ALICE, BOB] = ['1000001', '1000002'];
@@ -78,13 +74,17 @@ describe('Feature: the files of an organization’s reports in the web app', () 
     assert.equal(await first, 'published');
     assert.deepEqual(here.asked, [`remove ${ACME} ${BOB}`]);
 
-    const next = here.whilePublishing(ACME, async () => here.waiting(`remove ${ACME} ${BOB}`));
+    let endNext;
+    const next = here.whilePublishing(ACME, () => new Promise(resolve => (endNext = resolve)));
     assert.equal(await here.whilePublishing(BETA, async () => 'there'), 'there');
     await here.of(ACME).clear();
     here.fail(`remove ${ACME} ${BOB}`, new SupabaseError('unavailable', 'timeout', 'secret'));
+    await until(() => endNext, 'the publish that waited, before the next clean-up');
+    assert.equal(here.asked.length, 1);
+    endNext('after it');
+    assert.equal(await next, 'after it');
     await until(() => here.asked.length === 2, 'the clean-up that was asked for meanwhile');
     here.answer(`remove ${ACME} ${ALICE}`, { removed: 1 });
-    assert.equal(await next, 0, 'no clean-up runs while it publishes');
     assert.equal(here.logs.length, 1);
     assert.match(here.logs[0], /timeout/);
     assert.doesNotMatch(here.logs[0], /secret/);
@@ -118,110 +118,54 @@ describe('Feature: the files of an organization’s reports in the web app', () 
     });
 });
 
-describe('Feature: many people in the libraries of organizations at once', () => {
-  /** The library over a project whose calls wait: people are profiles, each with their own number. */
-  function over(options) {
-    const { ask, ...rest } = questions();
+describe('Feature: what the library of an organization asks the project for', () => {
+  /** The library over a project that answers with answer(name, options). */
+  function over(answer) {
+    const [asked, logs] = [[], []];
+    const { toldOf } = createOrganizationPlaces({ link: null, membership: null });
     const places = {
-      placeOf: async ({ id, company }) => ({
-        number: id,
-        id: company.organizationId,
-        name: 'Acme',
-      }),
-      rpc: (_place, name, { p, p_id: id } = {}) =>
-        ask([name, p?.q ?? id].filter(Boolean).join(' ')),
-      toldOf: (error, name) => organizationFailure(error, { name }),
+      ...{ toldOf, placeOf: async () => ({ number: ALICE, id: ACME, name: 'Acme' }) },
+      async rpc(_place, name, _args, options) {
+        asked.push([name, options.isHeld ?? false, options.signal ?? null]);
+        return answer(name);
+      },
     };
-    const reportFiles = {
-      filesOf: () => ({ put: async () => null, clear: async () => {}, get: async () => null }),
-      whilePublishing: (_org, work) => work(),
-    };
+    const reportFiles = { filesOf: () => ({ get: async () => null }) };
     const library = createOrganizationLibrary({
-      ...{ places, reportFiles, mayPublish: async () => true, log() {}, ...options },
+      ...{ places, reportFiles, mayPublish: async () => true, log: line => logs.push(line) },
     });
-    return { ...rest, library };
+    return { asked, logs, library };
   }
   const SCOPE = `org:${ACME}`;
-  const people = count => Array.from({ length: count }, () => crypto.randomUUID());
-  const search = q => ({ ...NO_REPORT_FILTERS, q });
-  const NONE = { total: 0, items: [] };
+  const PROFILE = crypto.randomUUID();
 
-  it('Scenario: Given ten people who publish at once, when the project takes its time, then three reports are on their way, somebody else reads meanwhile, and all ten arrive', async () => {
-    const { library, waiting, answer, asked } = over();
-    const publishing = people(10).map(id => {
-      const made = publishedReport({ id: reportId(), version: 'b'.repeat(24) });
-      return library.upsert(SCOPE, { id }, made, files());
+  it('Scenario: Given a file that is opened and a page that asks whether a report is there, when the project is asked, then only the first says that a place is held', async () => {
+    const { asked, library } = over(() => null);
+    assert.equal(await library.artifact(SCOPE, 'r-1', 'md', PROFILE), null);
+    assert.equal(await library.exists(SCOPE, 'r-1', PROFILE), false);
+    assert.deepEqual(asked, [
+      ['report_state', true, null],
+      ['report_state', false, null],
+    ]);
+  });
+
+  it('Scenario: Given lists whose reader may go, when they are asked for, then the project’s line knows when', async () => {
+    const { asked, library } = over(() => ({ total: 0, items: [] }));
+    const { signal } = new AbortController();
+    await library.list(SCOPE, PROFILE, NO_REPORT_FILTERS, { signal });
+    assert.deepEqual(asked, [['list_reports', false, signal]]);
+  });
+
+  for (const [code, status, lines] of [
+    ['busy', 429, 0],
+    ['dropped', 429, 0],
+    ['timeout', 503, 1],
+  ])
+    it(`Scenario: Given a call that ends with ${code}, when a person lists reports, then they get ${status}, and the log has ${lines} lines`, async () => {
+      const { logs, library } = over(() => {
+        throw new SupabaseError('unavailable', code, '');
+      });
+      const error = await library.list(SCOPE, PROFILE, NO_REPORT_FILTERS).catch(cause => cause);
+      assert.deepEqual([error.status, logs.length], [status, lines]);
     });
-    await until(() => waiting('publish_report') === 3, 'three publishes');
-    const reading = library.list(SCOPE, people(1)[0], NO_REPORT_FILTERS);
-    await until(() => waiting('list_reports'), 'the read');
-    assert.equal(waiting('publish_report'), 3);
-    answer('list_reports', NONE);
-    assert.equal((await reading).total, 0);
-    for (let n = 1; n <= 10; n += 1) {
-      await until(() => waiting('publish_report'), `publish ${n}`);
-      assert.ok(waiting('publish_report') <= 3);
-      answer('publish_report', { status: 'published' });
-    }
-    assert.deepEqual(
-      (await Promise.all(publishing)).map(({ status }) => status),
-      Array(10).fill('published'),
-    );
-    assert.equal(asked.filter(name => name === 'publish_report').length, 10);
-  });
-
-  it('Scenario: Given searches of three people, one of them with two, when they come at once, then two people’s run at a time and one of each person, their lists, reports and files wait for none of them, and who waits too long is told to try again', async () => {
-    const { library, waiting, answer } = over({ waitMs: 150 });
-    const [alice, bob, carol] = people(3);
-    const searching = [
-      ...[
-        [alice, 'a1'],
-        [alice, 'a2'],
-        [bob, 'b1'],
-        [carol, 'c1'],
-      ].map(([person, q]) => library.list(SCOPE, person, search(q)).catch(error => error)),
-    ];
-    await until(() => waiting('list_reports a1') && waiting('list_reports b1'), 'two of them');
-    const reading = [
-      library.list(SCOPE, alice, NO_REPORT_FILTERS),
-      library.get(SCOPE, 'r1', alice),
-      library.artifact(SCOPE, 'r2', 'md', alice),
-    ];
-    const asked = ['list_reports', 'get_report r1', 'report_state r2'];
-    await until(() => asked.every(waiting), 'what is no search');
-    for (const name of asked) answer(name, name === 'list_reports' ? NONE : null);
-    const [listed, ...opened] = await Promise.all(reading);
-    assert.deepEqual([listed.total, ...opened], [0, null, null]);
-    await quiet(200);
-    assert.deepEqual([waiting('list_reports a2'), waiting('list_reports c1')], [0, 0]);
-    for (const q of ['a1', 'b1']) answer(`list_reports ${q}`, NONE);
-    const [first, second, third, fourth] = await Promise.all(searching);
-    assert.deepEqual([first.total, third.total], [0, 0]);
-    assert.deepEqual([second.status, fourth.status], [503, 503]);
-
-    const again = library.list(SCOPE, carol, search('c1'));
-    await until(() => waiting('list_reports c1'), 'the next try');
-    answer('list_reports c1', NONE);
-    assert.equal((await again).total, 0);
-  });
-
-  it('Scenario: Given one person with nine searches that go on, when they search once more, then that is refused at once and nothing is logged for it, somebody else searches, and theirs all end', async () => {
-    const logs = [];
-    const { library, waiting, answer } = over({ log: line => logs.push(line) });
-    const [alice, bob] = people(2);
-    const names = Array.from({ length: 9 }, (_, n) => `a${n}`);
-    const theirs = names.map(q => library.list(SCOPE, alice, search(q)));
-    await until(() => waiting('list_reports a0'), 'the first');
-    const refused = await library.list(SCOPE, alice, search('more')).catch(error => error);
-    assert.deepEqual([refused.status, logs], [503, []]);
-    const other = library.list(SCOPE, bob, search('b1'));
-    await until(() => waiting('list_reports b1'), 'the search of somebody else');
-    answer('list_reports b1', NONE);
-    for (const q of names) {
-      await until(() => waiting(`list_reports ${q}`), q);
-      answer(`list_reports ${q}`, NONE);
-    }
-    const totals = (await Promise.all([other, ...theirs])).map(({ total }) => total);
-    assert.deepEqual(new Set(totals), new Set([0]));
-  });
 });

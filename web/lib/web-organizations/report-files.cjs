@@ -20,7 +20,8 @@
  *
  * Such a file may be one that is about to be published after a slow upload. So a clean-up of an organization
  * waits until nobody publishes there, and whoever wants to publish waits until it is done: REMOVE_MS at most,
- * which is longer than the service itself waits for the database and then for Storage (20 seconds each).
+ * which is longer than the service itself waits for the database and then for Storage (20 seconds each). Then
+ * everybody who waited publishes first, before a clean-up that was asked for meanwhile.
  */
 const { UPLOAD_TYPES } = require('../shared-library/repository-rows.cjs');
 const { SupabaseError } = require('../shared-library/client.cjs');
@@ -29,15 +30,15 @@ const SERVICE = 'threatlint-report-files';
 const REMOVE_MS = 45_000;
 
 function createReportFiles({ link, log = message => console.error(message) }) {
-  /** By organization, while something goes on there: { publishing, wantedBy, cleaning }. */
+  /** By organization, while something goes on there: { publishing, waiting, wantedBy, cleaning }. */
   const organizations = new Map();
   const stateOf = org =>
-    organizations.get(org) ?? { publishing: 0, wantedBy: null, cleaning: null };
+    organizations.get(org) ?? { publishing: 0, waiting: 0, wantedBy: null, cleaning: null };
 
   /** Starts the clean-up that somebody wants, unless it has to wait. Called whenever the state changed. */
   function goOn(org, state) {
     organizations.set(org, state);
-    if (state.publishing || state.cleaning) return;
+    if (state.publishing || state.waiting || state.cleaning) return;
     if (!state.wantedBy) return void organizations.delete(org);
     const person = link.forPerson(state.wantedBy);
     state.wantedBy = null;
@@ -55,8 +56,12 @@ function createReportFiles({ link, log = message => console.error(message) }) {
   }
 
   async function whilePublishing(org, work) {
-    while (stateOf(org).cleaning) await stateOf(org).cleaning;
     const state = stateOf(org);
+    if (state.cleaning) {
+      state.waiting += 1;
+      await state.cleaning;
+      state.waiting -= 1;
+    }
     state.publishing += 1;
     organizations.set(org, state);
     try {

@@ -36,6 +36,13 @@ const MOST_AS_JSON = 64 * 1024 * 1024;
 
 const missing = (res, error) => res.status(404).json({ error });
 
+/** Aborted when the connection of an answer has ended: a page drops a search when somebody types on. */
+function readerOf(res) {
+  const gone = new AbortController();
+  res.once('close', () => gone.abort());
+  return gone.signal;
+}
+
 /** Refuses a report whose Markdown is far larger as JSON than as a file. */
 function requireReadable({ markdown }) {
   if (markdown.length * 6 <= MOST_AS_JSON) return;
@@ -166,11 +173,12 @@ function registerLibraryRoutes(
     route(async (req, res) => {
       const filters = parseReportFilters(req.query);
       const { user, scope } = viewer(req);
+      const signal = readerOf(res);
       // Asked first: what is known of the person's role is good for seconds, and a search may take longer.
       const reason = reasonToWait(user);
       await sync.refresh(user);
       res.json({
-        ...(await library.list(scope, user.id, filters)),
+        ...(await library.list(scope, user.id, filters, { signal })),
         unpublished: unpublished(user),
         ...(await noticeFor(user, reason)),
       });
@@ -181,8 +189,9 @@ function registerLibraryRoutes(
     route(async (req, res) => {
       const filters = parseFindingFilters(req.query);
       const { user, scope } = viewer(req);
+      const signal = readerOf(res);
       await refreshFor(user, scope, filters.report);
-      res.json(await library.findings(scope, user.id, filters));
+      res.json(await library.findings(scope, user.id, filters, { signal }));
     }),
   );
   app.get(

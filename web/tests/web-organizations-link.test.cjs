@@ -366,6 +366,110 @@ describe('Feature: a call of the project', () => {
     assert.equal(seen.queries.length, 105);
   });
 
+  /** A link whose calls wait for end(name), which answers the oldest one of that name. asked() counts by name. */
+  function held(t, timings) {
+    const open = [];
+    // The only lists of findings here are searches.
+    const nameOf = ({ text }) => /gw_(\w+)/.exec(text)[1].replace('list_findings', 'search');
+    const { link } = linked(t, {
+      ...{ timings },
+      answer: query =>
+        new Promise(resolve => open.push({ name: nameOf(query), actor: query.values[0], resolve })),
+    });
+    const asked = name => open.filter(call => call.name === name).map(({ actor }) => actor);
+    function end(name) {
+      const [call] = open.splice(
+        open.findIndex(each => each.name === name),
+        1,
+      );
+      call.resolve({});
+    }
+    const org = { p_org: 'org_a' };
+    const as = n => link.forPerson(String(1000001 + n));
+    return {
+      ...{ asked, end },
+      list: n => as(n).rpc('threatlint_members', org),
+      search: (n, options) =>
+        as(n).rpc('threatlint_list_findings', { ...org, p: { q: 'x' } }, options),
+      publish: n =>
+        as(n).rpc('threatlint_publish_report', { ...org, p_report: {}, p_findings: [] }),
+      state: (n, isHeld) => as(n).rpc('threatlint_report_state', { ...org, p_id: 'r' }, { isHeld }),
+    };
+  }
+  const numbers = (...people) => people.map(n => String(1000001 + n));
+
+  for (const [kind, name, atOnce] of [
+    ['search', 'search', 2],
+    ['publish', 'publish_report', 3],
+  ])
+    it(`Scenario: Given two people whose lists take all they may, when each has a ${kind} waiting too and somebody else asks for one, then theirs is asked at once, and ${atOnce} at a time of all people, one of each`, async t => {
+      const here = held(t);
+      const calls = [0, 0, 0, 1, 1, 1].map(n => here.list(n));
+      await until(() => here.asked('members').length === 4, 'the lists');
+      calls.push(here[kind](0), here[kind](1), here[kind](2));
+      await until(() => here.asked(name).length === 1, 'the one of somebody else');
+      assert.deepEqual(here.asked(name), numbers(2));
+
+      const more = [2, 3, 4, 5].map(n => here[kind](n));
+      await until(() => here.asked(name).length === atOnce, `${atOnce} at a time`);
+      assert.deepEqual(here.asked(name), numbers(2, 3, 4).slice(0, atOnce));
+      const ending = setInterval(() => {
+        for (const each of [name, 'members']) {
+          assert.ok(here.asked(name).length <= atOnce);
+          if (here.asked(each).length) here.end(each);
+        }
+      }, 1);
+      t.after(() => clearInterval(ending));
+      assert.equal((await Promise.all([...calls, ...more])).length, 13);
+    });
+
+  it('Scenario: Given somebody whose lists take all they may, when a file is opened for them, then its first question is asked at once, and the same question without a place waits', async t => {
+    const here = held(t);
+    const calls = [here.list(0), here.list(0), here.state(0, false), here.state(0, true)];
+    await until(() => here.asked('report_state').length === 1, 'the one that holds a place');
+    assert.equal(here.asked('members').length, 2);
+    for (const name of ['report_state', 'members', 'members']) here.end(name);
+    await until(() => here.asked('report_state').length === 1, 'the other one');
+    here.end('report_state');
+    assert.equal((await Promise.all(calls)).length, 4);
+  });
+
+  it('Scenario: Given searches of one person that wait, when their readers go, then these are not asked, and a tenth search is refused only while eight wait', async t => {
+    const here = held(t);
+    const gone = new AbortController();
+    const first = here.search(0);
+    await until(() => here.asked('search').length === 1, 'the first search');
+    const dropped = Array.from({ length: 8 }, () => here.search(0, { signal: gone.signal }));
+    assert.deepEqual(await failed(here.search(0)), ['unavailable', 'busy']);
+    gone.abort();
+    for (const each of dropped) assert.deepEqual(await failed(each), ['unavailable', 'dropped']);
+    assert.deepEqual(await failed(here.search(0, { signal: gone.signal })), [
+      'unavailable',
+      'dropped',
+    ]);
+    const last = here.search(0);
+    here.end('search');
+    await until(() => here.asked('search').length === 1, 'the last search');
+    here.end('search');
+    assert.equal((await Promise.all([first, last])).length, 2);
+  });
+
+  it('Scenario: Given a call whose end lets two others go, when it ends, then both are asked, on two connections', async t => {
+    const here = held(t);
+    const calls = [here.search(0), here.search(1), here.list(0)];
+    await until(
+      () => here.asked('search').length === 2 && here.asked('members').length,
+      'all three',
+    );
+    // Now the first person has all that one person may, and searches all that searches may.
+    calls.push(here.list(0), here.search(2));
+    here.end('search');
+    await until(() => here.asked('members').length === 2, 'the list');
+    assert.deepEqual(here.asked('search'), numbers(1, 2));
+    for (const name of ['search', 'search', 'members', 'members']) here.end(name);
+    assert.equal((await Promise.all(calls)).length, 5);
+  });
+
   it('Scenario: Given a link that closes, when it is called again, then nothing is sent', async t => {
     const { link, seen } = linked(t);
     const alice = link.forPerson(ALICE);

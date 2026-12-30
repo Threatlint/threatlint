@@ -948,7 +948,8 @@ describe('Feature: an owner connects a GitHub organization', () => {
     const before = callsOf(LINK).length;
     const held = stub.hold(LINK);
     const waiting = browsers.map(browser => connect(browser, tokenOf(ALICE_GITHUB)));
-    await until(() => callsOf(LINK).length === before + 4, 'the four connects');
+    // Two calls of one person are at the project at a time, and the other two wait for them.
+    await until(() => callsOf(LINK).length === before + 2, 'two of the four connects');
     assert.equal((await signIn(CAROL_GITHUB)).answer.status, 200);
     held.release();
     const statuses = (await Promise.all(waiting)).map(({ status }) => status);

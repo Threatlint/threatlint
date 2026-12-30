@@ -48,8 +48,8 @@
  * that does not take changes from the web, or no longer, is told as sign_in_not_configured. Every
  * failure is a SupabaseError of the kinds that the client throws (client.cjs), so the modules treat both ways
  * alike. A call that finds no free connection waits for its turn (connection-line.cjs), and its time limit
- * begins then. The people take turns, so one person's many calls hold up their own alone; what opens a report for
- * somebody waits for none of their other calls either (OPENS). No error and no log line names a person, a value of a call, a token, the database's address or its
+ * begins then. The people take turns, so one person's many calls hold up their own alone, and what is limited for
+ * everybody is limited there (KINDS). No error and no log line names a person, a value of a call, a token, the database's address or its
  * password.
  */
 const {
@@ -85,9 +85,24 @@ const TIMINGS = Object.freeze({
 });
 /** Connections: the login may have 20 (deploy/supabase/README.md). */
 const CONNECTIONS = Object.freeze({ work: 8, access: 2 });
-/** Of the work connections, how many one person's calls use at a time, and how many more of them may wait. */
+/** Of the work connections, how many one person's calls use at a time, without what opens a report. */
 const PER_PERSON = 2;
-const MOST_WAITING = 100;
+/**
+ * The kinds of calls, as connection-line.cjs has them.
+ *   search    opens every sealed text of the organization
+ *   publish   records a report with all its findings
+ *   sync      goes before and after a publish. The clean-up of files holds up an organization's publishes
+ *   open      is asked while the gateway holds one of the few places in which reports are opened for everybody
+ *             (../gateway/held-answers.cjs), once at a time for a person in each kind of place. Nothing else of
+ *             theirs may hold it up, or that place would be kept from the others
+ */
+const KINDS = Object.freeze({
+  search: { ofAll: 2, ofOne: 1, waiting: 8 },
+  publish: { ofAll: 3, ofOne: 1, waiting: 100 },
+  sync: { waiting: 100 },
+  open: { ofOne: 2, waiting: 100, isApart: true },
+  other: { waiting: 100 },
+});
 /** How many questions of access() go in one statement: few enough for its time limit. */
 const ACCESS_AT_ONCE = 500;
 
@@ -144,12 +159,6 @@ const CHANGES = Object.freeze({
   confirm_member: ['p_github_id', 'p_role'],
   set_github_role: ['p_role'],
 });
-/**
- * What is asked while the gateway holds one of the few places in which reports are opened for everybody
- * (../gateway/held-answers.cjs), once at a time for a person in each kind of place. It has a line of its own, or
- * somebody's lists and searches would keep that place from the others.
- */
-const OPENS = new Set(['get_report', 'report_file_ticket download']);
 /** Functions of this link alone: no module asks for them by name. */
 const OWN = new Set(['sync_person', 'github_ticket', 'web_model_ticket', 'report_file_ticket']);
 
@@ -179,6 +188,7 @@ function statusOf(state) {
 const unavailable = (code, message) => new SupabaseError('unavailable', code, message);
 const closing = () => unavailable('closed', 'The shared library is closing');
 const tooMany = () => unavailable('busy', 'Too many calls of one person wait already');
+const dropped = () => unavailable('dropped', 'Whoever asked has gone');
 const timedOut = () => unavailable('timeout', 'The shared library database did not answer in time');
 
 const signInAgain = () =>
@@ -218,6 +228,15 @@ function failureOf(error) {
   if (/^forbidden: only the Threatlint web gateway\b/.test(message) || /^28/.test(state))
     return unavailable('not_the_gateway', 'The shared library database refused the web gateway');
   return databaseError(statusOf(state), { code: state, message });
+}
+
+/** The kind of a call. isHeld: its caller holds a place that all people share. */
+function kindOf(name, args, isHeld) {
+  if (isHeld || name === 'get_report') return 'open';
+  if (name === 'report_file_ticket') return args.p_action === 'download' ? 'open' : 'sync';
+  if (name === 'my_versions') return 'sync';
+  if (name === 'publish_report') return 'publish';
+  return args.p?.q ? 'search' : 'other';
 }
 
 /** A parameter: pg sends an array as PostgreSQL's own, so what is JSON goes as its text. */
@@ -313,7 +332,7 @@ function createProjectLink({
   /** The line in front of a pool. sending(questions) is what send() needs for them. */
   function lineFor(what, limits, sending) {
     const ask = createConnectionLine({
-      ...{ connections: CONNECTIONS[what], late: timedOut, full: tooMany, ...limits },
+      ...{ connections: CONNECTIONS[what], late: timedOut, full: tooMany, dropped, ...limits },
       async connect() {
         try {
           return await pools[what].connect();
@@ -326,15 +345,15 @@ function createProjectLink({
         await send(connection, entries, sending(entries.map(({ question }) => question)));
       },
     });
-    return async (question, person) => {
+    return async (question, whose) => {
       if (closed) throw closing();
-      return ask(question, person);
+      return ask(question, whose);
     };
   }
   const { waitMs, accessWaitMs } = settings;
   const askWork = lineFor(
     'work',
-    { atOnce: 1, waitMs, perPerson: PER_PERSON, mostWaiting: MOST_WAITING },
+    { atOnce: 1, waitMs, kinds: KINDS, perPerson: PER_PERSON },
     ([{ statement, ms }]) => ({ statement, ms: ms() }),
   );
   const askAccess = lineFor(
@@ -343,11 +362,11 @@ function createProjectLink({
     questions => ({ statement: accessStatement(questions), ms: accessMs }),
   );
 
-  const call = (actor, name, args, ms = () => settings.callMs) => {
-    const isOpening = OPENS.has(name) || OPENS.has(`${name} ${args.p_action}`);
-    const line = isOpening ? `${actor} opens` : actor;
-    return askWork({ statement: statementOf(name, actor, args), ms }, line);
-  };
+  const call = (actor, name, args, ms = () => settings.callMs, { signal, isHeld } = {}) =>
+    askWork(
+      { statement: statementOf(name, actor, args), ms },
+      { person: actor, kind: kindOf(name, args, isHeld), signal },
+    );
 
   // ── The project's services ────────────────────────────────────────────────────────────────────
 
@@ -505,7 +524,7 @@ function createProjectLink({
         if (twin && Object.hasOwn(CHANGES, twin)) return change(twin, args, options);
         if (!twin || !Object.hasOwn(FUNCTIONS, twin) || OWN.has(twin))
           throw new TypeError('A function that the web gateway may call is required');
-        return call(githubId, twin, args);
+        return call(githubId, twin, args, undefined, options);
       },
       async invoke(name, json, options) {
         if (!Object.hasOwn(SERVICES, name))
