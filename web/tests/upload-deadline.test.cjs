@@ -20,19 +20,17 @@ const BODY = 'x'.repeat(64);
 
 /**
  * A server that gives a request REQUEST_MS to arrive and admits POST /slow for `ms`. It answers 200
- * with the number of bytes that arrived. It admits POST /refused-<n> the same way and answers it 429
- * after n milliseconds, without reading it, as a server does that refuses an upload after all.
+ * with the number of bytes that arrived. It admits POST /refused the same way and answers it 429
+ * after refuseAfter milliseconds, without reading it, as a server does that refuses an upload after all.
  * send(path, afterMs) sends a request whose body comes in two halves, afterMs apart, and resolves with
  * all that the server answered before the connection ended. It asks for the connection to be closed
  * after the answer, unless `kept`: a browser and a proxy keep theirs for the next request.
  */
-async function slowServer(t, ms) {
+async function slowServer(t, ms, refuseAfter = 0) {
   const server = http.createServer({ connectionsCheckingInterval: 20 }, (req, res) => {
-    const refusedAfter = /^\/refused-(\d+)$/.exec(req.url)?.[1];
-    if (refusedAfter) {
+    if (req.url === '/refused') {
       uploads.allow(req, res);
-      // The wait is in the address; no more than a second of it is taken.
-      return void setTimeout(() => res.writeHead(429).end(), Math.min(Number(refusedAfter), 1000));
+      return void setTimeout(() => res.writeHead(429).end(), refuseAfter);
     }
     if (req.url === '/slow') uploads.allow(req, res);
     let bytes = 0;
@@ -101,9 +99,9 @@ describe('Feature: only an admitted upload gets longer to arrive than every othe
     ],
   ])
     it(`Scenario: Given an admitted upload that is refused ${when} while it still arrives, when its sender sends nothing more, then the longer time is over with the answer and the connection ends`, async t => {
-      const { send } = await slowServer(t, 5000);
+      const { send } = await slowServer(t, 5000, after);
       const began = Date.now();
-      assert.match(await send(`/refused-${after}`, REQUEST_MS * 6, { kept: true }), answered);
+      assert.match(await send('/refused', REQUEST_MS * 6, { kept: true }), answered);
       assert.ok(Date.now() - began < REQUEST_MS * 5, `${Date.now() - began} ms`);
     });
 
