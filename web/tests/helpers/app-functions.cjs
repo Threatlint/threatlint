@@ -133,6 +133,7 @@ const FUNCTIONS = {
     workspaces GET /api/sessions
     workspace GET /api/session/:id
     clone-repository POST /api/session/clone {}
+    delete-workspace-files DELETE /api/session/:id/files
     workspace-reports GET /api/session/:id/reports
     delete-report DELETE /api/session/:id/reports/:reportId
     report GET /api/report/:sessionId/:agentId/:ts/:fmt

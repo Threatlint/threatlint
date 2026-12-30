@@ -44,7 +44,7 @@ For GitHub, GitLab, Azure DevOps or Bitbucket, choose the repository and branch 
 
 To review more than one repository or branch, choose **Add repository or branch** and repeat; remove one with **×**. Up to 10 can be selected. The specialists run on each one in turn with the same context, and each gets its own report in its workspace. Tickets from an issue tracker, ServiceNow AVITs included, name their own repositories, so a review with tickets uses one repository and branch.
 
-**Recent workspaces** under **Source** reuses earlier checkouts at their pinned commits, and **Local folder…** opens a folder. The selection is shared by every review type, including **Security scan**, which scans the first selected repository, and it is remembered on your next visit. If no source account is connected, the picker links to **Settings → Integrations** to add one.
+**Recent workspaces** under **Source** reuses earlier checkouts at their pinned commits, also when [their files were removed](#copies-of-repositories) meanwhile, and **Local folder…** opens a folder. The selection is shared by every review type, including **Security scan**, which scans the first selected repository, and it is remembered on your next visit. If no source account is connected, the picker links to **Settings → Integrations** to add one.
 
 Connected checkouts are pinned to the verified commit. If the branch moves during checkout, select it again. Local folders use the current working tree, including uncommitted changes; avoid editing the source during a review.
 
@@ -53,6 +53,17 @@ Manage saved accounts under **Settings → Integrations**: its source-control gr
 Downloaded repositories use the normal temporary location unless an existing, writable optional repository store is configured. Unavailable optional storage falls back before the download starts. The selected path stays with the workspace and its saved sessions; changing storage settings does not move it. See [Repository storage](setup.md#where-scanned-repositories-are-cloned) for configuration and disconnected-disk behavior.
 
 At most two repositories are cloned or checked out at once; wait for one to finish before you start a third. A clone or checkout, also one of a review, is refused when less than 2 GB of the disk is free (5 % on a disk smaller than 40 GB). One that is running is stopped, and what it downloaded is removed. The same holds for a runtime scan of a workspace, which works on a copy of its files. A shared server also limits [the disk space of each person](web-app.md#build-and-start). If the Workbench is ended while a review runs, its temporary checkout can stay in the temporary folder of your computer; Threatlint does not remove it there, because another Workbench or command may still use it.
+
+### Copies of repositories {#copies-of-repositories}
+
+Threatlint cleans up the repositories that it cloned or checked out. **A folder that you opened from your own computer is never changed or removed.** Both apps do the same.
+
+- **After a scan:** when a specialist review, security scan, runtime scan or triage of an imported scan has ended, also after an error or **Stop**, the copy is removed as soon as nothing else uses it. Workspaces, reports, findings and conversations stay.
+- **When the files are needed again**, Threatlint fetches the same commit into the same folder. The activity log or the conversation says so. A question about a report is answered from its text when that is not possible.
+- **Copies that nobody used for two days** are removed too, for example after a question. The same goes for the files that a [\*-Shell review](detect-xshell.md) collected; these cannot be fetched again, so start the review again if you need them.
+- **When the disk has no room for a new clone**, copies that nobody uses go first.
+
+A copy stays when it is not exactly what was fetched, for example after you applied a fix or when it holds a commit, tag or Git hook of your own, when Threatlint cannot tell where it came from, or when you also opened its folder, or one inside it, as a workspace. The list of recent workspaces then says why. **Delete this copy** removes it after a confirmation, with the changes in it, and Threatlint later gets the commit that it fetched first, also when you had moved the copy to a newer one; it is not offered when you opened a folder inside the copy. Threatlint fetches no tags, except one that you name in place of a branch. An earlier version did, and with Git LFS on your computer it also left the hooks of Git LFS among the files, so a copy that it cloned can stay because of them.
 
 ## Choose your experience
 

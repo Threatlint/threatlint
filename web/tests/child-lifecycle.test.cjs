@@ -356,7 +356,7 @@ for (const platform of ['linux', 'win32'])
         ]);
     });
 
-test('Given a program that ends by itself, when execFileTree runs it, then its output, exit code and limits are as execFile has them, and nothing is signalled', async t => {
+test('Given a program that ends by itself, when execFileTree runs it, then its input, output, exit code and limits are as execFile has them, and nothing is signalled', async t => {
   const kill = t.mock.method(process, 'kill', () => assert.fail('a normal end was signalled'));
   const run = (code, options) =>
     execFileTree(process.execPath, ['-e', code], {
@@ -370,6 +370,10 @@ test('Given a program that ends by itself, when execFileTree runs it, then its o
     code: 128,
     stderr: 'fatal: no\n',
   });
+  const echo = 'process.stdin.pipe(process.stdout)';
+  assert.equal((await run(echo, { input: 'in\n' })).stdout, 'in\n');
+  const large = 'x'.repeat(2 ** 22);
+  assert.equal((await run('process.exit()', { input: large })).stdout, '', 'it read nothing');
   assert.equal(kill.mock.callCount(), 0);
 });
 

@@ -5,7 +5,6 @@
  * Model calls go through runModel so the pipeline and conversations share one provider path.
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
 const { AGENTS } = require('./agents.cjs');
 const { executeTool } = require('./tools.cjs');
@@ -16,6 +15,7 @@ const { HttpError } = require('./http.cjs');
 const { OWN_WORK, sameScope } = require('./work-scope.cjs');
 const { requireRepository } = require('./working-copies.cjs');
 const { folderKey } = require('./repo-store.cjs');
+const { NO_COPIES } = require('./repository-copies.cjs');
 const servicenow = require('./servicenow.cjs');
 const tickets = require('./ticket-ingestion.cjs');
 const scanners = require('./scanners.cjs');
@@ -424,6 +424,8 @@ const imageNote = provider => (index, image) =>
  * options.ownTrackers(): whether the issue trackers saved on this computer are used: not while an organization is
  * open, whose tickets are fetched with options.trackerConnections() instead (DefectDojo is a scanner's own settings
  * and stays). options.organizationModel (organization-model.cjs) answers a request with provider 'organization'.
+ * options.copies (repository-copies.cjs) gets the files of a workspace again when they are away: repository_fetch
+ * says so.
  */
 function createPipeline({
   sessions,
@@ -436,6 +438,7 @@ function createPipeline({
   ownTrackers = () => true,
   trackerConnections,
   organizationModel,
+  copies = NO_COPIES,
 }) {
   const active = new Map();
   const pending = new Set();
@@ -473,11 +476,7 @@ function createPipeline({
     if (closed)
       throw new HttpError('The review pipeline is closing; new runs are not accepted', 503);
     const session = sessions.get(message.sessionId);
-    if (
-      !session ||
-      !sameScope(session.organization, organization) ||
-      !fs.existsSync(session.repoPath)
-    )
+    if (!session || !sameScope(session.organization, organization) || !copies.available(session))
       throw new HttpError('Choose an existing repository before starting');
     if (isSessionBusy(session.id) || externalBusy(session.id))
       throw new HttpError('This repository already has an active review, scan, or fix operation');
@@ -510,12 +509,6 @@ function createPipeline({
     );
     const settings = ensemble ? null : plannedSettings(message);
     requireOrganization(ensemble?.participants[0] ?? message, organization, organizationModel);
-    const scopes = prepareScopes(
-      plan,
-      session.repoPath,
-      ensemble?.participants.length || 1,
-      !!ensemble,
-    );
     return {
       session,
       attachment: validateAttachment(message.attachment),
@@ -526,7 +519,6 @@ function createPipeline({
       design,
       plan,
       ensemble,
-      scopes,
     };
   }
 
@@ -700,12 +692,12 @@ function createPipeline({
       design,
       plan,
       ensemble: plannedEnsemble,
-      scopes,
     } = validate(message, organization);
     active.set(session.id, controller);
     const ended = work.track(organization, () => controller.abort());
     let attachment = attached,
-      eventError = null;
+      eventError = null,
+      release = () => {};
     // A failing socket/event sink must stop admission without escaping the scheduler's drain.
     const emit = event => {
       if (eventError) return;
@@ -717,6 +709,14 @@ function createPipeline({
       }
     };
     try {
+      release = await copies.use(session, {
+        scan: true,
+        signal: controller.signal,
+        work: organization,
+        onFetch: ({ name }) => emit({ type: 'repository_fetch', name }),
+      });
+      const participants = plannedEnsemble?.participants.length || 1;
+      const scopes = prepareScopes(plan, session.repoPath, participants, !!plannedEnsemble);
       const asked = { organizationModel, purpose: 'review', work: organization };
       const settings = planned && (await runSettings(planned, asked));
       const ensemble = plannedEnsemble && (await runEnsemble(plannedEnsemble, asked));
@@ -841,6 +841,7 @@ function createPipeline({
     } finally {
       ended();
       active.delete(session.id);
+      release();
     }
   }
 

@@ -195,6 +195,7 @@ Split by responsibility—not by an arbitrary line-count target.
 | Scanner engine registry (`security-scanner --engine`)                                     | `ENGINES` in `security_scanner/engines.py`                        |
 | Model-driven code scan (prompt, quote checks, pass agreement, merge, SARIF)               | `code_scan.py` (the provider is resolved in `cli._cmd_code_scan`) |
 | Binary analysis (bounded ELF, PE, Mach-O and ZIP parsers, checks, exports, CLI)           | `binary_scan/` (limits in `limits.py`, rules in `checks.py`)      |
+| Checks a code scan examines (one row per class: CWEs and the model's guidance)            | `code_scan_checks.py`                                             |
 | Report naming/export                                                                      | `report_output.py`                                                |
 | Bundle installation/removal                                                               | `installation.py`                                                 |
 | Terminal presentation                                                                     | `terminal.py`                                                     |

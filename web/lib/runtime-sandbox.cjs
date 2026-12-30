@@ -4,10 +4,11 @@
  * Source-backed scans reuse the Python sandbox, while live URL scans keep their existing transport.
  * The sandbox works on a copy of the workspace, which it makes in a folder of the scan: diskLimits (disk-limits.cjs)
  * decides whether there is room for it, and the folder is removed here once the sandbox has ended, however it ended.
+ * copies (repository-copies.cjs) keeps the files of the workspace there meanwhile, and gets them when they are away.
+ * store is the whole one, not that of a scope: a scan goes on for its organization, whichever is open.
  */
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const { python, pythonArgs, childPythonPath } = require('./python-cli.cjs');
 const { validateConfig, analyzeResponse, markdownExport, htmlExport } = require('./runtime.cjs');
 const { redactText } = require('./scan-import/redaction.cjs');
@@ -16,6 +17,8 @@ const { requireRepository } = require('./working-copies.cjs');
 const { createDiskLimits } = require('./disk-limits.cjs');
 const { createRepositoryDirectory } = require('./repo-store.cjs');
 const { discardFolder } = require('./remove-folder.cjs');
+const { NO_COPIES } = require('./repository-copies.cjs');
+const { sameScope } = require('./work-scope.cjs');
 
 const AUTH = new Set(['none', 'basic', 'bearer', 'cookie', 'api-key', 'headers']);
 const REDACTED = '<redacted credential>';
@@ -166,6 +169,7 @@ function createSandboxRuntime({
   resolveSource,
   spawnImpl = spawn,
   diskLimits = createDiskLimits(),
+  copies = NO_COPIES,
 }) {
   const scans = new Map(),
     children = new Map(),
@@ -340,7 +344,7 @@ function createSandboxRuntime({
     get active() {
       return starting > 0 || children.size > 0 || live.active === true;
     },
-    /** organization: whose workspace a checkout made for this scan is (work-scope.cjs). */
+    /** organization: whose workspace the source, or a checkout made for this scan, is (work-scope.cjs). */
     async start(config, organization = null) {
       if (!config?.source?.workspaceId && !config?.source?.url) return live.start(config);
       if (config.source.confirmBuild !== true)
@@ -394,7 +398,11 @@ function createSandboxRuntime({
         let workspace;
         if (config.source.workspaceId) {
           const session = store.sessions.get(config.source.workspaceId);
-          if (!session || !fs.existsSync(session.repoPath))
+          if (
+            !session ||
+            !sameScope(session.organization, organization) ||
+            !copies.available(session)
+          )
             throw new HttpError('Source workspace not found', 404);
           requireRepository(session, 'start it in the sandbox');
           workspace = { id: session.id, repoPath: session.repoPath };
@@ -404,6 +412,10 @@ function createSandboxRuntime({
             config.source.branch || '',
             organization,
           );
+        const release = await copies.use(store.sessions.get(workspace.id), {
+          scan: true,
+          work: organization,
+        });
         const scan = {
           id: crypto.randomUUID(),
           status: 'running',
@@ -507,7 +519,10 @@ function createSandboxRuntime({
         await new Promise((resolve, reject) => {
           const run = withinDisk(scan, launch, resolve)
             .catch(reject)
-            .finally(() => running.delete(run));
+            .finally(() => {
+              release();
+              running.delete(run);
+            });
           running.add(run);
         });
         return { id: scan.id };

@@ -141,6 +141,7 @@ const ROUTES = {
     POST /api/session/local +
     POST /api/session/clone * +
     DELETE /api/session/:id/reports/:reportId +
+    DELETE /api/session/:id/files +
     POST /api/codex/login * +
     DELETE /api/codex/login * +
     GET /api/scm/connections * +

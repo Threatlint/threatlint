@@ -13,6 +13,7 @@ import pytest
 
 from threatlint import code_scan
 from threatlint.code_scan import CodeScanError, merge, parse_findings, scan, to_sarif, verify
+from threatlint.code_scan_checks import CHECKS, find, for_cwes, select
 from threatlint.security_scanner.scan import scan_repository
 
 VIEWS = (
@@ -40,8 +41,26 @@ def repository(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def reply(*findings: dict, prose: str = "I traced the request handlers.") -> str:
-    return f"{prose}\n\n```threatlint-findings\n{json.dumps({'findings': list(findings)})}\n```\n"
+# The checks a scan must examine at the least; the table may hold more, never fewer.
+MINIMUM = (
+    "ssrf",
+    "xss",
+    "broad-web-security",
+    "broad-api-security",
+    "broad-crypto-security",
+    "sql-injection",
+    "nosql-injection",
+    "command-injection",
+    "crypto-weak-hash",
+)
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def reply(*findings: dict, prose: str = "I traced the request handlers.", checks=None) -> str:
+    """A model's reply. checks is what it says about each check: every check examined unless given."""
+    stated = {check.id: "examined" for check in CHECKS} if checks is None else checks
+    payload = {"findings": list(findings), "checks": stated}
+    return f"{prose}\n\n```threatlint-findings\n{json.dumps(payload)}\n```\n"
 
 
 def sqli(**overrides) -> dict:
@@ -74,6 +93,70 @@ def runner(*replies):
 
     run_pass.calls = calls
     return run_pass
+
+
+# ── The checks ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("check_id", MINIMUM)
+def test_given_a_check_of_the_minimum_when_a_scan_starts_then_the_model_is_told_to_examine_it(
+    check_id,
+):
+    check = find(check_id)
+    assert check is not None
+    [line] = [
+        text for text in code_scan.SYSTEM_PROMPT.splitlines() if text.startswith(f"- `{check_id}` ")
+    ]
+    assert check.look_for in line and check.not_when in line
+    assert all(cwe in line for cwe in check.cwe)
+    assert check_id in (ROOT / "docs" / "code-scanning.md").read_text(encoding="utf-8")
+
+
+def test_given_the_table_when_read_then_every_row_is_well_formed_and_documented():
+    ids = [check.id for check in CHECKS]
+    assert len(ids) == len(set(ids)) and "other" not in ids
+    single = [cwe for check in CHECKS if not check.broad for cwe in check.cwe]
+    assert len(single) == len(set(single)), "a CWE names one single-weakness check only"
+    documented = (ROOT / "docs" / "code-scanning.md").read_text(encoding="utf-8")
+    for check in CHECKS:
+        assert check.id == check.id.lower().strip() and f"`{check.id}`" in documented
+        assert check.cwe and all(cwe.startswith("CWE-") and cwe[4:].isdigit() for cwe in check.cwe)
+        assert check.title and len(check.look_for.split()) <= 60
+        assert len(check.not_when.split()) <= 35
+        assert check.look_for.endswith(".") and check.not_when.endswith(".")
+    assert [check.id for check in select(["XSS", " ssrf "])] == [
+        check.id for check in CHECKS if check.id in {"ssrf", "xss"}
+    ]
+    assert select() == CHECKS and find("no-such-check") is None
+    for ids, message in (
+        (["ssrf", "no-such-check"], "Unknown check: no-such-check"),
+        ([" "], "empty"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            select(ids)
+
+
+@pytest.mark.parametrize(
+    ("cwes", "check_id"),
+    [
+        (["CWE-918"], "ssrf"),
+        (["CWE-79"], "xss"),
+        (["CWE-89"], "sql-injection"),
+        (["CWE-943"], "nosql-injection"),
+        (["CWE-78"], "command-injection"),
+        (["CWE-328"], "crypto-weak-hash"),
+        (["CWE-99999", "CWE-918"], "ssrf"),
+        (["CWE-918", "CWE-352"], "ssrf"),
+        (["CWE-352", "CWE-89"], "broad-web-security"),
+        (["CWE-639"], "broken-access-control"),
+        (["CWE-99999"], ""),
+        ([], ""),
+    ],
+)
+def test_given_cwe_ids_when_a_check_is_looked_up_then_the_single_weakness_they_name_is_found(
+    cwes, check_id
+):
+    assert for_cwes(cwes, CHECKS[::-1]) == check_id
 
 
 # ── Reading the model's reply ────────────────────────────────────────────────
@@ -177,6 +260,23 @@ def test_given_a_secret_quoted_with_redaction_when_verified_then_it_matches_and_
     assert item["cwe"] == ["CWE-798"]
 
 
+@pytest.mark.parametrize(
+    ("overrides", "check_id"),
+    [
+        ({}, "sql-injection"),
+        ({"check": "Broad-API-Security"}, "broad-api-security"),
+        ({"check": "made-up", "cwe": ["CWE-918"]}, "ssrf"),
+        ({"check": ["ssrf"], "cwe": ["CWE-99999"]}, "other"),
+        ({"check": " Other", "cwe": ["CWE-918"]}, "other"),
+    ],
+)
+def test_given_a_finding_when_verified_then_it_is_filed_under_the_named_check_or_the_one_its_cwe_names(
+    tmp_path, overrides, check_id
+):
+    root, files = _files(tmp_path)
+    assert verify(sqli(**overrides), files, root)[0]["check"] == check_id
+
+
 def test_given_odd_line_and_cwe_values_when_verified_then_they_are_normalised(tmp_path):
     root, files = _files(tmp_path)
     item, _ = verify(
@@ -275,6 +375,55 @@ def test_given_a_scan_path_outside_the_repository_or_without_source_when_scanned
         scan(str(root), runner(reply()), paths=[path])
 
 
+def test_given_what_each_pass_says_when_scanned_then_the_card_records_every_check_and_gaps_make_it_partial(
+    tmp_path,
+):
+    root = repository(tmp_path)
+    said = {check.id: "examined" for check in CHECKS}
+    said.update({"xss": "Not applicable", "ssrf": "not-examined", " NoSQL-Injection": "EXAMINED "})
+    del said["sql-injection"], said["command-injection"], said["nosql-injection"]
+    run_pass = runner(
+        reply(sqli(), checks=said),
+        reply(checks={"xss": "not_applicable", "ssrf": [], "xxe": "examined"}),
+        RuntimeError("provider down"),
+        reply(sqli(), checks=["ssrf"]),
+    )
+    result = scan(str(root), run_pass, passes=4)
+    engine = result["engines"][0]
+    cards = {card["id"]: card for card in engine["checks"]}
+    assert list(cards) == [check.id for check in CHECKS]
+    assert cards["sql-injection"] == {
+        "id": "sql-injection",
+        "status": "notExamined",
+        "passes": 0,
+        "findings": 1,
+    }
+    assert (cards["nosql-injection"]["status"], cards["xxe"]["passes"]) == ("examined", 2)
+    assert cards["xss"] == {"id": "xss", "status": "notApplicable", "passes": 0, "findings": 0}
+    assert {cards[name]["status"] for name in ("ssrf", "command-injection")} == {"notExamined"}
+    assert engine["status"] == "partial"
+    assert engine["detail"].startswith("Some model passes failed")
+    assert f"3 of {len(CHECKS)} checks (sql-injection, command-injection, ssrf)" in engine["detail"]
+    assert any("own statement" in text for text in result["coverage"]["limitations"])
+
+
+def test_given_named_checks_when_scanned_then_the_model_reads_only_those_and_the_digest_says_so(
+    tmp_path,
+):
+    root = repository(tmp_path)
+    run_pass = runner(reply(sqli(), checks={"ssrf": "examined", "xss": "examined"}))
+    result = scan(str(root), run_pass, checks=["xss", "ssrf"])
+    engine = result["engines"][0]
+    listed = [text for text in run_pass.calls[0][0].splitlines() if text.startswith("- `")]
+    assert [text.split("`")[1] for text in listed] == [card["id"] for card in engine["checks"]]
+    assert {card["id"] for card in engine["checks"]} == {"ssrf", "xss"}
+    assert engine["status"] == "completed"
+    assert engine["provenance"]["promptDigest"] != code_scan.PROMPT_DIGEST
+    assert result["findings"][0]["check"] == "other"
+    with pytest.raises(CodeScanError, match="Unknown check: nope"):
+        scan(str(root), runner(), checks=["nope"])
+
+
 @pytest.mark.parametrize("passes", [0, 6, True])
 def test_given_passes_outside_the_range_when_scanned_then_it_is_refused(tmp_path, passes):
     with pytest.raises(CodeScanError, match="--passes"):
@@ -346,6 +495,7 @@ def test_given_a_merged_result_when_written_as_sarif_then_each_engine_is_its_own
     assert result["level"] == "error"
     assert result["locations"][0]["physicalLocation"]["region"] == {"startLine": 6}
     assert result["properties"]["agreement"] == {"passes": 2, "of": 2}
+    assert result["properties"]["check"] == "sql-injection"
     assert result["partialFingerprints"]["threatlintFingerprint/v1"]
     assert model["tool"]["driver"]["rules"][0]["properties"]["security-severity"] == "8.0"
 
@@ -409,6 +559,8 @@ def test_given_the_command_when_it_runs_then_it_writes_json_and_sarif_and_says_r
     printed = capsys.readouterr().out
     assert "non-deterministic" in printed
     assert "1 model finding from 1 of 1 passes" in printed
+    assert f"Checks    : {len(CHECKS)} of {len(CHECKS)}" in printed
+    assert f"Checks: {len(CHECKS)} examined, 0 not applicable, 0 not examined" in printed
     assert "Pass 1 of" not in printed
 
 
@@ -469,8 +621,19 @@ def test_given_a_merge_file_that_is_not_a_scan_result_when_the_command_runs_then
     assert (code, calls) == (1, [])
 
 
-def test_given_passes_out_of_range_when_the_command_runs_then_it_exits_before_any_model_call(
-    command, tmp_path
+@pytest.mark.parametrize("argv", [["--passes", "9"], ["--check", "ssrf", "--check", "nope"]])
+def test_given_a_refused_option_when_the_command_runs_then_it_exits_before_any_model_call(
+    command, tmp_path, argv
 ):
-    code, calls = command(["--repo", str(repository(tmp_path)), "--passes", "9"])
+    code, calls = command(["--repo", str(repository(tmp_path)), *argv])
     assert (code, calls) == (1, [])
+
+
+def test_given_list_checks_when_the_command_runs_then_it_prints_every_check_and_calls_no_model(
+    command, capsys
+):
+    code, calls = command(["--list-checks"])
+    printed = capsys.readouterr().out.splitlines()
+    assert (code, calls) == (0, [])
+    assert [line.split()[0] for line in printed] == [check.id for check in CHECKS]
+    assert all(check.cwe[0] in line for check, line in zip(CHECKS, printed))

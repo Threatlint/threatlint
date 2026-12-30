@@ -37,8 +37,18 @@ A runtime scan of a workspace copies its files, so the reasons about disk space 
 
 - **Two are running already:** wait until one has finished.
 - **The disk is almost full:** free some space on the computer, then try again. On a shared server, ask its administrator.
-- **Your storage on the server is full:** delete reports you no longer need. Cloned repositories take the most space and cannot be deleted in the Workbench yet; an administrator of the server can remove old ones or [allow more storage](web-app.md#build-and-start).
+- **Your storage on the server is full:** copies of repositories that nobody uses were removed already. Under **Recent workspaces**, choose **Delete this copy** for a kept one whose changes you do not need, and delete reports you no longer need. An administrator of the server can [allow more storage](web-app.md#build-and-start).
 - **The size of your storage could not be read:** try again. A repository with paths that are too long for the server is refused with this too, and what was cloned is removed.
+
+## The files of a workspace cannot be fetched again
+
+Threatlint removes [its copy of a repository](workbench.md#copies-of-repositories) after a review and fetches the same commit again when it is needed. The reports and findings stay, whatever happens to the files.
+
+- **The commit is no longer on its server:** the branch was rewritten or deleted. Clone or check out the repository again; that makes a new workspace.
+- **Its source is not connected:** connect it again under **Settings → Integrations**, then repeat what you did. A connection that you entered for one session ends with the Workbench.
+- **Another organization is open:** open the one that the message names, then start again.
+- **The collected files of a \*-Shell review were removed:** start that review again.
+- **Threatlint cannot tell where they came from:** clone the repository again as a new workspace.
 
 ## A model review cannot start
 

@@ -95,6 +95,8 @@ A failed request answers with a 4xx or 5xx status and JSON: `error` is a sentenc
 | 403 | | The request came from another computer or another site |
 | 413 | | The body is too large |
 
+Threatlint removes the copy of a repository that it fetched [after a review](workbench.md#copies-of-repositories) and fetches it again when a call needs its files. Such a call takes longer, and work that you poll or follow over the [WebSocket](websocket.md) reports a failed fetch as its own error.
+
 The endpoints below name other errors only where they help you act. Most errors without a more specific status answer 400. The [Integrations](#integrations) and [Issue tracking](#issue-tracking) endpoints, and unexpected failures in the Workbench itself, answer 500.
 
 <!-- Generated from web/public/openapi.json by web/scripts/http-api-reference.cjs. Do not edit below this line. -->
@@ -110,7 +112,7 @@ The endpoints below name other errors only where they help you act. Most errors 
 | [Models](#models) | 2 |
 | [Codex sign-in](#codex-sign-in) | 3 |
 | [AWS sign-in](#aws-sign-in) | 5 |
-| [Workspaces](#workspaces) | 5 |
+| [Workspaces](#workspaces) | 6 |
 | [Workspace reports](#workspace-reports) | 6 |
 | [Conversations](#conversations) | 3 |
 | [Design inputs](#design-inputs) | 2 |
@@ -699,7 +701,7 @@ Only workspaces of the organization that is open now are listed.
 
 | Status | Answer |
 | --- | --- |
-| 200 | An array. Each item has `id`, `repoPath`, `reportCount`, `provenance` (where a checkout came from, or null), `createdAt` and `updatedAt` (milliseconds; `updatedAt` moves when a report is saved or deleted). |
+| 200 | An array. Each item has `id`, `repoPath`, `reportCount`, `provenance` (where a checkout came from, or null), `files` and `filesReason` (whether a copy that Threatlint fetched is still there), `createdAt` and `updatedAt` (milliseconds; `updatedAt` moves when a report is saved or deleted). |
 
 ### `POST /api/session/local`
 
@@ -734,7 +736,7 @@ Clones a Git repository over HTTPS and opens it as a workspace.
 
 It answers when the clone is complete.
 
-Contacts the Git server and uses the Git credentials set up on the computer, except on the hosted web version. Only the latest 20 commits are fetched, and a clone stops after 5 minutes. Each call makes a new workspace.
+Contacts the Git server and uses the Git credentials set up on the computer, except on the hosted web version. Only the latest 20 commits are fetched, without tags, and a clone stops after 5 minutes. Each call makes a new workspace.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -769,6 +771,24 @@ Reads one workspace.
 | --- | --- |
 | 200 | `id`, `repoPath`, `reportCount` and `provenance` (where a checkout came from, or null). |
 | 404 | No such workspace in the organization that is open now. |
+
+### `DELETE /api/session/{id}/files`
+
+Deletes the copy of a repository that Threatlint fetched for a workspace.
+
+**Permission:** `review`.
+
+Permanent, with no confirmation: changes in the copy that are saved nowhere else are lost. The workspace, its reports and its findings stay. The files are fetched again when they are needed, at the commit that was fetched first, if Threatlint knows where they came from. A folder that you opened is never deleted.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Workspace ID. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | `id` of the workspace. Also when its files were away already. |
+| 404 | No such workspace in the organization that is open now. |
+| 409 | The copy is in use, a folder inside it is open as a workspace of its own, or the workspace is a folder that you opened. Nothing was deleted. |
 
 ## Workspace reports
 
@@ -1413,7 +1433,11 @@ Only findings with `fixAvailable: true` have one.
 | 400 | The scan has not finished, the finding has no automatic fix, or the repository content changed since the scan. |
 | 404 | The scan is unknown, or its workspace is no longer open. |
 | 409 | The repository has a scan, fix or review running, or the workspace now points to another repository. `no_repository`: the workspace has no source code. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended. |
+| 410 | The files of the workspace are away, and the commit is no longer on its server or nothing says where they came from. |
+| 412 | `source_not_connected`: the files of the workspace are away, and their source is not connected. |
+| 502 | The files of the workspace are away and could not be fetched. |
 | 503 | The Workbench is closing. |
+| 507 | The files of the workspace are away, and there is no room for them. `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ### `POST /api/security-scanner/fixes/{id}/apply`
 
@@ -1446,7 +1470,11 @@ Changes a source file in the workspace. Application tests are not run.
 | 400 | The edit is not confirmed, `canApply` is false, the repository changed since the proposal, or the check after the edit failed. The message says whether the file was restored or must be inspected. |
 | 404 | The proposal is unknown or belongs to another workspace, or the workspace is no longer open. |
 | 409 | The fix was already applied, the repository has a scan, fix or review running, or the workspace now points to another repository. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended. |
+| 410 | The files of the workspace are away, and the commit is no longer on its server or nothing says where they came from. |
+| 412 | `source_not_connected`: the files of the workspace are away, and their source is not connected. |
+| 502 | The files of the workspace are away and could not be fetched. |
 | 503 | The Workbench is closing. |
+| 507 | The files of the workspace are away, and there is no room for them. `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
 
 ## Binary analysis
 
@@ -1985,9 +2013,10 @@ Sends GET requests to the target, plus one POST to the token or login endpoint f
 | 403 | With `source.url`: `SCM_AUTHORIZATION_FAILED`, the credential may not read the repository. |
 | 404 | The source workspace is not found. |
 | 409 | `no_repository`: the workspace has no source code. With `source.url`, `SCM_BRANCH_MOVED`: the branch changed during the checkout. `organization_changed`: `organization` is missing or is not the one that is open. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended, so nothing new can start there. |
-| 412 | `source.url` is not readable with a connected account. |
+| 410 | The files of the workspace are away, and the commit is no longer on its server or nothing says where they came from. |
+| 412 | `source.url` is not readable with a connected account. `source_not_connected`: the files of the workspace are away, and their source is not connected. |
 | 429 | Two scans of the same kind are running, the sandbox history is full of running scans, or two repositories are being cloned or checked out already (`clone_limit`). |
-| 502 | With `source.url`: the source provider failed. |
+| 502 | With `source.url`: the source provider failed. The files of the workspace are away and could not be fetched. |
 | 503 | With `source.url`: Git is missing or local storage is not available. With `source`, `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read. |
 | 504 | With `source.url`: the source provider took too long. |
 | 507 | With `source`, whose files are copied for the scan, `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |

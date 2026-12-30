@@ -579,8 +579,10 @@ MAKES_THE_LOCK_FOLDER = 'install() { [ "$*" = "-d -m 0700 run" ] && mkdir -p run
 
 
 def _run_script(lines, cwd, *args):
+    # From a file: Git Bash cuts an argument off after 8 KB.
+    _write(cwd / "script.sh", "\n".join(lines))
     return subprocess.run(
-        [BASH, "-c", "\n".join(lines), "script", *args],
+        [BASH, "script.sh", *args],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -739,9 +741,12 @@ def test_given_a_deployed_release_when_its_cleanup_or_timer_fails_then_the_relea
     assert sum("the release is deployed" in line for line in printed) == (1 if failing else 0)
 
 
-def _clean(tmp_path, *args, web_env="", images=(), lists=True, free=True):
-    """Runs the real cleanup script; images are (name, id) pairs, the newest first as Docker lists them."""
-    _write(tmp_path / "web.env", web_env)
+def _clean(tmp_path, *args, web_env="", images=(), lists=True, free=True, more=()):
+    """Runs the real cleanup script; images are (name, id) pairs, the newest first as Docker lists them.
+
+    more: lines of the script that come after the stand-ins.
+    """
+    _write(tmp_path / "web.env", f"THREATLINT_PROFILE_NAMESPACE={NAMESPACE}\n{web_env}")
     _write(tmp_path / "images", "".join(f"{name} {image}\n" for name, image in images))
     _write(tmp_path / "calls", "")
     text = CLEAN.read_text(encoding="utf-8")
@@ -760,9 +765,12 @@ def _clean(tmp_path, *args, web_env="", images=(), lists=True, free=True):
         '  case "$1 $2" in',
         f'    "images threatlint-profile") cat images; {"true" if lists else "false"} ;;',
         '    "image rm") ;;',
+        '    "volume ls") cat volumes 2>/dev/null || true ;;',
+        '    "ps "* | "run "* | "rm "*) profile_docker "$@" ;;',
         '    *) echo "Total reclaimed space: 0B" ;;',
         "  esac",
         "}",
+        *more,
         text,
     ]
     result = _run_script(script, tmp_path, *args)
@@ -772,7 +780,9 @@ def _clean(tmp_path, *args, web_env="", images=(), lists=True, free=True):
     return result, removed, others
 
 
+NAMESPACE = "made-up"
 CACHE = "builder prune --all --force --filter until=168h"
+VOLUMES = "volume ls --quiet"
 UNNAMED = "image prune --force --filter label=dev.threatlint.release"
 
 
@@ -831,7 +841,8 @@ def test_given_old_images_when_the_server_is_cleaned_then_the_current_and_one_ba
     assert result.returncode == 0, result.stderr
     assert gone == [name if ":" in name else f"threatlint-profile:{name}" for name in removed]
     # No second question about an image: its error or another form of the ID would remove one to keep.
-    assert others == [UNNAMED, CACHE]
+    # The operator does not wait for the profiles during an update.
+    assert others == [UNNAMED, CACHE, *([] if args else [VOLUMES])]
 
 
 @NEEDS_SHELL
@@ -850,10 +861,10 @@ def test_given_an_unknown_current_image_when_the_server_is_cleaned_then_no_image
 
     result, gone, others = _clean(tmp_path, web_env=web_env, images=images, lists=lists)
 
-    # The run fails, so systemctl --failed shows it; the build cache is cleaned all the same.
+    # The run fails, so systemctl --failed shows it; all else is cleaned all the same.
     assert result.returncode == 1
     assert gone == []
-    assert others == [CACHE]
+    assert others == [CACHE, VOLUMES]
 
 
 @NEEDS_SHELL
@@ -872,6 +883,269 @@ def test_given_nothing_to_clean_or_an_update_when_the_cleanup_runs_then_it_leave
     assert result.returncode == 0, result.stderr
     assert said in result.stdout
     assert gone == others == []
+
+
+def _profile(number, namespace=NAMESPACE):
+    return f"threatlint-{namespace}-{number:08x}-0000-4000-8000-000000000000"
+
+
+# Stand-ins for the programs of the profiles' part. A container is a file with its label ("ours", or "gateway" for a
+# Workbench) and its state. What happens to one while it runs is the file acts/<name>.
+PROFILE_DOCKER = r"""
+mkdir -p containers
+shuf() { sort; }
+sleep() { :; }
+timeout() { echo "timeout $1 $2 $3" >>calls; shift 3; "$@"; }
+becomes() { echo "$1 $2" >"containers/$name"; }
+profile_docker() {
+  local name label="" wanted="" said="" owner state
+  case "$1" in
+    ps)
+      [ ! -e silent ] || return 1
+      while [ $# -gt 0 ]; do
+        case "$1" in name=*) wanted="${1#name=^/}" ;; label=*) label=ours ;; *State*) said=state ;; esac
+        shift
+      done
+      name="${wanted%\$}"
+      [ -e "containers/$name" ] || return 0
+      read -r owner state <"containers/$name"
+      if [ -n "$label" ] && [ "$owner" != ours ]; then return 0; fi
+      if [ -n "$said" ]; then echo "$state"; else echo "id-$name"; fi ;;
+    rm) rm "containers/${3#id-}" ;;
+    run)
+      case " $* " in *" --entrypoint "*) return "$(cat probe)" ;; esac
+      name="$3"
+      [ ! -e "containers/$name" ] || return 125
+      becomes ours exited
+      . "acts/$name" ;;
+  esac
+}
+"""
+CLEANED = "return 0"
+
+
+def _clean_profiles(tmp_path, acts, *, before=None, probe=0, more=(), **options):
+    """Cleans the profiles of acts, { name: what happens while its container runs }; before are containers there."""
+    for name, act in acts.items():
+        _write(tmp_path / "acts" / name, f"{act}\n")
+    for name, container in (before or {}).items():
+        _write(tmp_path / "containers" / name, f"{container}\n")
+    _write(tmp_path / "volumes", "".join(f"{name}\n" for name in acts))
+    _write(tmp_path / "probe", str(probe))
+    result, _, calls = _clean(
+        tmp_path, images=_named("local"), more=[PROFILE_DOCKER, *more], **options
+    )
+    left = {
+        path.name: path.read_text(encoding="utf-8").strip()
+        for path in (tmp_path / "containers").iterdir()
+    }
+    outcomes = re.findall(r"^ *(\d+ (?:cleaned|in use|left|failed).*)$", result.stdout, re.M)
+    assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", result.stdout + result.stderr)  # nobody named
+    # Saved data is only ever listed, and a container is removed by its id, so never another of the same name.
+    assert [call for call in calls if call.startswith("volume ")] in ([], [VOLUMES])
+    assert all(call.startswith("rm -f id-") for call in calls if call.startswith("rm "))
+    return result, outcomes, left, calls
+
+
+def _cleaned_names(calls):
+    return [call.split()[2] for call in calls if call.startswith("run --name ")]
+
+
+@NEEDS_SHELL
+@pytest.mark.parametrize(
+    ("act", "before", "outcome", "left"),
+    [
+        pytest.param(CLEANED, None, "1 cleaned up", None, id="cleaned"),
+        pytest.param(CLEANED, "ours exited", "1 cleaned up", None, id="left-by-a-killed-run"),
+        pytest.param(
+            CLEANED,
+            "gateway running",
+            "1 in use: its own Workbench does it",
+            "gateway running",
+            id="workbench-runs",
+        ),
+        pytest.param(
+            'rm "containers/$name"; return 137',
+            None,
+            "1 in use again",
+            None,
+            id="person-comes-back",
+        ),
+        pytest.param(
+            "becomes ours removing; return 137",
+            None,
+            "1 in use again",
+            None,
+            id="person-comes-back-and-the-disk-is-busy",
+        ),
+        pytest.param(
+            "becomes gateway running; return 137",
+            None,
+            "1 in use again",
+            "gateway running",
+            id="their-workbench-runs-by-now",
+        ),
+        pytest.param(
+            "becomes gateway running; return 125",
+            None,
+            "1 in use again",
+            "gateway running",
+            id="workbench-was-faster",
+        ),
+        # Process 1 takes no polite signal, so a time limit ends with the code of a removed container.
+        pytest.param(
+            "becomes ours running; return 137",
+            None,
+            "1 failed: not done after 10 minutes",
+            None,
+            id="too-slow",
+        ),
+        pytest.param("return 137", None, "1 failed: exit code 137", None, id="out-of-memory"),
+        pytest.param("return 1", None, "1 failed: exit code 1", None, id="unreadable-home"),
+        pytest.param(
+            'rm "containers/$name"; return 125', None, "1 failed: exit code 125", None, id="refused"
+        ),
+        pytest.param(
+            "touch silent; return 1",
+            None,
+            "1 failed: Docker does not answer",
+            "ours exited",
+            id="silent",
+        ),
+    ],
+)
+def test_given_a_profile_when_the_server_is_cleaned_then_a_workbench_goes_first_and_a_failure_shows(
+    tmp_path, act, before, outcome, left
+):
+    name = _profile(1)
+
+    result, outcomes, containers, _ = _clean_profiles(
+        tmp_path, {name: act}, before={name: before} if before else {}
+    )
+
+    assert outcomes == [outcome]
+    assert containers == ({name: left} if left else {})
+    # systemctl --failed shows a failure, and nothing else.
+    assert result.returncode == (1 if "failed" in outcome else 0), result.stderr
+
+
+@NEEDS_SHELL
+def test_given_many_volumes_when_the_server_is_cleaned_then_only_this_servers_profiles_are_mounted(
+    tmp_path,
+):
+    ours = [_profile(1), _profile(2), _profile(3)]
+    others = [
+        "threatlint-database",
+        _profile(4, "made-up-2"),
+        _profile(5, "made"),
+        f"{_profile(6)}-net",
+        f"copy-{_profile(7)}",
+        _profile(8).replace("-4000-", "-1000-"),
+        _profile(9).upper(),
+    ]
+
+    result, outcomes, _, calls = _clean_profiles(
+        tmp_path, {ours[0]: "return 1", **dict.fromkeys([*ours[1:], *others], CLEANED)}
+    )
+
+    # One that fails does not keep the others from their turn. Images and build cache come first.
+    assert _cleaned_names(calls) == ours
+    assert outcomes == ["2 cleaned up", "1 failed: exit code 1"]
+    assert result.returncode == 1
+    assert calls.index(CACHE) < calls.index(VOLUMES)
+
+
+@NEEDS_SHELL
+@pytest.mark.parametrize(
+    ("options", "said", "code"),
+    [
+        pytest.param({"probe": 1}, "is of a release that cannot do this", 0, id="older-image"),
+        pytest.param({"probe": 125}, "does not start", 1, id="no-image"),
+        pytest.param(
+            {"web_env": "THREATLINT_PROFILE_NAMESPACE=.*\n"},
+            "THREATLINT_PROFILE_NAMESPACE in web.env is missing or invalid",
+            1,
+            id="no-namespace",
+        ),
+        pytest.param({"more": ["SECONDS=2700"]}, "2 left for a later run", 0, id="out-of-time"),
+    ],
+)
+def test_given_profiles_cannot_be_cleaned_when_the_cleanup_runs_then_it_says_so_and_mounts_none(
+    tmp_path, options, said, code
+):
+    result, _, _, calls = _clean_profiles(
+        tmp_path, dict.fromkeys([_profile(1), _profile(2)], CLEANED), **options
+    )
+
+    assert said in result.stdout + result.stderr
+    assert _cleaned_names(calls) == []
+    assert result.returncode == code, result.stderr
+
+
+@NEEDS_SHELL
+def test_given_a_profile_is_cleaned_when_an_update_stops_the_cleanup_then_its_container_goes_too(
+    tmp_path,
+):
+    names = [_profile(1), _profile(2)]
+    stopped = "becomes ours running; kill -TERM $$; return 137"
+
+    result, outcomes, containers, calls = _clean_profiles(tmp_path, dict.fromkeys(names, stopped))
+
+    # To be stopped is no failure, and the next run goes on.
+    assert result.returncode == 0, result.stderr
+    assert outcomes == []
+    assert containers == {}
+    assert _cleaned_names(calls) == names[:1]
+
+
+@NEEDS_SHELL
+def test_given_a_profile_when_it_is_cleaned_then_the_container_has_no_more_than_a_workbench(
+    tmp_path,
+):
+    name = _profile(1)
+    _, _, _, calls = _clean_profiles(tmp_path, {name: CLEANED})
+    limit, run = calls[calls.index(next(c for c in calls if c.startswith("timeout "))) :][:2]
+    words = run.split()
+    gateway = (ROOT / "web" / "lib" / "profile-workers.cjs").read_text(encoding="utf-8")
+    start = gateway.index("function containerArguments(")
+    worker = re.findall(r"['`]([^'`]*)['`]", gateway[start : gateway.index("image,\n  ];", start)])
+
+    def options(arguments, flag):
+        return [arguments[at + 1] for at, word in enumerate(arguments) if word == flag]
+
+    def value(arguments, flag):
+        (only,) = options(arguments, flag)
+        return only
+
+    # The name and the home that the gateway gives this profile, or two could write in one home.
+    assert "const containerOf = id => `threatlint-${namespace}-${id}`;" in gateway
+    assert "const volume = name;" in gateway
+    assert value(words, "--name") == name
+    assert value(words, "--mount") == value(worker, "--mount").replace("${volume}", name)
+    for flag in ("--read-only", "--cap-drop=ALL"):
+        assert flag in words and flag in worker, flag
+    for flag in ("--security-opt", "--oom-score-adj"):
+        assert value(words, flag) == value(worker, flag), flag
+    for flag in ("--pids-limit", "--cpus"):
+        assert int(value(words, flag)) <= int(value(worker, flag)), flag
+    size = re.compile(r"size=(\d+)m")
+    ours, theirs = value(words, "--tmpfs"), value(worker, "--tmpfs")
+    assert size.sub("", ours) == size.sub("", theirs)
+    assert int(size.search(ours)[1]) <= int(size.search(theirs)[1])
+    # A Workbench has 2 GB at least; the same number twice means no swap.
+    assert "environmentLimit(key, undefined, 16, parent, 2)" in gateway
+    assert value(words, "--memory") == value(words, "--memory-swap") == "1g"
+    assert value(words, "--network") == "none"
+    assert value(words, "--pull") == "never"  # a missing image must not come from a registry
+    # User, home and state folder are those of the image. Marks in the home need the program to be process 1.
+    assert options(words, "--env") == ["THREATLINT_PROFILE_WORKER=1"]
+    assert not {"--user", "-u", "--init", "--privileged", "--volume", "-v"} & set(words)
+    assert words[-3:] == ["threatlint-profile:local", "node", "web/profile-cleanup.cjs"]
+    # The last profile ends within the hour that the service has.
+    script = CLEAN.read_text(encoding="utf-8")
+    last = int(re.search(r"^PROFILES_UNTIL=(\d+)$", script, re.M)[1])
+    assert _unit_settings(CLEANUP_SERVICE, "Service")["TimeoutStartSec"] == ["1h"]
+    assert last + int(limit.split()[-1]) + 60 < 3600
 
 
 def test_given_the_update_script_when_it_checks_the_release_then_the_workbench_still_matches():
@@ -1254,4 +1528,5 @@ def test_given_the_dockerignore_matcher_when_a_shipped_file_is_checked_then_it_i
     patterns = [line.strip() for line in lines if line.strip() and not line.startswith("#")]
 
     assert not _docker_ignored("web/web-server.cjs", patterns)
+    assert not _docker_ignored("web/profile-cleanup.cjs", patterns)
     assert not _docker_ignored("src/threatlint/cli.py", patterns)

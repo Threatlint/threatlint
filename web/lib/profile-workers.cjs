@@ -559,15 +559,19 @@ function createProfileWorkers({
       child?.kill();
       await networks.remove(network);
     };
+    const clear = () =>
+      docker('docker', ['rm', '--force', name], {
+        windowsHide: true,
+        timeout: DOCKER_MS,
+      }).catch(error => {
+        if (error.killed) throw error;
+      });
     // Before the try: without an answer nothing of this start is there, and nothing needs its cleanup.
-    await docker('docker', ['rm', '--force', name], {
-      windowsHide: true,
-      timeout: DOCKER_MS,
-    }).catch(error => {
-      if (error.killed) throw error;
-    });
+    await clear();
     try {
       await networks.create(network);
+      // The cleanup of the server uses the name of a profile that does not run, and may have begun meanwhile.
+      await clear();
       signal.throwIfAborted();
       child = spawn('docker', containerArguments({ name, network, volume, image }), {
         stdio: ['pipe', 'pipe', 'pipe'],

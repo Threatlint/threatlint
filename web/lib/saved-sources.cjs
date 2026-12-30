@@ -200,4 +200,4 @@ function pickActivation(value = {}) {
   );
 }
 
-module.exports = { createSavedSourceActivator, ACTIVATION_FIELDS, pickActivation };
+module.exports = { createSavedSourceActivator, ACTIVATION_FIELDS, connectInput, pickActivation };

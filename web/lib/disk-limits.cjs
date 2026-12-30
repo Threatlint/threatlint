@@ -5,11 +5,14 @@
  * of them asks here, in both apps: the clone of a typed address (workspaces.cjs), a source checkout (scm.cjs), a
  * working copy (working-copies.cjs), and the checkouts of ServiceNow reviews (avit-review.cjs), of DefectDojo and
  * SonarQube reviews (scanner-batch.cjs) and of *-Shell fleet reviews (two-shell-fleet.cjs). So does the copy of a
- * workspace that a runtime scan makes (runtime-sandbox.cjs).
+ * workspace that a runtime scan makes (runtime-sandbox.cjs), and a copy that is fetched again (fetch-commit.cjs).
  *
- *   createDiskLimits({ budget, home }) -> {
- *     cloning(work)                       runs work as one of the clones and source checkouts, of which CLONES may
- *                                         run at once; one more is refused before it starts
+ *   createDiskLimits({ budget, home, makeRoom }) -> {
+ *     cloning(work, { wait })             runs work as one of the clones and source checkouts, of which CLONES may
+ *                                         run at once; one more is refused before it starts, or with a signal as
+ *                                         `wait` waits for its turn until that is aborted. Work that a limit
+ *                                         stopped starts once more, from nothing, when makeRoom could remove
+ *                                         something
  *     within(directory, work, { signal }) runs work(signal), which writes into directory. Refused when there is no
  *                                         room; stopped through the signal it is given when the room ends while it
  *                                         runs. Either way it rejects with a DiskLimitError once work has settled,
@@ -27,12 +30,16 @@
  *   as they grow, also while home is measured, which can take long: what they take together is over the budget
  *   whatever home holds. Nothing is refused on a remembered size: it is measured again first. What cannot be
  *   measured has no room.
+ *
+ * makeRoom({ enough }) removes copies of repositories that nobody uses (repository-copies.cjs) until enough()
+ * answers true, and answers whether any went. It is asked before anything is written, and after a clone was stopped,
+ * never while one runs: that one is stopped at once, however long making room takes.
  */
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { HttpError } = require('./http.cjs');
-const { environmentLimit } = require('./concurrency.cjs');
+const { createLimiter, environmentLimit } = require('./concurrency.cjs');
 
 const GB = 1024 ** 3;
 const FLOOR_BYTES = 2 * GB;
@@ -51,6 +58,10 @@ class DiskLimitError extends HttpError {
     this.code = code;
   }
 }
+
+/** Whether a limit refused or stopped the work for want of room, which removing something can help. */
+const lacksRoom = error =>
+  error instanceof DiskLimitError && ['disk_full', 'storage_full'].includes(error.code);
 
 /** The bytes a profile of a shared server may use, set by its operator (profile-workers.cjs hands it on). */
 const profileBudget = () => environmentLimit('THREATLINT_PROFILE_DISK_GB', 10, 1000) * GB;
@@ -134,11 +145,12 @@ function createDiskLimits({
   measure = folderBytes,
   checkMs = CHECK_MS,
   now = Date.now,
+  makeRoom = async () => false,
 } = {}) {
   const shared = budget !== null;
   const running = new Set();
-  let clones = 0,
-    remembered = null,
+  const places = createLimiter(CLONES, Infinity);
+  let remembered = null,
     measuring = null;
 
   /** What read answers; a refusal when it fails, because then nobody knows whether there is room. */
@@ -192,7 +204,7 @@ function createDiskLimits({
   const overBudget = kept => [...running].reduce((sum, task) => sum + task.bytes, kept) > budget;
   const full = () =>
     new DiskLimitError(
-      `Your Threatlint storage on this server is full: it may use ${budget / GB} GB, most of it usually cloned repositories. Delete the reports you no longer need. An administrator of this server can remove old repositories or allow more storage.`,
+      `Your Threatlint storage on this server is full: it may use ${budget / GB} GB. Copies of repositories that are not in use were removed already. Delete reports or copies with changes that you no longer need, or ask an administrator of this server for more storage.`,
       507,
       'storage_full',
     );
@@ -213,9 +225,29 @@ function createDiskLimits({
     if (overBudget(remembered.bytes)) throw full();
   }
 
-  async function admit(directory) {
+  async function checkRoom(directory) {
     await checkFree(directory);
     await checkBudget();
+  }
+
+  async function admit(directory) {
+    try {
+      await checkRoom(directory);
+    } catch (error) {
+      if (!lacksRoom(error)) throw error;
+      const again = async () => {
+        // A look at home that began before something went does not count.
+        await measuring?.done.catch(() => {});
+        await checkRoom(directory);
+      };
+      const enough = () =>
+        again().then(
+          () => true,
+          () => false,
+        );
+      if (!(await makeRoom({ enough }))) throw error;
+      await again();
+    }
   }
 
   async function within(directory, work, { signal } = {}) {
@@ -254,19 +286,22 @@ function createDiskLimits({
     }
   }
 
-  async function cloning(work) {
-    if (clones >= CLONES)
+  async function cloning(work, { wait } = {}) {
+    if (!wait && places.active >= CLONES)
       throw new DiskLimitError(
         `${CLONES} repositories are being cloned or checked out already. Wait until one of them has finished, then try again.`,
         429,
         'clone_limit',
       );
-    clones++;
-    try {
-      return await work();
-    } finally {
-      clones--;
-    }
+    const attempt = async () => {
+      try {
+        return await work();
+      } catch (error) {
+        if (!lacksRoom(error) || !(await makeRoom({ enough: async () => false }))) throw error;
+        return work();
+      }
+    };
+    return places(attempt, { signal: wait });
   }
 
   function close() {

@@ -11,6 +11,9 @@
  * secret (an Entra password, a GitHub App private key) never leaves this process: the input holds only the derived
  * short-lived token, or the row's own token for a PAT row. A mint failure rejects with the minter's fixed error.
  *
+ * checkoutInputs(rows, provider, auth) -> the inputs of the rows that serve that source-manager provider, each as a
+ * function that opens the row (an organization's row has open()) only when it is called.
+ *
  * | row provider                          | source-manager provider                                     |
  * | github                                | github, token, organization?                                |
  * | github-enterprise-cloud               | github-enterprise-cloud with baseUrl (github when it is blank) |
@@ -129,4 +132,26 @@ async function activationInput(row, auth = activationAuth()) {
   return pickActivation({ ...(await build(row, auth)), connectionId: row.id });
 }
 
-module.exports = { activationInput, activationAuth };
+/** The source-manager provider that a row connects as (the table above); none for an address that is not usable. */
+function sourceProvider({ provider, baseUrl }) {
+  if (provider !== 'github-app')
+    return provider === 'github-enterprise-cloud' && !baseUrl ? 'github' : provider;
+  try {
+    return SOURCE_BY_KIND[githubKind(baseUrl).kind];
+  } catch {
+    return undefined;
+  }
+}
+
+function checkoutInputs(rows, provider, auth = activationAuth()) {
+  const serves = row =>
+    row.kind === 'scm' &&
+    row.enabled !== false &&
+    row.deletedAt === undefined &&
+    sourceProvider(row) === provider;
+  return rows
+    .filter(serves)
+    .map(row => async () => activationInput(row.open ? await row.open() : row, auth));
+}
+
+module.exports = { activationInput, activationAuth, checkoutInputs, SOURCE_BY_KIND };
