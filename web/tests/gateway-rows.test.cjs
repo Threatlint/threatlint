@@ -8,6 +8,9 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { setTimeout: pause } = require('node:timers/promises');
 const { createGatewayRows } = require('../lib/gateway-rows.cjs');
 const { HELD_MS, SCM_CREDENTIALS_ENV } = require('../lib/scm-handoff.cjs');
 const { isConnected, savedConnection } = require('../lib/ticket-ingestion.cjs');
@@ -20,6 +23,59 @@ const TRACKER = {
   ...{ baseUrl: 'https://acme.example.test', username: 'a@example.test', token: 'fixture-token' },
 };
 const idsOf = rows => rows.map(row => row.id);
+
+/** A profile worker. ask() is api() and send() is request(), as the gateway calls them. */
+async function startWorker(t, options) {
+  const token = crypto.randomBytes(16).toString('hex');
+  const headers = { 'x-threatlint-worker': token };
+  const harness = await startWorkbench(t, {
+    env: { THREATLINT_PROFILE_WORKER: '1', THREATLINT_WORKER_TOKEN: token },
+    ...options,
+  });
+  return {
+    root: harness.root,
+    ask: (route, body) => harness.api(route, body, headers),
+    send: (method, route) => harness.request(method, route, undefined, headers),
+  };
+}
+
+/** A source manager with one repository, whose folders are made in root(). `connects` has what each connect() got. */
+function oneRepository(root) {
+  const REPOSITORY = {
+    ...{ id: 'r1', fullName: 'payments/api', branch: 'main' },
+    webUrl: 'https://dev.azure.com/contoso/payments/_git/api',
+  };
+  const connects = [];
+  const sessions = [];
+  const repositoryIn = tempDir => {
+    const repoPath = path.join(tempDir, 'repository');
+    fs.mkdirSync(path.join(repoPath, '.git'), { recursive: true });
+    return repoPath;
+  };
+  const managers = {
+    list: () => [...sessions],
+    connect: async (input, options) => {
+      connects.push([input, options]);
+      const session = { id: `s${connects.length}`, provider: input.provider, account: 'contoso' };
+      if (!options?.unlisted) sessions.push(session);
+      return session;
+    },
+    disconnect: id => {
+      const at = sessions.findIndex(session => session.id === id);
+      return at >= 0 && Boolean(sessions.splice(at, 1));
+    },
+    repositories: async () => ({ repositories: [REPOSITORY], hasMore: false }),
+    checkout: async () => {
+      const tempDir = fs.mkdtempSync(path.join(root(), 'threatlint-scm-'));
+      const { fullName: repository, webUrl, branch } = REPOSITORY;
+      const provenance = { provider: SCM.provider, repository, webUrl, branch };
+      provenance.commit = 'a'.repeat(40);
+      return { tempDir, repoPath: repositoryIn(tempDir), provenance };
+    },
+    restore: async (_id, { tempDir }) => Boolean(repositoryIn(tempDir)),
+  };
+  return { managers, connects };
+}
 
 describe('Feature: a worker uses the last hand-off alone', () => {
   it('Scenario: Given source-control rows, when time passes and a newer hand-off comes, then each read says what a run may use at that moment', t => {
@@ -70,17 +126,12 @@ describe('Feature: a worker uses the last hand-off alone', () => {
   });
 
   it('Scenario: Given a worker, when the gateway posts source-control rows, then it answers how many it kept, its CLI runs get them, and a body that is no list or too long is refused', async t => {
-    const token = crypto.randomBytes(16).toString('hex');
     const runs = [];
     const sidekickCli = async ([command], _input, _onLine, { env }) => {
       runs.push({ command, handed: JSON.parse(env[SCM_CREDENTIALS_ENV] ?? '{}').connections });
       return { code: 0, json: { organizations: [], default: '' } };
     };
-    const harness = await startWorkbench(t, {
-      env: { THREATLINT_PROFILE_WORKER: '1', THREATLINT_WORKER_TOKEN: token },
-      integrations: { sidekickCli },
-    });
-    const ask = (route, body) => harness.api(route, body, { 'x-threatlint-worker': token });
+    const { ask } = await startWorker(t, { integrations: { sidekickCli } });
     const post = connections => ask('/internal/management/scm', { connections });
     assert.deepEqual((await post([SCM, { id: 'malformed' }])).body, { ok: true, count: 1 });
     const { organizations } = (await ask('/api/sidekick/orgs')).body;
@@ -93,5 +144,44 @@ describe('Feature: a worker uses the last hand-off alone', () => {
       assert.equal(refused.status, 400);
       assert.deepEqual(refused.body, { error: 'Invalid source-control connections' });
     }
+  });
+
+  it('Scenario: Given a worker that has no connections of its own, when the gateway connects a source and later hands over its row, then the source stays connected, and a clone is fetched again with that row', async t => {
+    let root = '';
+    const { managers, connects } = oneRepository(() => root);
+    const worker = await startWorker(t, {
+      sourceManagers: managers,
+      integrations: {
+        execFile: async () => {
+          throw new Error('no git in this test');
+        },
+        securityScannerCli: async () => ({ code: 0, stdout: '{"status":"completed"}', stderr: '' }),
+      },
+    });
+    const { ask, send } = worker;
+    root = worker.root;
+    const { id: _row, ...input } = SCM;
+    const activation = { ...input, connectionId: crypto.randomUUID() };
+    const { id: connectionId } = (await ask('/internal/management/source', activation)).body;
+    // The worker's own registry is empty: were it asked, the session would count as one whose row is gone.
+    assert.deepEqual(idsOf((await ask('/api/scm/connections')).body), [connectionId]);
+
+    const { status, body } = await ask('/api/scm/checkout', { connectionId, repositoryId: 'r1' });
+    assert.equal(status, 201, JSON.stringify(body));
+    await send('DELETE', `/api/scm/connections/${connectionId}`);
+    assert.equal((await send('DELETE', `/api/session/${body.sessionId}/files`)).status, 200);
+    assert.equal(fs.existsSync(body.repoPath), false);
+    await ask('/internal/management/scm', { connections: [SCM] });
+    const { id } = (await ask('/api/security-scanner/scans', { sessionId: body.sessionId })).body;
+    let scan;
+    do {
+      await pause(5);
+      scan = (await ask(`/api/security-scanner/scans/${id}`)).body;
+    } while (scan.status === 'running');
+    assert.deepEqual([scan.status, scan.error], ['completed', undefined]);
+    assert.deepEqual(connects, [
+      [input, undefined],
+      [input, { unlisted: true }],
+    ]);
   });
 });

@@ -39,7 +39,7 @@ const connectionsNotUsed = organization =>
 /**
  * configuration: createOrganizationConfiguration()'s. localConnections() answers how many connections
  * are saved on this computer. activateSource(organization, input, { renew, revision }) connects a source
- * (sources.cjs activateShared()). network is what the requests to a server a person typed go through.
+ * (source-service.cjs activateShared()). network is what the requests to a server a person typed go through.
  */
 function registerOrganizationIntegrationRoutes(
   app,

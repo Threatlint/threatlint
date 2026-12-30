@@ -8,7 +8,6 @@ const design = require('../lib/design-inputs.cjs');
 const { createPipeline } = require('../lib/pipeline.cjs');
 const { makePdf, page } = require('./helpers/pdf-fixture.cjs');
 const { makeZip } = require('./helpers/zip-fixture.cjs');
-const { parseFiles } = require('../lib/routes/design-inputs.cjs');
 
 const file = (name, content) => ({
   name,
@@ -275,13 +274,13 @@ describe('design inputs: bundles and prompts', () => {
       /Duplicate design input name/,
     );
     for (const content of ['A', 'AA=A', 'AAAA=', 'AB==', '===='])
-      assert.throws(() => parseFiles({ files: [{ name: 'bad.md', content }] }), /base64/);
-    assert.deepEqual(parseFiles({ files: [{ name: 'good.md', content: 'YQ==\n' }] }), [
+      assert.throws(() => design.parseFiles({ files: [{ name: 'bad.md', content }] }), /base64/);
+    assert.deepEqual(design.parseFiles({ files: [{ name: 'good.md', content: 'YQ==\n' }] }), [
       file('good.md', 'a'),
     ]);
     assert.throws(
       () =>
-        parseFiles({
+        design.parseFiles({
           files: [
             { name: 'large.md', content: Buffer.alloc(design.MAX_FILE + 1).toString('base64') },
           ],

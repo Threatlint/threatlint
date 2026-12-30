@@ -1193,7 +1193,7 @@ Requests a fresh token for the saved GitHub App and reconnects it.
 
 **Permission:** `review`. Uses a saved connection, a sign-in or a key you send.
 
-Use it after its settings or permissions changed.
+Use it after its settings or permissions changed. When another App or host was saved since, the earlier connection ends and the saved App gets its own: the token of one host is never sent to another.
 
 Contacts GitHub.
 

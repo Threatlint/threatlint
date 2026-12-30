@@ -50,7 +50,8 @@ const { webOrigin, originAllowed } = require('./lib/gateway/origin-policy.cjs');
 const { requestPath, withoutParameter } = require('./lib/gateway/request-path.cjs');
 const { registerPageFiles, registerPageShell } = require('./lib/routes/page-files.cjs');
 const { registerLibraryRoutes } = require('./lib/gateway/library-routes.cjs');
-const { createLibrarySync } = require('./lib/gateway/library-sync.cjs');
+const { createLibrarySync } = require('./lib/data/library-sync.cjs');
+const { workerFetch, workerJson } = require('./lib/gateway/worker-fetch.cjs');
 const { createFileReportLibrary } = require('./lib/data/report-library-file.cjs');
 const { createPgReportLibrary } = require('./lib/data/report-library-pg.cjs');
 const { createDatabase, untilDatabaseReady } = require('./lib/data/database.cjs');
@@ -332,6 +333,8 @@ function createWebApp(options = {}) {
   librarySync = createLibrarySync({
     library,
     workers,
+    fetchJson: workerJson,
+    fetchBinary: workerFetch,
     // A member removed from their company publishes nothing more: neither through Threatlint's member
     // list nor through Auth0 alone. A background sync (periodic or before retirement) has no request,
     // so mayPublish (live-sessions.cjs, created below) asks the company and membership checks a request

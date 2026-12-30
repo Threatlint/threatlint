@@ -24,6 +24,9 @@ const {
   clearInstallationTokens,
 } = require('../lib/github-app.cjs');
 const { MANAGED, NOT_LOGINS } = require('./helpers/github-logins.cjs');
+const { createSourceService } = require('../lib/source-service.cjs');
+const { temporaryDirectory, withEnvironment } = require('./helpers/fs-env.cjs');
+const { noOrganization } = require('./helpers/saved-token-routes.cjs');
 const { createWorkbench } = require('../server.js');
 
 const APP_ID = '1000001',
@@ -317,6 +320,7 @@ describe('Workbench Sources with the GitHub App the CLI saved', () => {
         const item = connected.find(entry => entry.id === id && !entry.closed);
         assert.ok(item);
         item.token = token;
+        item.renewed = (item.renewed || 0) + 1;
         return { id };
       },
       checkout: async () => {
@@ -435,6 +439,35 @@ describe('Workbench Sources with the GitHub App the CLI saved', () => {
     );
   });
 
+  for (const { apiUrl, provider, asked, ask } of [
+    {
+      apiUrl: 'https://api.example.ghe.com',
+      provider: 'github-enterprise-cloud',
+      asked: 'listed',
+      ask: () => call('GET', '/api/scm/connections'),
+    },
+    {
+      apiUrl: CONFIG.apiUrl,
+      provider: 'github',
+      asked: 'reconnected',
+      ask: () => call('POST', '/api/scm/reconnect', { provider: 'github' }),
+    },
+  ])
+    it(`Scenario: Given a session of the App, when the CLI saves the App of ${new URL(apiUrl).host} and sources are ${asked}, then the old session ends without a new token and that host gets its own`, async () => {
+      const old = connected.find(item => !item.closed);
+      const renewed = old.renewed;
+      fs.writeFileSync(configPath(), JSON.stringify({ ...CONFIG, apiUrl }), { mode: 0o600 });
+      const result = await ask();
+      assert.equal(result.status, 200, result.text);
+      const [live, ...more] = connected.filter(item => !item.closed);
+      assert.deepEqual([old.closed, old.renewed, more], [true, renewed, []]);
+      assert.deepEqual(
+        [live.provider, live.baseUrl],
+        [provider, provider === 'github' ? undefined : apiUrl],
+      );
+      assertNoSecrets(result.text);
+    });
+
   it('Scenario: Given the CLI removed its App, when sources are listed, then the App connection is closed and the Workbench has no settings route for it', async () => {
     fs.rmSync(configPath());
     const listed = await call('GET', '/api/scm/connections');
@@ -443,5 +476,142 @@ describe('Workbench Sources with the GitHub App the CLI saved', () => {
     assert.ok(fs.existsSync(KEY_FILE), 'the key file is left in place');
     for (const method of ['GET', 'POST', 'DELETE'])
       assert.equal((await call(method, '/api/github/settings')).status, 404);
+  });
+});
+
+/** A row of Integrations that connects itself when sources are listed. */
+const AZURE_ROW = {
+  id: 'azure-row',
+  kind: 'scm',
+  provider: 'azure-devops',
+  enabled: true,
+  organization: 'contoso',
+  token: 'test-azure-token',
+};
+
+describe('Feature: the App the CLI saved connects once at a time, and never for an open organization', () => {
+  /**
+   * A source service whose second connection waits for release(), because the CLI saved another App. gitlab(baseUrl)
+   * is `threatlint gitlab login`; asked are the arguments of each CLI call, activated the rows of Integrations.
+   */
+  async function changedApp(t) {
+    withEnvironment(t, { THREATLINT_HOME: temporaryDirectory(t, 'threatlint-home-') });
+    const saved = apiUrl => fs.writeFileSync(configPath(), JSON.stringify({ ...CONFIG, apiUrl }));
+    const commands = [];
+    const activated = [];
+    let gitlab = [];
+    let live = [];
+    let made = 0;
+    let organization = null;
+    const rows = [];
+    const waiting = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const scm = {
+      list: () => live,
+      connect: async ({ provider, baseUrl }) => {
+        const id = `session-${++made}`;
+        if (made === 2) {
+          started.resolve();
+          await waiting.promise;
+        }
+        const account = provider === 'gitlab' ? new URL(baseUrl).host : 'example-org';
+        live.push({ id, provider, account });
+        return { id };
+      },
+      disconnect: id => {
+        live = live.filter(item => item.id !== id);
+      },
+      repositories: async id => ({ id }),
+    };
+    const sources = createSourceService({
+      ...noOrganization(scm),
+      store: { scope: () => organization },
+      scm,
+      activateSavedSource: async ({ connectionId }) => activated.push(connectionId),
+      ownSources: () => !organization,
+      openOrganization: () => organization,
+      integrations: {
+        managedSources: () => rows,
+        threatlintCli: async args => {
+          commands.push(args.join(' '));
+          await new Promise(resolve => setTimeout(resolve, 5));
+          if (args[1] === 'token') return { code: 0, stdout: 'test-gitlab-token' };
+          return {
+            code: 0,
+            stdout: JSON.stringify({ targets: args[0] === 'gitlab' ? gitlab : [] }),
+          };
+        },
+        githubApp: {
+          installationToken: async () => ({ token: TOKEN, expiresAt: Date.now() + 3_600_000 }),
+        },
+      },
+    });
+    saved(CONFIG.apiUrl);
+    await sources.list();
+    commands.length = 0;
+    rows.push(AZURE_ROW);
+    saved('https://api.example.ghe.com');
+    const asked = sources.repositories('session-1');
+    await started.promise;
+    return {
+      sources,
+      asked,
+      commands,
+      activated,
+      live: () => live.map(item => item.id),
+      release: waiting.resolve,
+      gitlab: baseUrl => {
+        gitlab = [{ provider: 'gitlab', baseUrl }];
+      },
+      open: () => {
+        organization = 'org-1';
+        sources.dropUnused();
+      },
+    };
+  }
+
+  it('Scenario: Given another App is connecting, when an organization is opened first, then the call is refused and no connection of the person stays', async t => {
+    const { asked, live, release, open } = await changedApp(t);
+    open();
+    release();
+    await assert.rejects(asked, { code: 'SCM_SAVED_CREDENTIAL_UNAVAILABLE' });
+    assert.deepEqual(live(), []);
+  });
+
+  it('Scenario: Given another App is connecting, when sources are listed meanwhile, then both use that one connection and the listed one can be used', async t => {
+    const { sources, asked, live, release } = await changedApp(t);
+    const listing = sources.list();
+    // Time for a second connection of its own, which there must not be.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    release();
+    await assert.rejects(asked, { code: 'SCM_CREDENTIALS_REFRESHED' });
+    assert.deepEqual(
+      (await listing).map(item => item.id),
+      ['session-2'],
+    );
+    assert.deepEqual(live(), ['session-2']);
+    assert.deepEqual(await sources.repositories('session-2'), { id: 'session-2' });
+  });
+
+  it('Scenario: Given sources are listed while another App is connecting, when an organization is opened first, then nothing else the person saved is read or connected', async t => {
+    const { sources, asked, commands, activated, live, release, open } = await changedApp(t);
+    const listing = sources.list();
+    open();
+    release();
+    await assert.rejects(asked, { code: 'SCM_SAVED_CREDENTIAL_UNAVAILABLE' });
+    assert.deepEqual([await listing, live(), activated, commands], [[], [], [], []]);
+  });
+
+  it('Scenario: Given a reconnect waits for another App, when sources are listed meanwhile, then a new GitLab login is connected once', async t => {
+    const { sources, asked, commands, release, gitlab } = await changedApp(t);
+    gitlab('https://gitlab.example.test');
+    const reconnecting = sources.reconnect({ provider: 'github' });
+    const listing = sources.list();
+    release();
+    await assert.rejects(asked, { code: 'SCM_CREDENTIALS_REFRESHED' });
+    await listing;
+    const accounts = (await reconnecting).map(item => item.provider);
+    assert.equal(accounts.filter(provider => provider === 'gitlab').length, 1);
+    assert.equal(commands.filter(command => command.startsWith('gitlab token')).length, 1);
   });
 });

@@ -257,30 +257,32 @@ Strict rules, with no exceptions:
   `@modelcontextprotocol/*` or `@auth0/*`.
 - No module under `lib/` requires a module outside `lib/` (an entry file or
   `desktop/*.cjs`). JSON data such as `../package.json` is not an edge.
-
-Ratcheted rules, each with an allowlist in the test:
-
-- The cycles counted with lazy edges must equal `ALLOWED_CYCLES`. Today
-  there is one: `servicenow.cjs` and the six family modules that load on
-  first use and read its constants back (the allowlisted exception to the
-  split rule below).
 - Only entry files, `lib/management-gateway.cjs`,
   `lib/gateway/organization-routes.cjs` and
   `lib/routes/organization-integrations.cjs` (which mounts
-  `shared-connections.cjs` behind its own gate) require route modules.
-  `ALLOWED_ROUTE_EDGES` lists the two lazy requires in
-  `lib/mcp-workflows.cjs` that reuse the design-input and scan-import parsers.
+  `shared-connections.cjs` behind its own gate) require route modules. What a
+  route and another caller share is a domain module: the MCP tools read an
+  upload with the parsers that the routes use, `parseFiles` in
+  `lib/design-inputs.cjs` and `parseJsonUpload` in
+  `lib/scan-import/vocabulary.cjs`.
 
-Five more ratcheted rules keep the core usable without a page. Where a list
-has a number, the number must match: a new use in a listed file fails too.
+One ratcheted rule with an allowlist in the test: the cycles counted with lazy
+edges must equal `ALLOWED_CYCLES`. Today there is one: `servicenow.cjs` and the
+six family modules that load on first use and read its constants back (the
+allowlisted exception to the split rule below).
+
+Six more rules keep the core usable without a page. R2 is strict; the others
+are ratcheted. Where a list has a number, the number must match: a new use in a
+listed file fails too.
 
 | Rule | What it says                                                                                                                    | List in the test          |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
 | R1   | A domain module registers no route or middleware on `app`, `router` or `routes` (`all`, `route` and `use` count too)            | `ALLOWED_ROUTES`          |
-| R2   | A domain module requires no transport module, except the kernel leaf `lib/http.cjs`                                             | `ALLOWED_TRANSPORT_EDGES` |
+| R2   | A domain module requires no transport module, except the kernel leaf `lib/http.cjs`                                             | none: strict              |
 | R3   | A function of `lib/routes` that registers routes (`register…`, `add…`) answers nothing; who needs the service makes it          | `ALLOWED_ANSWERS`         |
 | R4   | `THREATLINT_PROFILE_WORKER` is read only by the guards of the process; everything else takes what the app can do as a parameter | `WORKER_QUESTIONS`        |
 | R5   | In `web/public`, only `web-profile.js` asks which app it is in (checked in `ui-kernel-architecture.test.cjs`, see below)        | `WEB_QUESTIONS`           |
+| R7   | A module of `lib/routes` requires no `node:fs`, `node:child_process`, `python-cli`, `threatlint-config` or `servicenow-client`  | `ALLOWED_SERVICE_WORK`    |
 
 R5 counts, for each file, the lines that read or destructure `profile.web`, use
 its other names `web()` and `onWeb`, read `threatlintDesktop`, or read

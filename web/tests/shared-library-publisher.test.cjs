@@ -2,7 +2,7 @@
 
 /**
  * Feature: a signed-in member's reports are published to the team library (lib/shared-library/
- * publisher.cjs), by the web gateway's own sync (gateway/library-sync.cjs) reading this Workbench's
+ * publisher.cjs), by the web gateway's own sync (data/library-sync.cjs) reading this Workbench's
  * local library in-process. Consent decides whether reports saved before signing in go too, AVIT
  * reviews never do, a saved report goes after a short quiet period, and a Workbench that never
  * listens (the default one requiring server.js builds) does nothing at all.

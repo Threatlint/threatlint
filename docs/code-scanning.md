@@ -69,7 +69,7 @@ Every scan tells the model to examine a fixed table of 18 checks. A check is a n
 | `broad-crypto-security` | Cryptography misuse sweep | CWE-327, CWE-326, CWE-323, CWE-329, CWE-1204, CWE-338, CWE-335, CWE-347, CWE-295, CWE-297, CWE-208, CWE-780, CWE-1240 | Required minimum |
 | `broad-ai-security` | AI and LLM application security sweep | CWE-1427, CWE-1426, CWE-863, CWE-250, CWE-201, CWE-770 | Applications that call a model have their own flaws (prompt injection, model output reaching a sink, tool authority) that no other check names. |
 
-The table lives in `src/threatlint/code_scan_checks.py`. A check is guidance for a model, not a rule: it tells the model what to trace and when not to report. It does not match code, and a model can still miss what a check describes.
+The table lives in `src/threatlint/code_scan_checks.py`. The [vulnerability scanner](agents.md#appsec-vulnerability-scanner) agent works through the same checks; a test keeps its text equal to the table. A check is guidance for a model, not a rule: it tells the model what to trace and when not to report. It does not match code, and a model can still miss what a check describes.
 
 ```bash
 threatlint code-scan --list-checks

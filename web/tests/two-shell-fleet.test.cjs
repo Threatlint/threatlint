@@ -20,6 +20,7 @@ const { createMcpServer } = require('../lib/mcp.cjs');
 const { createStore } = require('../lib/store.cjs');
 const { createWorkScope, sameScope } = require('../lib/work-scope.cjs');
 const { fullDisk, FULL } = require('./helpers/full-disk.cjs');
+const { noOrganization } = require('./helpers/saved-token-routes.cjs');
 
 const FAKE = path.join(__dirname, 'fixtures', 'fake-xshell-cli.cjs');
 const GITHUB = {
@@ -563,24 +564,26 @@ test('the review scope tells the agent what the workspace holds and forbids clea
   assert.ok(scope.length < 12_000);
 });
 
-test('the sources facade exposes credentialFor and restore only as non-enumerable host accessors', async () => {
-  const { registerSourceRoutes } = require('../lib/routes/sources.cjs');
-  const app = express();
+test('the source service exposes credentialFor, restore and activateShared only as non-enumerable host accessors', async () => {
+  const { createSourceService } = require('../lib/source-service.cjs');
   const scm = {
     list: () => [{ id: GITHUB.id, provider: 'github', account: 'acme' }],
     credential: id => ({ provider: 'github', token: TOKENS[id], kind: 'user' }),
   };
-  const facade = registerSourceRoutes(app, { store: {}, scm, integrations: { githubApp: {} } });
-  for (const name of ['credentialFor', 'restore']) {
+  const integrations = { githubApp: {} };
+  const facade = createSourceService({ ...noOrganization(scm), store: {}, scm, integrations });
+  for (const name of ['credentialFor', 'restore', 'activateShared']) {
     assert.equal(typeof facade[name], 'function');
     assert.equal(Object.keys(facade).includes(name), false);
     assert.equal({ ...facade }[name], undefined);
   }
   assert.equal((await facade.credentialFor(GITHUB.id)).token, TOKENS[GITHUB.id]);
-  const legacy = registerSourceRoutes(express(), {
+  const older = { list: () => [] };
+  const legacy = createSourceService({
+    ...noOrganization(older),
     store: {},
-    scm: { list: () => [] },
-    integrations: { githubApp: {} },
+    scm: older,
+    integrations,
   });
   await assert.rejects(legacy.credentialFor(GITHUB.id), /cannot share credentials/);
 });

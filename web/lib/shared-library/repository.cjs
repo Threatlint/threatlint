@@ -2,7 +2,7 @@
 
 /**
  * The shared report library in a Supabase project, as a report library repository: the contract
- * gateway/library-sync.cjs publishes through (upsert, versions, exists, with the LibraryRejection
+ * data/library-sync.cjs publishes through (upsert, versions, exists, with the LibraryRejection
  * conventions it relies on) plus the reads of /api/library/* (list, findings, facets, get, artifact,
  * remove) and the object sweep.
  *
@@ -46,6 +46,7 @@ const {
   objectOf,
   perReport,
   definite,
+  badPublishAnswer,
   reportArgument,
   recordFrom,
   findingRecord,
@@ -248,15 +249,7 @@ function createSupabaseRepository({
     const status = ['published', 'unchanged', 'deleted'].includes(answer.status)
       ? answer.status
       : null;
-    if (!status)
-      throw Object.assign(
-        new SupabaseError(
-          'unavailable',
-          'bad_answer',
-          'The shared library answered a publish with something unexpected',
-        ),
-        { perReport: true },
-      );
+    if (!status) throw badPublishAnswer();
     if (status === 'deleted') await removeQuietly(uploaded, `deleted report ${published.id}`);
     const previous = typeof answer.previous_version === 'string' ? answer.previous_version : '';
     if (status === 'published' && VERSION.test(previous) && previous !== published.version)
