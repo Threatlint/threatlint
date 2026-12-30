@@ -695,6 +695,37 @@ describe('Feature: the Settings routes answer the sign-in view and nothing else'
     await harness.request('DELETE', '/api/codex/login');
   });
 
+  it('Scenario: Given a Workbench whose model code scan runs, when the page starts a sign-in, then it is refused with 409 until the scan has ended', async t => {
+    const children = [];
+    const ended = { code: 1, stdout: '', stderr: '' };
+    let finish;
+    const harness = await startWorkbench(t, {
+      integrations: {
+        codexLogin: integration(children),
+        // Ends when the test says so, or when the Workbench closes.
+        securityScannerCli: (_args, { signal }) =>
+          new Promise(resolve => {
+            finish = () => resolve(ended);
+            signal.addEventListener('abort', finish);
+          }),
+      },
+    });
+    const { sessionId } = await harness.createWorkspace('scanned');
+    const scan = { sessionId, modelScan: true, provider: 'codex' };
+    const started = await harness.api('/api/security-scanner/scans', scan);
+    assert.equal(started.status, 202);
+    await until(() => finish);
+    assert.equal((await harness.api('/api/codex/login', {})).status, 409);
+    assert.equal(children.length, 0);
+    finish();
+    let status = 'running';
+    while (status === 'running')
+      ({ status } = (await harness.api(`/api/security-scanner/scans/${started.body.id}`)).body);
+    assert.equal((await harness.api('/api/codex/login', {})).status, 200);
+    await until(() => children.length === 1);
+    await harness.request('DELETE', '/api/codex/login');
+  });
+
   it('Scenario: Given a profile worker waiting for approval with no socket open, when the gateway probes its activity, then the worker reports busy until the sign-in ends', async t => {
     const children = [];
     const token = 'synthetic-codex-worker-token';

@@ -270,7 +270,7 @@ coordination control, not a filesystem lock against another editor or another ap
 | Python AVIT queue/orchestrator | Existing queue lifecycle and runner behavior | No; not migrated |
 | Sidekick report generation | Existing `--workers`, default 10, clamped 1–32 | No |
 | Sidekick bulk triage | Existing `--workers`, default 4, clamped 1–16; ServiceNow client has its existing four-call semaphore | No |
-| Security scanner baseline / optional engines | Separate scanner service; at most three active Workbench scans, one operation per repository; optional engines have their own bounds | No model workers; scanner results feed the evidence ledger |
+| Security scanner baseline / optional engines | Separate scanner service; at most three active Workbench scans, one operation per repository; optional engines have their own bounds | No model workers, unless the optional model code scan is selected: it is one model run in a review slot; scanner results feed the evidence ledger |
 | GitHub scanner and reviewed deterministic fix workflow | Workflow job timeout/concurrency, trusted tool source, exact revision binding, explicit reviewed apply | No model ensemble; fix execution remains separate from read-only analysts |
 | Native Codex / Claude Code internal tools | The native client's own scheduling | No new control over the client's internal scheduler |
 

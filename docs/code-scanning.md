@@ -237,7 +237,7 @@ The engine card records the provider, the model and a `promptDigest`, so you can
 ## What Threatlint checks
 
 - **The file exists in the scan.** Each reported file must be in the bounded snapshot the security scanner also uses (supported text files up to 1 MB, at most 10,000 files and 100 MB) and inside the paths you asked for. Anything else is rejected as `outsideScope`.
-- **The quoted code exists.** Each finding must quote code from its file. The finding moves to the quoted line nearest the line the model gave. A quote that is not in the file rejects the finding as `quoteNotFound`. Entries that are not findings are rejected as `invalid`.
+- **The quoted code exists.** Each finding must quote code from its file. The finding moves to the quoted line nearest the line the model gave. A quote that is not in the file rejects the finding as `quoteNotFound`. Entries that are not findings, and findings whose title holds only spaces or NUL characters, are rejected as `invalid`; a missing or empty title gets a default title. NUL characters are removed from the title, impact and recommendation.
 - **Secrets stay redacted.** Snippets and text pass through the guard's secret patterns, and secret findings show no snippet.
 - **Labels stay honest.** Every finding is `MODEL_REPORTED`, with `deterministic: false`. `modelConfidence` keeps the model's own `CONFIRMED`, `PLAUSIBLE` or `THEORETICAL` label.
 
@@ -262,6 +262,6 @@ Installing Threatlint or choosing a provider does not grant CVP or Daybreak acce
 - Results vary between runs, and one run is not complete coverage.
 - Each pass is a full agentic review, so cost and time grow with repository size and the number of passes. Use paths and `--focus` to narrow a scan.
 - The source and inspected evidence go to the provider you select. A local model keeps them on your machine.
-- `code-scan` is a CLI command. The Workbench security scanner does not run it yet.
+- In the app, **Review code → Run scanners** runs it when you tick **Model code scan**: see [Run a security scan](security-scanner.md#add-the-model-code-scan). There it runs one pass over every check, with your own Claude, Claude Code, Codex or Copilot model. The MCP `start_scan` tool starts it with `modelScan`, and takes `checks` to narrow it.
 
 **Next:** [Run a security scan](security-scanner.md) for deterministic coverage, or [triage findings](finding-intelligence.md) once you have both.

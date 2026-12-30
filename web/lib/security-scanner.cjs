@@ -4,24 +4,72 @@
  * Session-scoped scans and server-owned fix plans. The client never supplies source edits. A scan
  * belongs to the organization that was open when it started (work-scope.cjs) and is found only there.
  * copies (repository-copies.cjs) gets the files of a workspace again when they are away.
+ *
+ * A scan may also ask for the model code scan (`modelScan`): the CLI then sends code to the chosen model, whose
+ * settings and key live in that run alone (cli-model.cjs) and are on no scan. The scan after a fix never runs it.
+ * It takes a review slot: while it waits for one the scan says `waiting`, and is not one of the three that run.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { HttpError } = require('./http.cjs');
-const { runCli } = require('./python-cli.cjs');
+const { runCli, timeoutFor } = require('./python-cli.cjs');
 const { OWN_WORK, sameScope } = require('./work-scope.cjs');
 const { requireRepository } = require('./working-copies.cjs');
 const { discardFolder } = require('./remove-folder.cjs');
 const { folderKey } = require('./repo-store.cjs');
 const { NO_COPIES } = require('./repository-copies.cjs');
+const { NO_ORGANIZATION_MODEL } = require('./organization-model.cjs');
+const { planCliModel, resolveCliModel } = require('./cli-model.cjs');
+const { redactSecrets } = require('./pipeline.cjs');
+const { createReviewSlots } = require('./concurrency.cjs');
 
 const LIMIT = 25;
+// Longer than the hour a model runner allows itself plus the engines before it: the runner's own limit ends a
+// slow pass, and the result still comes back with the deterministic findings.
+const MODEL_SCAN_TIMEOUT_MS = 60 * 60_000 + timeoutFor(0);
+// The checks of the model code scan, as threatlint.code_scan_checks.CHECKS has them
+// (tests/test_scanner_engine_drift.py).
+const MODEL_CHECKS = Object.freeze([
+  'sql-injection',
+  'nosql-injection',
+  'command-injection',
+  'code-injection',
+  'xxe',
+  'insecure-deserialization',
+  'xss',
+  'ssrf',
+  'path-traversal',
+  'broken-access-control',
+  'hardcoded-secrets',
+  'crypto-weak-hash',
+  'broad-web-security',
+  'broad-api-security',
+  'broad-auth-security',
+  'broad-business-logic',
+  'broad-crypto-security',
+  'broad-ai-security',
+]);
+const FAILED = 'Security scanner failed; no clean result is claimed';
 const FIX_RULES = new Set(['TL-DEBUG-ENABLED', 'TL-PY-YAML', 'TL-TLS-VERIFY-OFF']);
 const copy = value => structuredClone(value);
 /** A scan as callers and the CLI see it, without whose it is. */
 const shown = ({ organization: _organization, ...scan }) => copy(scan);
+
+/** The error of a failed command: stderr as one JSON document, or its last line. No other text of it is shown. */
+function failure(stderr) {
+  const text = String(stderr ?? '').trim();
+  for (const candidate of [text, text.split(/\r?\n/).at(-1)]) {
+    try {
+      const { error } = JSON.parse(candidate);
+      if (typeof error === 'string' && error) return error;
+    } catch {
+      /* stderr may contain source or credentials */
+    }
+  }
+  return FAILED;
+}
 
 function createSecurityScanner({
   store,
@@ -31,12 +79,16 @@ function createSecurityScanner({
   isSessionBusy = () => false,
   work = OWN_WORK,
   copies = NO_COPIES,
+  organizationModel = NO_ORGANIZATION_MODEL,
+  reviewSlots = createReviewSlots(),
 }) {
   const scans = new Map();
   const plans = new Map();
   const active = new Set();
   const controllers = new Map();
   const pending = new Set();
+  // Model code scans from their start to their end.
+  let modelScans = 0;
   let closed = false;
   const cli = integrations.securityScannerCli || integrations.threatlintCli || runCli;
   function sessionFor(id, organization) {
@@ -61,7 +113,8 @@ function createSecurityScanner({
     if (!work.owns(scan)) throw new HttpError('Scan not found', 404);
     return scan;
   }
-  async function invoke(args, input, signal, session) {
+  /** model: resolveCliModel()'s answer for a scan with the model code scan; its key is taken out of all that is read. */
+  async function invoke(args, input, signal, session, model) {
     const policies = scannerPolicies?.forSession(session) || [];
     // Its temporary folder: a command that is killed leaves the snapshot it gave to an engine there.
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-sc-'));
@@ -74,19 +127,15 @@ function createSecurityScanner({
       const result = await cli(['security-scanner', ...args], {
         input: input === undefined ? undefined : JSON.stringify(input),
         signal,
-        env: { THREATLINT_REVIEWED_TRIVY_POLICY: policyFile, TMPDIR: directory },
+        env: { ...model?.env, THREATLINT_REVIEWED_TRIVY_POLICY: policyFile, TMPDIR: directory },
+        ...(model ? { timeoutMs: MODEL_SCAN_TIMEOUT_MS } : {}),
       });
       if (result.code !== 0) {
-        let detail = 'Security scanner failed; no clean result is claimed';
-        try {
-          detail = JSON.parse(result.stderr).error || detail;
-        } catch {
-          /* stderr may contain source or credentials */
-        }
-        throw new HttpError(detail);
+        const detail = failure(result.stderr);
+        throw new HttpError(model ? redactSecrets(model.redact(detail)) : detail);
       }
       try {
-        return JSON.parse(result.stdout);
+        return JSON.parse(model ? model.redact(result.stdout) : result.stdout);
       } catch {
         throw new HttpError('Security scanner returned invalid output');
       }
@@ -158,6 +207,19 @@ function createSecurityScanner({
       engines.some(engine => !['semgrep', 'trivy', 'mobsf'].includes(engine))
     )
       throw new HttpError('Choose supported scanner engines');
+    if (body.modelScan !== undefined && typeof body.modelScan !== 'boolean')
+      throw new HttpError('modelScan must be true or false');
+    const checks = body.checks ?? [];
+    if (
+      (body.checks !== undefined && body.modelScan !== true) ||
+      !Array.isArray(checks) ||
+      checks.length > MODEL_CHECKS.length ||
+      checks.some(check => !MODEL_CHECKS.includes(check))
+    )
+      throw new HttpError('Choose supported checks');
+    // Refused here, before anything runs; its key is asked for when the scan starts.
+    const planned = body.modelScan ? planCliModel(body, { organization, organizationModel }) : null;
+    // A model code scan that waits for a review slot is one of the three: all of them start when slots free.
     if ([...scans.values()].filter(item => item.status === 'running').length >= 3)
       throw new HttpError('Three scans are already running', 429);
     const id = crypto.randomUUID();
@@ -170,16 +232,46 @@ function createSecurityScanner({
       findings: [],
       engines: [],
       requestedEngines: [...new Set(engines)],
+      ...(planned ? { modelScan: true } : {}),
+      ...(checks.length ? { requestedChecks: [...new Set(checks)] } : {}),
       coverage: { status: 'unknown' },
       ...(organization ? { organization } : {}),
     };
     scans.set(id, scan);
     trim(organization);
+    const args = repo => ['scan', '--repo', repo, ...engineArgs(scan.requestedEngines)];
+    // A model code scan takes a review slot, like every other review by a model.
+    const withModel = async (repo, signal) => {
+      scan.waiting = true;
+      try {
+        return await reviewSlots(
+          async () => {
+            delete scan.waiting;
+            const model = await resolveCliModel(planned, { organizationModel, work: organization });
+            const asked = (scan.requestedChecks || []).flatMap(check => ['--check', check]);
+            return invoke(
+              [...args(repo), '--model-scan', ...model.args, ...asked],
+              undefined,
+              signal,
+              session,
+              model,
+            );
+          },
+          { signal },
+        );
+      } finally {
+        // A scan that is cancelled while it waits ends without having run.
+        delete scan.waiting;
+      }
+    };
     const run = async (repo, signal) => {
-      const args = ['scan', '--repo', repo, ...engineArgs(scan.requestedEngines)];
-      Object.assign(scan, await invoke(args, undefined, signal, session));
+      const result = planned
+        ? await withModel(repo, signal)
+        : await invoke(args(repo), undefined, signal, session);
+      Object.assign(scan, result);
       await completed(scan, session);
     };
+    if (planned) modelScans++;
     void track(
       onRepository(session, organization, { id, controller, scan: true }, run)
         .catch(error => {
@@ -188,6 +280,7 @@ function createSecurityScanner({
         })
         .finally(() => {
           scan.finishedAt = Date.now();
+          if (planned) modelScans--;
         }),
     );
     return { id };
@@ -287,6 +380,10 @@ function createSecurityScanner({
         .filter(scan => work.owns(scan) && (!sessionId || scan.sessionId === sessionId))
         .reverse()
         .map(shown),
+    /** How many model code scans wait for a review slot or run. */
+    get modelScans() {
+      return modelScans;
+    },
     isBusy: sessionId => {
       const session = store.sessions.get(sessionId);
       return !!session && active.has(folderKey(session.repoPath));
@@ -304,4 +401,4 @@ function createSecurityScanner({
   };
 }
 
-module.exports = { createSecurityScanner };
+module.exports = { createSecurityScanner, MODEL_CHECKS };

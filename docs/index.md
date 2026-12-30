@@ -21,7 +21,7 @@ Use the [web app](https://app.threatlint.dev) with a personal or company profile
 | Installing on your own computer or in a terminal | [Install Threatlint](setup.md) |
 | Unsure what a word means | [Glossary](glossary.md) |
 
-Scans need no AI model. Add a [model provider](model-providers.md) when you want AI reviews, threat models and finding triage.
+Scans need no AI model, unless you tick the optional model code scan, which sends the code to your chosen provider. Add a [model provider](model-providers.md) when you want AI reviews, threat models and finding triage.
 
 ## Common tasks
 

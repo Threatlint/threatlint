@@ -70,7 +70,7 @@ const HELP_TOPICS = [
     minutes: 3,
     steps: [
       'Choose Guided mode, open a repository, and select Security scanner under Test. No model is needed for the local baseline.',
-      'Start the scan. Installed Semgrep and Trivy can extend coverage; unavailable engines stay visible. Dependency hygiene alone is not a CVE scan.',
+      'Start the scan. Installed Semgrep and Trivy can extend coverage; unavailable engines stay visible. Dependency hygiene alone is not a CVE scan. The optional model code scan is off by default; it sends the code to your chosen model and its findings are not deterministic.',
       'Read the highest-severity finding: its impact, source location, vulnerable code and suggested fix. A pattern match still needs context.',
       'For a supported change, choose Review suggested change, inspect the before/after lines, then Apply this change & rescan. This edits your workspace.',
       'The first fix policy handles an exact Python DEBUG=True assignment only. Other recommendations remain advisory. Run your application tests before committing.',

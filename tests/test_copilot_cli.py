@@ -60,6 +60,9 @@ def test_copilot_report_prompt_uses_stdin_and_strips_other_provider_credentials(
             assert timeout == copilot_cli.RUN_TIMEOUT_S
             return "# FP Review\n", ""
 
+        def poll(self):
+            return self.returncode
+
     def popen(argv, **options):
         seen["argv"] = argv
         seen["options"] = options
@@ -77,6 +80,37 @@ def test_copilot_report_prompt_uses_stdin_and_strips_other_provider_credentials(
     assert seen["options"]["stdin"] == subprocess.PIPE
 
 
+def test_copilot_child_is_killed_when_the_run_is_interrupted(tmp_path):
+    class Interrupted(Exception):
+        pass
+
+    class Process:
+        killed = waited = False
+
+        def communicate(self, _prompt, timeout):
+            raise Interrupted()
+
+        def poll(self):
+            return -9 if self.killed else None
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self):
+            self.waited = True
+
+    process = Process()
+    with pytest.raises(Interrupted):
+        copilot_cli.run_agent(
+            "role",
+            "request",
+            str(tmp_path),
+            copilot="/bin/copilot",
+            popen=lambda *_a, **_kw: process,
+        )
+    assert (process.killed, process.waited) == (True, True)
+
+
 @pytest.mark.parametrize("returncode,output", [(1, "report"), (0, "")])
 def test_copilot_rejects_failed_or_empty_output(tmp_path, returncode, output):
     class Process:
@@ -85,6 +119,9 @@ def test_copilot_rejects_failed_or_empty_output(tmp_path, returncode, output):
 
         def communicate(self, _prompt, timeout):
             return output, "possible sensitive diagnostics"
+
+        def poll(self):
+            return self.returncode
 
     with pytest.raises(copilot_cli.CopilotError) as error:
         copilot_cli.run_agent(

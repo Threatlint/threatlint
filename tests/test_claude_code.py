@@ -35,6 +35,9 @@ class FakeProcess:
     def wait(self, timeout=None):
         return self.returncode
 
+    def poll(self):
+        return self.returncode
+
     def kill(self):
         pass
 
