@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { HttpError } = require('../http.cjs');
 const { canonicalAgentId } = require('../agents.cjs');
@@ -18,6 +19,7 @@ const { privateHostsAllowed } = require('../pinned-https.cjs');
 const { activationInput, activationAuth } = require('../connection-activation.cjs');
 const { clearEntraTokens } = require('../entra-signin.cjs');
 const githubApp = require('../github-app.cjs');
+const { binaryTicket, savedReportKey, SCAN_ID, FINDING_ID } = require('../binary-scan-ticket.cjs');
 
 const PEM_FILE_LIMIT = 16 * 1024;
 const ORGANIZATION = /^[A-Za-z0-9][A-Za-z0-9-]{0,49}$/;
@@ -168,6 +170,128 @@ function registerManagementRoutes(app, options = {}) {
       if (!decision.allowed) throw new HttpError(decision.message, 409);
     }
     return { report: located.report, finding: matches[0] };
+  }
+  /**
+   * The ticket of one finding of a finished binary analysis (binary-scan-ticket.cjs). The finding is read
+   * where the analysis is kept, this Workbench or the person's worker: nothing of it comes from the request.
+   */
+  async function binaryFinding(req, scanId, findingId) {
+    if (
+      typeof scanId !== 'string' ||
+      !SCAN_ID.test(scanId) ||
+      typeof findingId !== 'string' ||
+      !FINDING_ID.test(findingId)
+    )
+      throw new HttpError('Choose a finished binary analysis and one of its findings');
+    let located;
+    if (options.resolveBinaryFinding) {
+      located = await options.resolveBinaryFinding(req, scanId, findingId);
+      await confirm(req);
+    } else if (options.binaryScans) located = options.binaryScans.finding(scanId, findingId);
+    const ticket = binaryTicket(located, findingId);
+    if (!ticket) throw new HttpError('Binary analysis not found in your current profile', 404);
+    return ticket;
+  }
+  /**
+   * The first line of a ticket: what the import recognises the ticket of an operation by. A report id is
+   * random, so nobody who has not seen the ticket can write its line. The reference of a binary finding is
+   * not: whoever has the binary can work it out, and could put it into another ticket, also as text of
+   * the binary itself (a member name is text of the ticket). Such an operation has a random code of its
+   * own behind the reference, and only a ticket with that code is its ticket.
+   */
+  const referenceLine = ({ reportId, findingId, nonce }) =>
+    `ThreatLint reference: ${reportId}/${findingId}${nonce ? ` ${nonce}` : ''}`;
+  /**
+   * Opens one ticket at the provider, once. ticket = { reportId, findingId, title, severity, lines, of,
+   * predictable }: reportId and findingId are what the ticket is remembered by, in the journal
+   * (state.operations) and in its `ThreatLint reference` line (referenceLine), which the import reads to
+   * reconcile a creation that could not be confirmed; lines follow that line; `of` names in a refusal what
+   * the reference belongs to; predictable says that the reference can be worked out without the ticket.
+   */
+  async function createTicket(req, store, connection, ticket) {
+    const { reportId, findingId } = ticket;
+    const previous = store.state.operations.find(
+      item =>
+        item.connectionId === connection.id &&
+        item.reportId === reportId &&
+        item.findingId === findingId,
+    );
+    if (previous?.status === 'completed')
+      return { finding: publicFinding(findRow(store, previous.entryId)), existing: true };
+    if (previous)
+      throw new HttpError(
+        'A previous ticket creation could not be confirmed. Check the provider for its ThreatLint reference and import that ticket to reconcile it before creating another.',
+        409,
+      );
+    if (store.state.findings.length >= MAX_FINDINGS)
+      throw new HttpError('The finding registry supports at most 10,000 tickets', 409);
+    if (store.state.operations.length >= MAX_FINDINGS)
+      throw new HttpError(
+        'The ticket operation registry supports at most 10,000 creation requests',
+        409,
+      );
+    const operation = {
+      connectionId: connection.id,
+      reportId,
+      findingId,
+      ...(ticket.predictable ? { nonce: crypto.randomBytes(16).toString('hex') } : {}),
+      status: 'pending',
+      timestamp: Date.now(),
+    };
+    store.transaction(() => {
+      store.state.operations.push(operation);
+    });
+    const body = [referenceLine(operation), ...ticket.lines].join('\n').slice(0, 100_000);
+    try {
+      const issue = await trackers.createIssue(
+        connection,
+        { title: ticket.title, body, severity: ticket.severity },
+        {
+          ...network,
+          beforeWrite: () => confirm(req),
+          onCreated: externalId => {
+            operation.externalId = externalId;
+            store.save();
+          },
+        },
+      );
+      const row = store.putFinding(connection, issue, { generated: true, reportId, findingId });
+      operation.status = 'completed';
+      operation.entryId = row.id;
+      store.audit(actor(req), 'finding.created', row.id);
+      store.save();
+      return { finding: publicFinding(row) };
+    } catch (error) {
+      if (error.safeToRetry === true) {
+        store.state.operations = store.state.operations.filter(item => item !== operation);
+        store.audit(
+          actor(req),
+          'finding.create',
+          `${connection.id}:${reportId}/${findingId}`,
+          'rejected',
+        );
+        store.save();
+        // A provider rate limit stays a 429, so a bulk push stops instead of posting into it.
+        if (error.upstreamStatus === 429)
+          throw new HttpError(
+            'Issue provider returned HTTP 429. Wait for its rate limit to reset before retrying.',
+            429,
+          );
+        throw error;
+      }
+      operation.status = 'unknown';
+      store.audit(
+        actor(req),
+        'finding.create',
+        `${connection.id}:${reportId}/${findingId}`,
+        'unconfirmed',
+      );
+      store.save();
+      throw new HttpError(
+        `Ticket creation could not be confirmed.${operation.externalId ? ` The provider returned ticket ${operation.externalId}.` : ''} Check the provider before retrying; import the ticket containing this ${ticket.of}’s ThreatLint reference to reconcile it.`,
+        502,
+      );
+    }
   }
   function issueIds(connection, raw) {
     const values = typeof raw === 'string' ? raw.split(/[\s,]+/).filter(Boolean) : raw;
@@ -650,7 +774,7 @@ function registerManagementRoutes(app, options = {}) {
               item =>
                 item.connectionId === connection.id &&
                 item.status !== 'completed' &&
-                issue.body.includes(`ThreatLint reference: ${item.reportId}/${item.findingId}`),
+                issue.body.includes(referenceLine(item)),
             );
             const extra = operation
               ? { generated: true, reportId: operation.reportId, findingId: operation.findingId }
@@ -696,100 +820,35 @@ function registerManagementRoutes(app, options = {}) {
           req.body?.reportId,
           req.body?.findingId,
         );
-        const previous = store.state.operations.find(
-          item =>
-            item.connectionId === connection.id &&
-            item.reportId === report.id &&
-            item.findingId === finding.id,
-        );
-        if (previous?.status === 'completed')
-          return { finding: publicFinding(findRow(store, previous.entryId)), existing: true };
-        if (previous)
-          throw new HttpError(
-            'A previous ticket creation could not be confirmed. Check the provider for its ThreatLint reference and import that ticket to reconcile it before creating another.',
-            409,
-          );
-        if (store.state.findings.length >= MAX_FINDINGS)
-          throw new HttpError('The finding registry supports at most 10,000 tickets', 409);
-        if (store.state.operations.length >= MAX_FINDINGS)
-          throw new HttpError(
-            'The ticket operation registry supports at most 10,000 creation requests',
-            409,
-          );
-        const operation = {
-          connectionId: connection.id,
-          reportId: report.id,
-          findingId: finding.id,
-          status: 'pending',
-          timestamp: Date.now(),
-        };
-        store.transaction(() => {
-          store.state.operations.push(operation);
+        return createTicket(req, store, connection, {
+          // The report of a binary analysis shares the reference of its analysis: one ticket for a finding,
+          // whether it is asked for here or with create-from-binary-scan (binary-scan-ticket.cjs).
+          ...(savedReportKey(report, finding) ?? { reportId: report.id, findingId: finding.id }),
+          title: finding.title,
+          severity: finding.severity,
+          lines: [
+            `Report: ${report.title || report.label || report.agentId}`,
+            `Finding: ${finding.id}`,
+            `Severity: ${finding.severity || 'UNSPECIFIED'}`,
+            '',
+            finding.body,
+          ],
+          of: 'report',
         });
-        const body = [
-          `ThreatLint reference: ${report.id}/${finding.id}`,
-          `Report: ${report.title || report.label || report.agentId}`,
-          `Finding: ${finding.id}`,
-          `Severity: ${finding.severity || 'UNSPECIFIED'}`,
-          '',
-          finding.body,
-        ]
-          .join('\n')
-          .slice(0, 100_000);
-        try {
-          const issue = await trackers.createIssue(
-            connection,
-            { title: finding.title, body, severity: finding.severity },
-            {
-              ...network,
-              beforeWrite: () => confirm(req),
-              onCreated: externalId => {
-                operation.externalId = externalId;
-                store.save();
-              },
-            },
-          );
-          const row = store.putFinding(connection, issue, {
-            generated: true,
-            reportId: report.id,
-            findingId: finding.id,
-          });
-          operation.status = 'completed';
-          operation.entryId = row.id;
-          store.audit(actor(req), 'finding.created', row.id);
-          store.save();
-          return { finding: publicFinding(row) };
-        } catch (error) {
-          if (error.safeToRetry === true) {
-            store.state.operations = store.state.operations.filter(item => item !== operation);
-            store.audit(
-              actor(req),
-              'finding.create',
-              `${connection.id}:${report.id}/${finding.id}`,
-              'rejected',
-            );
-            store.save();
-            // A provider rate limit stays a 429, so a bulk push stops instead of posting into it.
-            if (error.upstreamStatus === 429)
-              throw new HttpError(
-                'Issue provider returned HTTP 429. Wait for its rate limit to reset before retrying.',
-                429,
-              );
-            throw error;
-          }
-          operation.status = 'unknown';
-          store.audit(
-            actor(req),
-            'finding.create',
-            `${connection.id}:${report.id}/${finding.id}`,
-            'unconfirmed',
-          );
-          store.save();
-          throw new HttpError(
-            `Ticket creation could not be confirmed.${operation.externalId ? ` The provider returned ticket ${operation.externalId}.` : ''} Check the provider before retrying; import the ticket containing this report’s ThreatLint reference to reconcile it.`,
-            502,
-          );
-        }
+      }),
+    ),
+  );
+  // The same, for a finding of a binary analysis as this Workbench still holds it: its ticket is written here
+  // from the analysis itself, also when its report could not be saved. Two analyses of one binary, and the
+  // reports saved of them, share a reference, so no second ticket is opened for a finding.
+  app.post(
+    '/api/management/findings/create-from-binary-scan',
+    route((req, store) =>
+      store.mutate(async () => {
+        const connection = store.connection(req.body?.connectionId, { kind: 'tracker' });
+        requireTicketActions(connection);
+        const ticket = await binaryFinding(req, req.body?.scanId, req.body?.findingId);
+        return createTicket(req, store, connection, { ...ticket, of: 'finding' });
       }),
     ),
   );

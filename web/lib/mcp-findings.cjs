@@ -1,7 +1,11 @@
 'use strict';
 
 /** MCP adapters use the same evidence ledger and decision gates as the Workbench. */
-const { ingestionFromReport, ingestionFromImport } = require('./finding-intelligence.cjs');
+const {
+  ingestionFromReport,
+  postedByScans,
+  ingestionFromImport,
+} = require('./finding-intelligence.cjs');
 const { serviceNowPreview, developerRiskPreview } = require('./finding-intelligence-previews.cjs');
 const {
   findingInWorkspace,
@@ -125,9 +129,13 @@ function registerFindingTools({
       let imported = 0,
         duplicates = 0,
         errorCount = 0;
+      const posted = postedByScans(intelligence);
       for (const report of selected) {
         try {
-          const result = intelligence.ingest(ingestionFromReport(report, session));
+          // Already there: a binary analysis posted its findings itself. When it could not, they come from here.
+          const result = posted(report)
+            ? { duplicate: true }
+            : intelligence.ingest(ingestionFromReport(report, session));
           if (result.duplicate) duplicates++;
           else imported++;
         } catch (error) {

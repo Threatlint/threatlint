@@ -2,6 +2,7 @@
 """Convert a Threatlint Markdown report to a readable PDF, using only the Python standard library.
 
 Usage: md_to_pdf.py <input.md> <output.pdf>
+       md_to_pdf.py - -    (Markdown as UTF-8 on standard input, the PDF bytes on standard output)
 
 The layout is built for two readers:
 
@@ -1775,6 +1776,11 @@ def convert(md_text: str, output_path: str) -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["-", "-"]:
+        # Nothing but the PDF goes to standard output, and no file is written.
+        sys.stdout.buffer.write(render(sys.stdin.buffer.read().decode("utf-8", errors="replace")))
+        sys.stdout.buffer.flush()
+        sys.exit(0)
     if len(sys.argv) < 3:
         print("Usage: md_to_pdf.py <input.md> <output.pdf>", file=sys.stderr)
         sys.exit(1)

@@ -718,6 +718,7 @@ describe('Feature: Copy launch link', () => {
 
 /** Each /api/ GET navigation or download a script builds, by file, and URLs of the kinds it builds. */
 const NAVIGATIONS = {
+  'binary-scan.js': [['/api/binary-scans/00000000-0000-4000-8000-000000000001/export?format=pdf']],
   'insights.js': [['/api/metrics/export', '/api/metrics/export?source=report']],
   'runtime-scan.js': [['/api/runtime/scans/scan-1/export?format=json']],
   'sidekick.js': [['/api/sidekick/runs/run-1/workbook'], ['/api/sidekick/runs/run-2/workbook']],
@@ -747,6 +748,7 @@ const WRAPPED = /ThreatlintProfile\?\.url\?\.\(|profile\?\.url\?\.\(|profile\.ur
 const OTHER_SINKS = {
   'app.js': 3,
   'auth0-client.js': 2,
+  'binary-scan.js': 1,
   'codex-login.js': 1,
   'finding-intelligence.js': 1,
   'fpreview-run.js': 2,

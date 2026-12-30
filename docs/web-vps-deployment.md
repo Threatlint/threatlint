@@ -260,6 +260,38 @@ curl -sS -o /dev/null -D - -H 'Accept-Encoding: gzip' https://app.threatlint.dev
 
 The first two answers show `Content-Encoding: gzip`. The `/auth/config` answer is JSON and shows no `Content-Encoding` line (it is also under 1024 bytes, so this is only a sanity check; the tests pin that JSON is never in the list). Without the `Accept-Encoding` header, no answer is compressed.
 
+## Binary uploads
+
+A person can upload one compiled binary of up to 100 MB for [binary analysis](binary-analysis.md). Two limits in front of the Workbench have to allow it, and `deploy/nginx/threatlint-web.conf` sets both in one block, `location ~* ^/api/binary-scans/?$`:
+
+- `client_max_body_size 110m`: 100 MB for the binary and room for the parts of a form around it. Every other request keeps the site's `40m`.
+- `proxy_request_buffering off`: without it nginx keeps the body of a request in a file below its `client_body_temp_path` until all of it has arrived. Threatlint promises that an uploaded binary is never written to a disk, so nginx passes its bytes on as they arrive. The gateway checks the sign-in and the role before it takes any of them, and passes them on to the person's Workbench the same way, so neither nginx nor the gateway ever holds the binary.
+
+The same block has `error_log /var/log/nginx/error.log crit`. The address of an upload carries the name of the file. The access log never holds the query string of any request, but nginx writes the whole request line into its error log when a request fails, for example a body over the limit or a Workbench that does not answer. For this one address such errors are not logged. If the server's nginx writes its error log elsewhere, name that file here instead.
+
+The block also sets the header `X-Threatlint-Unbuffered: 1` on what it passes on. A gateway with `THREATLINT_WEB_TRUST_PROXY=1` takes the upload of a binary only with this header and otherwise answers 503 with "This server is not set up for binary uploads yet." That is how a server whose nginx lacks the block shows it: every upload is refused. The refusal comes after nginx has received the binary, so each upload that is tried on such a server is still written to a temporary file of nginx, which removes it when the request ends. The header shows the missing block; only the block keeps a binary off the disk. A proxy other than the example must set the header only where it also passes the body on unbuffered.
+
+**The live server needs the same edit, before the release.** `scripts/update-app-server.sh` does not touch nginx, and nothing in Threatlint can see how nginx is set. A server whose nginx does not have the block refuses an upload over 40 MB with nginx's own 413 page, and it writes every smaller binary to a temporary file on its disk before it passes it on. With `THREATLINT_WEB_TRUST_PROXY=1` the gateway then refuses the upload; without that setting the upload works, and the promise is broken without a sign of it. This is a step for the owner of the server, run once **before** the release that brings binary analysis is installed. The file comes from that release, so copy `deploy/nginx/threatlint-web.conf` of it to the server first, here as `/root/threatlint-web.conf`:
+
+```sh
+sudo diff -u /etc/nginx/sites-available/threatlint-web /root/threatlint-web.conf
+sudo cp /etc/nginx/sites-available/threatlint-web /root/threatlint-web.nginx.bak
+sudo install -o root -g root -m 0644 /root/threatlint-web.conf /etc/nginx/sites-available/threatlint-web
+sudo nginx -t
+sudo nginx -T | grep -A 3 'binary-scans'
+sudo systemctl reload nginx
+```
+
+The diff should show only the new `location` block. If it shows anything else, the server's copy has local changes: review them first. The `grep` should print the block's first lines, with `client_max_body_size 110m;`, `proxy_request_buffering off;` and the `error_log` line. If `nginx -t` fails, put the backup back as described under [Compression](#compression) and do not reload. A reload does not interrupt people who are working. Until the release is installed the block changes nothing: the address answers 404.
+
+If the release was installed first, run the same steps at once, and then remove what nginx may have kept: `sudo find /var/lib/nginx/body -type f -mmin +5 -print` lists files of request bodies that an interrupted request left behind (nginx removes the file of a request that ended).
+
+How long an upload may take: nginx waits 60 seconds between two pieces of a body (`client_body_timeout`, its default), which a slow line still meets. The gateway and each Workbench give every other request five minutes to arrive whole and the upload of a binary 30 minutes, enough for 100 MB at about 0.5 Mbit/s; after that the connection is closed and the person uploads again. Nothing is to be set for this.
+
+Memory: a Workbench holds an uploaded binary once, while it waits and is analysed, and overwrites it with zeros when the analysis ends. It holds at most two at a time (one that is analysed and one that waits), so up to 200 MB of a profile's memory (`THREATLINT_PROFILE_MEMORY_GB`, 2 GB by default) beside the analysis itself. A third upload is refused before any of it is read, with "A binary is already being analysed. Wait for it to finish."
+
+Disk: the binary is never stored. What a finished analysis keeps is its report, saved in the profile's volume like every other report and shared only as every other saved report is, and its findings in the findings history. Downloads are made when they are asked for and are not kept. No database change comes with this.
+
 ## Updates and recovery
 
 Keep the application checkout, gateway state, company registry and Docker volumes distinct. To update, stop `threatlint-web`, select the reviewed release in `/opt/threatlint/current`, install production dependencies, rebuild the profile image and restart the service. Stopping the gateway closes its active workers while preserving volumes.

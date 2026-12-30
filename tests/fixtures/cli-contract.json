@@ -2686,6 +2686,179 @@
    "exclusive": [],
    "summary": "Sign in to AWS IAM Identity Center for Parameter Store access"
   },
+  "binary-scan": {
+   "arguments": [],
+   "commands": {
+    "export": {
+     "arguments": [
+      {
+       "choices": [
+        "json",
+        "markdown",
+        "pdf",
+        "sarif"
+       ],
+       "default": null,
+       "dest": "format",
+       "flags": [
+        "--format"
+       ],
+       "help": "The format to make",
+       "hidden": false,
+       "kind": "StoreAction",
+       "metavar": null,
+       "nargs": null,
+       "required": true,
+       "type": null
+      }
+     ],
+     "commands": {},
+     "defaults": {},
+     "description": null,
+     "epilog": null,
+     "exclusive": [],
+     "summary": "Turn a result into a download: reads {\"result\": ...} from standard input and prints {contentType, filename, encoding, body}"
+    },
+    "scan": {
+     "arguments": [
+      {
+       "choices": null,
+       "default": null,
+       "dest": "file",
+       "flags": [
+        "--file"
+       ],
+       "help": "The binary to analyse (at most 100 MB)",
+       "hidden": false,
+       "kind": "StoreAction",
+       "metavar": "PATH",
+       "nargs": null,
+       "required": false,
+       "type": null
+      },
+      {
+       "choices": null,
+       "default": false,
+       "dest": "stdin",
+       "flags": [
+        "--stdin"
+       ],
+       "help": "Read the binary itself, as it is, from standard input (at most 100 MB)",
+       "hidden": false,
+       "kind": "StoreTrueAction",
+       "metavar": null,
+       "nargs": 0,
+       "required": false,
+       "type": null
+      },
+      {
+       "choices": null,
+       "default": null,
+       "dest": "name",
+       "flags": [
+        "--name"
+       ],
+       "help": "With --stdin: the file name to show for the binary (default: binary)",
+       "hidden": false,
+       "kind": "StoreAction",
+       "metavar": "NAME",
+       "nargs": null,
+       "required": false,
+       "type": null
+      },
+      {
+       "choices": [
+        "json",
+        "sarif"
+       ],
+       "default": "json",
+       "dest": "format",
+       "flags": [
+        "--format"
+       ],
+       "help": "What to print: the result as JSON (default) or as SARIF 2.1.0",
+       "hidden": false,
+       "kind": "StoreAction",
+       "metavar": null,
+       "nargs": null,
+       "required": false,
+       "type": null
+      },
+      {
+       "choices": null,
+       "default": null,
+       "dest": "output",
+       "flags": [
+        "--output"
+       ],
+       "help": "Write the JSON or SARIF to this file instead of printing it",
+       "hidden": false,
+       "kind": "StoreAction",
+       "metavar": "OUT",
+       "nargs": null,
+       "required": false,
+       "type": null
+      },
+      {
+       "choices": null,
+       "default": null,
+       "dest": "pdf",
+       "flags": [
+        "--pdf"
+       ],
+       "help": "Also write the report as a PDF to this file",
+       "hidden": false,
+       "kind": "StoreAction",
+       "metavar": "OUT",
+       "nargs": null,
+       "required": false,
+       "type": null
+      },
+      {
+       "choices": [
+        "critical",
+        "high",
+        "low",
+        "medium"
+       ],
+       "default": null,
+       "dest": "fail_on",
+       "flags": [
+        "--fail-on"
+       ],
+       "help": "Exit with code 2 when a finding has this severity or a higher one",
+       "hidden": false,
+       "kind": "StoreAction",
+       "metavar": null,
+       "nargs": null,
+       "required": false,
+       "type": null
+      }
+     ],
+     "commands": {},
+     "defaults": {},
+     "description": null,
+     "epilog": null,
+     "exclusive": [
+      {
+       "dests": [
+        "file",
+        "stdin"
+       ],
+       "required": true
+      }
+     ],
+     "summary": "Analyse one binary, or the binaries inside one ZIP-based container"
+    }
+   },
+   "defaults": {
+    "integration_handler": "<callable>"
+   },
+   "description": null,
+   "epilog": "examples: threatlint binary-scan scan --file ./build/server # the result as JSON threatlint binary-scan scan --file app.apk --format sarif --output app.sarif threatlint binary-scan scan --file server.exe --pdf server.pdf --fail-on high what is read: one ELF, PE or Mach-O file, or the binaries inside one ZIP-based container (zip, jar, war, apk, ipa, nupkg, whl), up to 100 MB. The file is only parsed: it is never run, loaded, changed or copied. exit codes: 0 the analysis finished, 1 it could not be done, 2 a finding meets --fail-on.",
+   "exclusive": [],
+   "summary": "Analyse a compiled binary for missing hardening, risky code and secrets"
+  },
   "bitbucket": {
    "arguments": [],
    "commands": {

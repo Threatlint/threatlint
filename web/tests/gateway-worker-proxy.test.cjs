@@ -607,6 +607,92 @@ describe('Feature: the headers the worker proxy relays from a worker reply', () 
   });
 });
 
+describe('Feature: the worker proxy gives only the upload of a binary longer to arrive', () => {
+  /** What is admitted to the upload deadline when `req` is forwarded with the given session. */
+  async function admitted(t, req, overrides = {}) {
+    const allowed = [];
+    t.mock.method(http, 'request', () => ({ on() {}, end() {}, flushHeaders() {} }));
+    const res = response();
+    const { deps: options } = deps({
+      access: { permissionsFor: () => ({ role: 'analyst', permissions: PERMISSIONS.analyst }) },
+      // With the answer: a refusal of the worker while the upload arrives ends the longer time.
+      uploads: { allow: (given, answer) => allowed.push([given, answer === res]) },
+      ...overrides,
+    });
+    await createWorkerProxy(options).forward(req, res, () => {});
+    return allowed;
+  }
+  const body = { 'content-type': 'application/octet-stream', 'content-length': '104857600' };
+
+  for (const [what, route, given, count] of [
+    ['the upload of a binary', '/api/binary-scans?filename=fw.bin', { method: 'POST' }, 1],
+    ['another upload', '/api/scan-import', { method: 'POST' }, 0],
+    ['the list of analyses', '/api/binary-scans', { method: 'GET' }, 0],
+    ['the cancelling of an analysis', '/api/binary-scans/1/cancel', { method: 'POST' }, 0],
+  ])
+    it(`Scenario: Given ${what} with a body, when it is piped to the worker, then it is given the longer time ${count ? 'once' : 'never'}`, async t => {
+      const req = request(route, { ...given, headers: body });
+      assert.deepEqual(await admitted(t, req), count ? [[req, true]] : []);
+    });
+
+  for (const [what, overrides] of [
+    ['whose session is gone once the worker is leased', { verifiedSession: async () => null }],
+    [
+      'of a role that may not start an analysis',
+      { access: { permissionsFor: () => ({ role: 'viewer', permissions: { read: true } }) } },
+    ],
+  ])
+    it(`Scenario: Given the upload of a binary ${what}, when it is refused, then it is never given the longer time`, async t => {
+      const req = request('/api/binary-scans', { method: 'POST', headers: body });
+      assert.deepEqual(await admitted(t, req, overrides), []);
+    });
+
+  // A proxy keeps the body of a request in a file unless its block for binaries is installed, which
+  // also sets this header (deploy/nginx/threatlint-web.conf).
+  const STREAMED = { 'x-threatlint-unbuffered': '1' };
+  for (const [what, behindProxy, route, headers, status] of [
+    [
+      'a binary that the proxy says it passes on as it arrives',
+      true,
+      '/api/binary-scans',
+      STREAMED,
+      null,
+    ],
+    [
+      'a binary of which the proxy says nothing',
+      true,
+      '/api/binary-scans?filename=fw.bin',
+      {},
+      503,
+    ],
+    [
+      'a binary with another value of the header',
+      true,
+      '/api/binary-scans/',
+      { 'x-threatlint-unbuffered': '0' },
+      503,
+    ],
+    ['a binary sent to a gateway without a proxy', false, '/api/binary-scans', {}, null],
+    ['another upload of which the proxy says nothing', true, '/api/scan-import', {}, null],
+  ])
+    it(`Scenario: Given a gateway ${behindProxy ? 'behind a proxy' : 'that is reached directly'}, when ${what} arrives, then it is ${status ? 'refused with 503 before a worker is asked or a byte is passed on' : 'passed on to the worker'}`, async t => {
+      const piped = [];
+      const res = response();
+      t.mock.method(http, 'request', () => ({ on() {}, end() {}, flushHeaders() {} }));
+      const { calls, deps: options } = deps({
+        access: { permissionsFor: () => ({ role: 'analyst', permissions: PERMISSIONS.analyst }) },
+        behindProxy,
+      });
+      const req = request(route, { method: 'POST', headers: { ...body, ...headers } });
+      req.pipe = to => piped.push(to);
+      await createWorkerProxy(options).forward(req, res, () => {});
+      assert.deepEqual(
+        [res.statusCode ?? null, res.body?.code, piped.length, calls.acquired],
+        status ? [503, 'upload_not_streamed', 0, 0] : [null, undefined, 1, 1],
+      );
+    });
+});
+
 describe('Feature: what cannot be sent ends one request only', () => {
   it('Scenario: Given a request with a body whose header Node refuses to write, when it is forwarded, then the error goes to next and the lease is released', async t => {
     const refused = new Error('refused by Node');

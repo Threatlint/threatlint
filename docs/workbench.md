@@ -90,6 +90,8 @@ When **Review suggested change** is available, inspect the proposed edit. **Appl
 
 See [Scan source code](security-scanner.md) for engine setup, supported fixes, and rescanning.
 
+To check a compiled program without its source, open **Review code → Scan a binary** and drop one ELF, PE or Mach-O file, or a ZIP-based package such as a JAR, APK or IPA, of up to 100 MB. No repository or model is needed. The binary is never stored: it is held in memory only while it is analysed, never written to disk, and destroyed when the scan ends: its bytes are overwritten with zeros. When the scan finishes, its report is saved in **Findings** and its findings are posted, without a further step. In the desktop app a scan started in an organization saves the report for that organization, shared with its members, and the status line names it; otherwise the line says that the report is in the Report library. See [Scan a compiled binary](binary-analysis.md).
+
 <a name="review-experience"></a>
 
 ## Run a specialist review {#review-experience}

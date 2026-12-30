@@ -1161,6 +1161,22 @@ TLS_DIRECTIVES = [
     "proxy_read_timeout 3600s",
     "proxy_send_timeout 3600s",
     "proxy_buffering off",
+    # The upload of one binary: a larger body, passed on as it arrives and never kept in a file.
+    "location ~* ^/api/binary-scans/?$",
+    "client_max_body_size 110m",
+    "proxy_request_buffering off",
+    # The name of the file is in the address: no request line of an upload is in the error log.
+    "error_log /var/log/nginx/error.log crit",
+    "proxy_pass http://127.0.0.1:3000",
+    "proxy_http_version 1.1",
+    "proxy_set_header Host $host",
+    "proxy_set_header X-Real-IP $remote_addr",
+    # What the gateway asks of a proxy before it takes a binary (web/lib/gateway/worker-proxy.cjs).
+    "proxy_set_header X-Threatlint-Unbuffered 1",
+    'proxy_set_header Proxy ""',
+    "proxy_read_timeout 3600s",
+    "proxy_send_timeout 3600s",
+    "proxy_buffering off",
 ]
 
 

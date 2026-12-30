@@ -41,6 +41,10 @@ Short, plain explanations of terms used in these docs. If a page uses a word you
 
 **DAST**: Dynamic Application Security Testing. Testing a running application from the outside, the way an attacker would. Invicti is a DAST tool.
 
+**Binary analysis**: reading a compiled program (an ELF, PE or Mach-O file) without running it, to check its protections, imported functions and embedded text. See [Scan a compiled binary](binary-analysis.md).
+
+**Hardening**: protections built into a program by its compiler and linker, such as a non-executable stack, address randomisation (ASLR, PIE) and stack protectors. They make a memory error harder to turn into an attack.
+
 **Secrets scanning**: looking for passwords, API keys and tokens written into code or configuration.
 
 **IaC**: Infrastructure as Code, such as Terraform or Kubernetes files that describe servers and networks. Scanners can find risky settings in them.

@@ -4,6 +4,7 @@ const http = require('node:http');
 const { pipeline } = require('node:stream');
 const { requestRefusal } = require('../permissions.cjs');
 const { requestPath } = require('./request-path.cjs');
+const { isSlowUpload } = require('../upload-deadline.cjs');
 
 /**
  * The only worker 101 headers the browser receives: the WebSocket handshake. A worker's Set-Cookie,
@@ -127,7 +128,21 @@ function isForWorker(target, req) {
  * A profile has at most MAX_SOCKETS WebSockets. One that is refused, or whose worker does not answer with
  * a 101 within handshakeMs, ends with its request to the worker and its lease. An HTTP request has no such
  * limit, as a report may take long: it ends with its client's connection.
+ * The body of a request is piped to the worker as it arrives and is never held here, whatever its size.
+ * uploads, when given, is the server's upload deadline (lib/upload-deadline.cjs): a large upload that is
+ * about to be piped, after every check above, gets its longer time to arrive, and loses it again when
+ * the worker answers before it has all arrived, as it does to refuse one.
+ * behindProxy says that a reverse proxy on this host passes every request on (THREATLINT_WEB_TRUST_PROXY=1).
+ * Such a proxy keeps the body of a request in a file unless it is set not to, and nothing here could see
+ * that. So the proxy says it: the block of deploy/nginx/threatlint-web.conf that passes a binary on as it
+ * arrives also sets STREAMED, and a large upload without it is refused before a worker is asked.
  */
+const STREAMED = 'x-threatlint-unbuffered';
+const NOT_STREAMED = {
+  error:
+    'This server is not set up for binary uploads yet. Ask its operator to install the nginx block for binary uploads.',
+  code: 'upload_not_streamed',
+};
 function createWorkerProxy({
   workers,
   access,
@@ -136,6 +151,8 @@ function createWorkerProxy({
   allowed,
   origin,
   securityHeaders,
+  uploads,
+  behindProxy = false,
   beforeUpgrade,
   handoffRefreshMs = 5 * 60_000,
   handshakeMs = 30_000,
@@ -155,6 +172,8 @@ function createWorkerProxy({
     // The role is asked about the very path the worker is sent, whatever the routes before read.
     const target = requestPath(req.method, req.workbenchPath || req.originalUrl);
     if (!isForWorker(target, req)) return res.status(404).json({ error: 'Not found' });
+    if (behindProxy && isSlowUpload(req.method, target.pathname) && req.headers[STREAMED] !== '1')
+      return res.status(503).json(NOT_STREAMED);
     let lease;
     try {
       lease = await workers.acquire(session.user);
@@ -223,6 +242,7 @@ function createWorkerProxy({
       // Node writes the header here, inside the try. pipe() alone would have it written in a later tick,
       // where a header that Node refuses is an error that nobody catches.
       if ('content-length' in headers || 'transfer-encoding' in headers) {
+        if (isSlowUpload(req.method, target.pathname)) uploads?.allow(req, res);
         upstream.flushHeaders();
         req.pipe(upstream);
       } else upstream.end();

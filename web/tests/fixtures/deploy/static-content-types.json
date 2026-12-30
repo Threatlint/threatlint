@@ -60,6 +60,7 @@
     "/scanners.js": "text/javascript; charset=utf-8",
     "/design-inputs.js": "text/javascript; charset=utf-8",
     "/security-platform.js": "text/javascript; charset=utf-8",
+    "/binary-scan.js": "text/javascript; charset=utf-8",
     "/two-shell.js": "text/javascript; charset=utf-8",
     "/finding-intelligence.js": "text/javascript; charset=utf-8",
     "/unified-workflows.js": "text/javascript; charset=utf-8",

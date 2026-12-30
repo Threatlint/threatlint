@@ -776,6 +776,7 @@ describe('Feature: this computer’s own connections while an organization is op
       [`${BASE}/import/ado`, {}],
       ['/api/management/findings/pull', { sources: [{ connectionId: id }] }],
       ['/api/management/findings/create', { connectionId: id }],
+      ['/api/management/findings/create-from-binary-scan', { connectionId: id }],
       ['/api/management/findings/sync', { connectionId: id }],
     ]) {
       const answer = await api(url, sent);

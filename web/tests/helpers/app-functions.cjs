@@ -103,6 +103,7 @@ const FUNCTIONS = {
     pull-tickets POST /api/management/findings/pull {}
     import-tickets POST /api/management/findings/import {}
     create-ticket POST /api/management/findings/create {}
+    create-ticket-from-binary-scan POST /api/management/findings/create-from-binary-scan {}
     sync-tickets POST /api/management/findings/sync {"connectionId":"x"}
     close-ticket POST /api/management/findings/:id/close {}
     connection-audit GET /api/management/audit
@@ -155,6 +156,13 @@ const FUNCTIONS = {
     cancel-scan POST /api/security-scanner/scans/:id/cancel {}
     propose-fix POST /api/security-scanner/scans/:id/fixes {}
     apply-fix POST /api/security-scanner/fixes/:id/apply {}
+    binary-scans GET /api/binary-scans
+    start-binary-scan POST /api/binary-scans {} refusedWhileSuspended
+    binary-scan GET /api/binary-scans/:id
+    cancel-binary-scan POST /api/binary-scans/:id/cancel {}
+    retry-binary-scan POST /api/binary-scans/:id/retry {} refusedWhileSuspended
+    remove-binary-scan DELETE /api/binary-scans/:id
+    export-binary-scan GET /api/binary-scans/:id/export
     shell-scans GET /api/detect-xshell/scans
     start-shell-scan POST /api/detect-xshell/scans {"organization":":organization"}
     shell-scan GET /api/detect-xshell/scans/:id

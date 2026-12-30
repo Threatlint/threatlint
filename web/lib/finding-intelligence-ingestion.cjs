@@ -3,6 +3,7 @@
 /** Ingestion: an untrusted scan, report or import becomes one normalised, revision-bound record. */
 const path = require('node:path');
 const { parseReport } = require('./reports.cjs');
+const { reportIngestion, postedByItsScan } = require('./binary-scan-filing.cjs');
 const { canonicalAgentId, fingerprintAgentId } = require('./agents.cjs');
 const {
   WEIGHTS,
@@ -196,7 +197,22 @@ function ingestionFromScan(scan, session) {
     findings: scan.findings || [],
   };
 }
+/**
+ * For one sync of saved reports into `intelligence`: report => whether its findings are there already
+ * because the scan it is the report of posted them when it ended (binary-scan-filing.cjs
+ * postedByItsScan). Such a report is counted as a duplicate and not ingested. One whose scan could not
+ * post them is ingested like every other report, and ingestionFromReport() files its findings as the
+ * scan would have. The ledger is read once, and only when a report of such a scan is among them.
+ */
+function postedByScans(intelligence) {
+  let ingestions;
+  return report =>
+    postedByItsScan(report, () => (ingestions ??= intelligence.snapshot().ingestions));
+}
 function ingestionFromReport(report, session) {
+  // The report of a binary analysis is filed as its analysis files its findings, not as a report.
+  const ofItsScan = reportIngestion(report, session);
+  if (ofItsScan) return ofItsScan;
   // A stored report may name a retired agent id; the ingestion carries the current one.
   const agentId = canonicalAgentId(report.agentId);
   const findings = Array.isArray(report.findings)
@@ -292,5 +308,6 @@ module.exports = {
   currentAgentIds,
   ingestionFromScan,
   ingestionFromReport,
+  postedByScans,
   ingestionFromImport,
 };

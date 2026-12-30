@@ -2,7 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { PassThrough } = require('node:stream');
+const { PassThrough, Writable } = require('node:stream');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -423,3 +423,96 @@ test('Given a child with no process id, when its tree kill runs, then only its o
   assert.equal(kill.mock.callCount(), 0);
   assert.deepEqual(process_.signals, ['SIGTERM']);
 });
+
+/** A command over a stand-in child whose standard input is `stdin`; `given` are the options of runCli. */
+function commandReading(t, stdin, given) {
+  t.mock.method(avit, 'python', () => '/fake/python');
+  const process = Object.assign(child(), { stdin });
+  const ended = avit.runCli(['binary-scan', 'scan', '--stdin'], {
+    spawnImpl: () => process,
+    ...given,
+  });
+  return { process, ended };
+}
+/** Standard input of a command that has closed it: every write fails as a closed pipe does. */
+const closedPipe = () =>
+  new Writable({
+    write: (_chunk, _encoding, done) =>
+      done(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })),
+  });
+const SAID_WHY = '{"error": "The binary exceeds the 100 MB limit."}\n';
+
+for (const [what, input, written] of [
+  ['bytes that are no text', Buffer.from([0, 255, 10, 13, 0x7f, 0x45, 0x4c, 0x46]), 'same'],
+  ['no bytes', Buffer.alloc(0), null],
+  ['text', 'test-token-made-up', Buffer.from('test-token-made-up\n')],
+])
+  test(`Given ${what} as the input of a command, when it runs, then a Buffer arrives as the very bytes it is, with nothing added, and text with its newline`, async t => {
+    const { process, ended } = commandReading(t, new PassThrough(), { input });
+    await tick();
+    const got = process.stdin.read();
+    // The same object: neither copied nor turned into text on the way.
+    if (written === 'same') assert.equal(got, input);
+    else assert.deepEqual(got, written);
+    assert.equal(process.stdin.writableEnded, true);
+    process.emit('close', 0);
+    assert.equal((await ended).code, 0);
+  });
+
+test('Given a command that closes its input before all the bytes are written, when it then ends, then nothing is thrown and its own exit code and error are the answer', async t => {
+  const { process, ended } = commandReading(t, closedPipe(), { input: Buffer.alloc(1024, 7) });
+  await tick();
+  assert.deepEqual(process.signals, [], 'it is not stopped: it says why as it ends');
+  process.stderr.write(SAID_WHY);
+  await tick();
+  process.emit('close', 1);
+  assert.deepEqual(await ended, { code: 1, stdout: '', stderr: SAID_WHY });
+});
+
+test('Given a command that closes its input while text is written, when the write fails, then it is stopped as before', async t => {
+  const { process, ended } = commandReading(t, closedPipe(), { input: 'test-token-made-up' });
+  const checked = assert.rejects(ended, /could not receive its input/);
+  await tick();
+  assert.deepEqual(process.signals, ['SIGTERM']);
+  process.emit('close', null);
+  await checked;
+});
+
+test('Given a command that is cancelled while its bytes are still being written, when it has closed, then it rejects as cancelled and the failed write is not an error of the Workbench', async t => {
+  // A pipe that is full: the write never completes.
+  const stdin = new Writable({ write() {} });
+  const stop = new AbortController();
+  const { process, ended } = commandReading(t, stdin, {
+    input: Buffer.alloc(1024, 7),
+    signal: stop.signal,
+  });
+  const checked = assert.rejects(ended, { name: 'AbortError' });
+  await tick();
+  stop.abort();
+  await tick();
+  assert.deepEqual(process.signals, ['SIGTERM']);
+  // As when the command ends with bytes unread: its end of the pipe goes, and the write fails.
+  stdin.destroy(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+  await tick();
+  process.emit('close', null);
+  await checked;
+});
+
+for (const stream of ['stdout', 'stderr'])
+  test(`Given a command with a bound on what it may print, when it prints more on ${stream}, then it is stopped and what follows is not kept`, async t => {
+    const told = [];
+    const { process, ended } = commandReading(t, new PassThrough(), {
+      maxOutput: 8,
+      onStdout: printed => told.push(printed),
+    });
+    const checked = assert.rejects(ended, /printed too much output/);
+    for (const part of ['12345678', 'x', 'y'.repeat(64)]) {
+      process[stream].write(part);
+      await tick();
+    }
+    assert.deepEqual(process.signals, ['SIGTERM']);
+    // Within the bound it is told as always; the part that passed it and all after it are not.
+    assert.deepEqual(told, stream === 'stdout' ? ['12345678'] : []);
+    process.emit('close', null);
+    await checked;
+  });

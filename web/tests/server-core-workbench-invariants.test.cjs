@@ -252,6 +252,10 @@ describe('Feature: worker-only /internal routes stay hidden outside profile work
     ['POST', '/internal/management/scm'],
     ['GET', '/internal/management/servicenow/source'],
     ['POST', '/internal/management/servicenow/page'],
+    [
+      'GET',
+      '/internal/management/binary-scan/00000000-0000-4000-8000-000000000000/finding/0123456789abcdef01234567',
+    ],
     ['GET', '/internal/activity'],
     ['GET', '/internal/library/manifest'],
     ['GET', '/internal/library/report/00000000-0000-4000-8000-000000000000'],

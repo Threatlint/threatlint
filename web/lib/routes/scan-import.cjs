@@ -150,4 +150,5 @@ module.exports = {
   parseMultipart,
   parseJsonUpload,
   JSON_LIMIT,
+  MAX_FIELD,
 };

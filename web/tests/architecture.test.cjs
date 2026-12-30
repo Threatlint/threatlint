@@ -1057,6 +1057,13 @@ const ALLOWED_ROUTE_EDGES = Object.freeze([
     reason:
       'import_scan_report reuses the HTTP parser parseJsonUpload (lazy); owned by scan-import',
   },
+  {
+    from: 'lib/routes/binary-scan.cjs',
+    target: 'lib/routes/scan-import.cjs',
+    reason:
+      'the binary upload reuses the HTTP parser parseMultipart and its field limit, so both ' +
+      'uploads read a form the same way; owned by scan-import',
+  },
 ]);
 
 /** Domain modules that register routes themselves (R1), with the number of lines that do. */

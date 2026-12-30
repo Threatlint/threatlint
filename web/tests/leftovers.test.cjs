@@ -97,6 +97,7 @@ describe('Feature: a profile container removes what a killed process left', () =
   it('Scenario: Given every temporary folder the code makes, when its prefix is read, then it is a leftover, or here with the reason why not', () => {
     const ELSEWHERE = {
       // Without a state folder only, which a profile always has.
+      'threatlint-binary-scans-': 'binary-scan-filing.cjs',
       'threatlint-library-copy-': 'working-copies.cjs',
       'threatlint-scan-imports-': 'scan-import/jobs.cjs',
       'threatlint-scanner-reviews-': 'scanner-batch.cjs',
