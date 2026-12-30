@@ -7,7 +7,7 @@
  * SonarQube reviews (scanner-batch.cjs) and of *-Shell fleet reviews (two-shell-fleet.cjs). So does the copy of a
  * workspace that a runtime scan makes (runtime-sandbox.cjs), and a copy that is fetched again (fetch-commit.cjs).
  *
- *   createDiskLimits({ budget, home, makeRoom }) -> {
+ *   createDiskLimits({ budget, home, makeRoom, floorBytes }) -> {
  *     cloning(work, { wait })             runs work as one of the clones and source checkouts, of which CLONES may
  *                                         run at once; one more is refused before it starts, or with a signal as
  *                                         `wait` waits for its turn until that is aborted. Work that a limit
@@ -22,8 +22,8 @@
  *   }
  *
  * Room is two things:
- * - free space, in both apps: the file system of the directory keeps FLOOR_BYTES free, or FLOOR_SHARE of its size
- *   when that is less.
+ * - free space, in both apps: the file system of the directory keeps floorBytes free (FLOOR_BYTES, unless the caller
+ *   says otherwise), or FLOOR_SHARE of its size when that is less.
  * - the budget of a profile, on a server that people share: what is in home may take `budget` bytes. It is a limit
  *   of the shared computer, like the memory of the container, so a person's own computer has none (null).
  *   What home holds is measured without following links and remembered for REMEMBER_MS; clones that run are counted
@@ -146,6 +146,7 @@ function createDiskLimits({
   checkMs = CHECK_MS,
   now = Date.now,
   makeRoom = async () => false,
+  floorBytes = FLOOR_BYTES,
 } = {}) {
   const shared = budget !== null;
   const running = new Set();
@@ -172,7 +173,7 @@ function createDiskLimits({
 
   async function checkFree(directory) {
     const space = await known('The free disk space', () => statfs(directory));
-    const floor = Math.min(FLOOR_BYTES, space.blocks * space.bsize * FLOOR_SHARE);
+    const floor = Math.min(floorBytes, space.blocks * space.bsize * FLOOR_SHARE);
     if (space.bavail * space.bsize >= floor) return;
     throw new DiskLimitError(
       shared

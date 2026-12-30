@@ -4371,11 +4371,15 @@ given(
 
     // Nor does what has no room in an organization with a limit of its own cost anything.
     await side.settings({ daily_upload_bytes: 21_474_836_480 });
+    await side.quotas(acme, { bytes: 5000 });
+    const full = 'library_quota_exceeded:scopeBytes';
+    // The sixteenth more is for a new version of a report.
+    refused(await hers.uploadTicket(report('r-9'), { md: bytes(5001) }), full);
+    assert.equal((await hers.uploadTicket(report('r-9'), { md: bytes(5000) })).status, 200);
+    await side.quotas(acme, {});
     const kept = report('r-8');
     await hers.publish(kept, { md: bytes(4000) });
     await side.quotas(acme, { bytes: 5000 });
-    const full = 'library_quota_exceeded:scopeBytes';
-    refused(await hers.uploadTicket(report('r-9'), files), full);
     const next = { ...kept, version: newVersion() };
     refused(await hers.uploadTicket(next, files), full);
     assert.equal((await hers.uploadTicket(next, { md: bytes(4000) })).status, 200, 'no larger');

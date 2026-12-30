@@ -45,7 +45,7 @@ async function setup(t, { atOnce = 1, ...options } = {}) {
       made.push(person);
       return answers[req.path] ? answers[req.path](res) : Buffer.alloc(Number(bytes), person[0]);
     }).catch(error => {
-      if (!res.headersSent) res.status(error.status ?? 500).end(error.message);
+      if (!res.headersSent) res.status(error.status ?? 500).end(`${error.code}: ${error.message}`);
     });
   });
   const server = http.createServer(app);
@@ -79,6 +79,14 @@ async function setup(t, { atOnce = 1, ...options } = {}) {
   return { ...{ all, app, made, logs, answers, send, ask, files, socketPath, server, directory } };
 }
 
+/** That asked is refused with the code and text, as it says itself. */
+async function refused(asked, code, text, status = 503) {
+  const answer = await asked;
+  const [said, ...message] = String(await answer.body()).split(': ');
+  assert.deepEqual([answer.status, said], [status, code]);
+  assert.match(message.join(': '), text);
+}
+
 describe('Feature: a whole report or file is made in a place and sent from the disk', () => {
   it('Scenario: Given many people who do not read what they asked for, when somebody else asks for a small and a large one, then both come whole at once, and no file has a name', async t => {
     const { ask, files } = await setup(t);
@@ -101,7 +109,7 @@ describe('Feature: a whole report or file is made in a place and sent from the d
     const open = await Promise.all([1, 2, 3].map(() => ask(`/alice/${LARGE}`)));
     const waiting = Array.from({ length: 8 }, () => send(`/alice/${SMALL}`));
     await quiet();
-    assert.equal((await ask(`/alice/${SMALL}`)).status, 503);
+    await refused(ask(`/alice/${SMALL}`), 'library_busy', /^Several of your reports/);
     assert.equal(made.length, 3);
     assert.equal((await ask(`/bob/${LARGE}`)).status, 200);
     for (const { leave } of waiting.slice(1)) leave();
@@ -121,7 +129,7 @@ describe('Feature: a whole report or file is made in a place and sent from the d
     const other = all.places(1);
     app.get('/other', (_req, res) => other('alice', res, async () => Buffer.from('there')));
     for (const person of ['alice', 'bob'])
-      assert.equal((await ask(`/${person}/${SMALL}`)).status, 503);
+      await refused(ask(`/${person}/${SMALL}`), 'library_busy', /^Many reports/);
     assert.equal(String(await (await ask('/other')).body()), 'there');
     fail(new Error('not there'));
     assert.equal((await failing.answer).status, 500);
@@ -162,8 +170,7 @@ describe('Feature: a whole report or file is made in a place and sent from the d
       const { ask } = await setup(t, { diskBytes: LARGE, ...limits });
       const { response } = await ask(`/alice/${LARGE}`);
       const trickle = setInterval(() => response.read(1), 20);
-      const refused = await ask(`/bob/${LARGE}`);
-      assert.equal(refused.status, 503, 'no room for a second one');
+      await refused(ask(`/bob/${LARGE}`), 'library_busy', /^Many reports/);
       assert.equal((await ask(`/bob/${SMALL}`)).status, 200, 'a small one takes none');
       await until(async () => {
         const { status, leave } = await ask(`/bob/${LARGE}`);
@@ -190,6 +197,26 @@ describe('Feature: a whole report or file is made in a place and sent from the d
     assert.deepEqual([missing.status, String(await missing.body())], [404, 'nothing there']);
     assert.equal((await (await ask(`/alice/${LARGE}`)).body()).length, LARGE);
     assert.deepEqual(files(), []);
+  });
+
+  it('Scenario: Given a disk that clones have filled up to what they leave, when reports are asked for, then all open, and when the disk is almost full, then a small one still does and a large one is refused with the reason', async t => {
+    const GiB = 1024 * MiB;
+    let free = 1.9 * GiB;
+    const statfs = async () => ({ bsize: 1, blocks: 100 * GiB, bavail: free });
+    const { ask, logs } = await setup(t, { statfs });
+    assert.equal((await ask(`/alice/${LARGE}`)).status, 200);
+    free = 0.9 * GiB;
+    assert.equal((await ask(`/bob/${SMALL}`)).status, 200);
+    await refused(ask(`/bob/${LARGE}`), 'disk_full', /^The disk of this server/, 507);
+    assert.match(logs.join('\n'), /^[^\n]*disk of this server is almost full[^\n]*$/);
+  });
+
+  it('Scenario: Given a folder that somebody removes while the server runs, when a large report is asked for again, then it opens', async t => {
+    const { ask, directory } = await setup(t);
+    for (let n = 0; n < 2; n += 1) {
+      assert.equal((await (await ask(`/alice/${LARGE}`)).body()).length, LARGE);
+      fs.rmSync(directory, { recursive: true });
+    }
   });
 
   it('Scenario: Given a second request on a connection whose first is not answered, when the connection closes, then its place is free', async t => {

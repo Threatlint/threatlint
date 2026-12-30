@@ -11,10 +11,10 @@
  *
  * A place is for the making alone, so how slowly somebody reads takes nothing from anybody else. One person has
  * PER_PERSON answers at a time, of all kinds together, and one of each kind is being made. WAITING more may wait.
- * Whoever has waited for waitMs, or is one too many, is refused with a 503, and nothing is kept of a request that
- * was refused or whose connection is closed. An answer is given up when its reader takes nothing for stalledMs, or
- * after totalMs. The files take diskBytes at most, and leave the disk the room that clones leave it
- * (../disk-limits.cjs).
+ * Whoever has waited for waitMs, or is one too many, is refused with library_busy, and nothing is kept of a request
+ * that was refused or whose connection is closed. An answer is given up when its reader takes nothing for stalledMs,
+ * or after totalMs. The files take diskBytes at most, and go on until FLOOR_BYTES of the disk are left
+ * (../disk-limits.cjs), which is less than clones leave: who fills the disk with clones closes no report.
  *
  * The end of a connection is taken from its socket: the answer to a request that was sent before the one ahead of it
  * was answered has none of its own yet, and never says that it was closed.
@@ -31,26 +31,43 @@ const { HttpError } = require('../http.cjs');
 const SPOOLED = 256 * 1024;
 const PER_PERSON = 3;
 const WAITING = 8;
+const FLOOR_BYTES = 1024 ** 3;
 
-const busy = () => new HttpError('Too many reports are being opened just now', 503);
+const refusal = (message, status, code) => Object.assign(new HttpError(message, status), { code });
+/** The person has as much on its way as they may. */
+const personBusy = () =>
+  refusal(
+    'Several of your reports are still on their way. Wait until one has arrived, then try again.',
+    503,
+    'library_busy',
+  );
+/** Others, or the server, have. */
+const serverBusy = () =>
+  refusal('Many reports are being opened just now. Try again in a minute.', 503, 'library_busy');
+const diskFull = () =>
+  refusal(
+    'The disk of this server is almost full, so this report cannot be sent now. Ask an administrator of this server to free some space.',
+    507,
+    'disk_full',
+  );
 
 /** spool(body) -> a stream of it from a file that is gone with the stream, whatever ends it. */
-function createSpool({ directory, diskBytes }) {
-  const disk = createDiskLimits({ budget: null, home: directory });
+function createSpool({ directory, diskBytes, log, statfs }) {
+  const disk = createDiskLimits({
+    ...{ budget: null, home: directory, floorBytes: FLOOR_BYTES },
+    ...(statfs && { statfs }),
+  });
   let used = 0;
-  let ready = null;
-
-  async function prepare() {
-    await fs.promises.rm(directory, { recursive: true, force: true });
-    await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
-  }
+  let emptied = null;
 
   async function written(body) {
-    ready ??= prepare().catch(error => {
-      ready = null;
+    emptied ??= fs.promises.rm(directory, { recursive: true, force: true }).catch(error => {
+      emptied = null;
       throw error;
     });
-    await ready;
+    await emptied;
+    // Each time, as somebody may tidy the state directory while the gateway runs.
+    await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
     await disk.admit(directory);
     const name = path.join(directory, randomUUID());
     const file = await fs.promises.open(name, 'wx+', 0o600);
@@ -66,14 +83,16 @@ function createSpool({ directory, diskBytes }) {
 
   return async function spool(body) {
     const { length } = body;
-    if (used + length > diskBytes) throw busy();
+    if (used + length > diskBytes) throw serverBusy();
     used += length;
     try {
       const file = await written(body);
       return file.createReadStream({ start: 0 }).once('close', () => (used -= length));
     } catch (error) {
       used -= length;
-      throw error;
+      if (!['disk_full', 'ENOSPC'].includes(error.code)) throw error;
+      log('Report library: the disk of this server is almost full, so a report was not sent');
+      throw diskFull();
     }
   };
 }
@@ -85,8 +104,9 @@ function createHeldAnswers({
   stalledMs = 60_000,
   totalMs = 30 * 60_000,
   diskBytes = 8 * 1024 ** 3,
+  statfs,
 }) {
-  const spool = createSpool({ directory, diskBytes });
+  const spool = createSpool({ directory, diskBytes, log, statfs });
   /** By person, while something of theirs is asked for: { answers, turns, asked }, turns by kind of answer. */
   const people = new Map();
 
@@ -97,7 +117,7 @@ function createHeldAnswers({
       turns: new Map(),
       asked: 0,
     };
-    if (theirs.answers.queued >= WAITING) throw busy();
+    if (theirs.answers.queued >= WAITING) throw personBusy();
     people.set(person, theirs);
     if (!theirs.turns.has(kind)) theirs.turns.set(kind, createLimiter(1, Infinity));
     theirs.asked += 1;
@@ -113,12 +133,14 @@ function createHeldAnswers({
   async function made(res, make) {
     const body = await make();
     if (!body || res.destroyed) return null;
+    const isHead = res.req.method === 'HEAD';
+    const isSmall = isHead || body.length < SPOOLED;
+    const source = isSmall ? Readable.from([body], { objectMode: false }) : await spool(body);
+    // Once nothing can fail any more: a refusal has a length of its own.
     res.set('Content-Length', String(body.length));
-    if (res.req.method === 'HEAD') {
-      res.end();
-      return null;
-    }
-    return body.length < SPOOLED ? Readable.from([body], { objectMode: false }) : spool(body);
+    if (!isHead) return source;
+    res.end();
+    return null;
   }
 
   /** hold() of the places of one limiter. */
@@ -130,6 +152,7 @@ function createHeldAnswers({
     const end = () => stop.abort();
     socket.once('close', end);
     let limit = setTimeout(end, waitMs);
+    let isNext = false;
     let hasBegun = false;
 
     async function send(source) {
@@ -162,6 +185,7 @@ function createHeldAnswers({
       await asPerson(person, making, (answers, turn) =>
         answers(
           async () => {
+            isNext = true;
             const inPlace = () => making(begin, { signal });
             const source = await turn(inPlace, { signal });
             if (source) await send(source);
@@ -171,7 +195,7 @@ function createHeldAnswers({
       );
     } catch (error) {
       if (hasBegun || !signal.aborted) throw error;
-      if (!socket.destroyed) throw busy();
+      if (!socket.destroyed) throw isNext ? serverBusy() : personBusy();
     } finally {
       clearTimeout(limit);
       socket.off('close', end);

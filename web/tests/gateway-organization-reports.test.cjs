@@ -352,6 +352,28 @@ describe('Feature: which library a page has', () => {
     assert.deepEqual([statuses, read()], [[200, 200], 2]);
   });
 
+  it('Scenario: Given two people whose workers do not answer, when they ask for reports that nobody has, then another report opens at once, and they are told in the end', async t => {
+    const { project, acme: org, beta, enter, withWorker } = await acme(t);
+    const made = report();
+    project.publish(ALICE_GITHUB, beta, made, files());
+    project.member(org, CAROL_GITHUB, 'analyst');
+    const alice = await enter(ALICE_GITHUB, beta);
+    const waiting = [];
+    const asking = [];
+    for (const person of [BOB_GITHUB, CAROL_GITHUB]) {
+      const browser = await enter(person, org);
+      const worker = await withWorker(browser);
+      worker.override('GET /internal/library/manifest', (_req, res) => waiting.push(res));
+      asking.push(browser.get(`${LIBRARY}/${reportId()}`));
+    }
+    await until(() => waiting.length === 2, 'both workers');
+    assert.equal((await alice.get(`${LIBRARY}/${made.id}`)).status, 200);
+    assert.ok(waiting.every(res => !res.writableEnded));
+    for (const res of waiting) res.writeHead(500).end();
+    const statuses = (await Promise.all(asking)).map(({ status }) => status);
+    assert.deepEqual(statuses, [404, 404]);
+  });
+
   it('Scenario: Given a report of Bob, when Alice deletes it in the web app, then its files are cleaned up too', async t => {
     const { project, acme: org, enter, callsOf } = await acme(t);
     const made = report();

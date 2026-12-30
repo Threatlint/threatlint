@@ -368,7 +368,8 @@ begin
         'Not uploaded: the library has taken as much as it may in a day. Try again in some hours.');
     end if;
     -- What op_publish_report would refuse for the files alone, so that a report that waits for room in its
-    -- organization does not use up the person's day with each try.
+    -- organization does not use up the person's day with each try. The sixteenth is for a new version that adds
+    -- little, as there.
     select o.byte_quota into v_quota from threatlint_private.organizations o where o.id = p_org;
     if v_quota is not null then
       select coalesce(sum(t.bytes) filter (where r.id <> p_id), 0) as others,
@@ -378,7 +379,9 @@ begin
           cross join lateral threatlint_private.report_totals(r.org_id, r.id) t
         where r.org_id = p_org and r.deleted_at is null;
       if v_bytes > v_kept.this_one
-          and v_kept.others + v_bytes > v_quota + floor(v_quota / 16.0) then
+          and v_kept.others + v_bytes > v_quota + (case
+            when v_kept.this_one > 0 and v_bytes - v_kept.this_one <= 65536 then floor(v_quota / 16.0)
+            else 0 end) then
         perform threatlint_private.refuse('library_quota_exceeded:scopeBytes',
           'Not uploaded: its files would take this organization past the '
             || threatlint_private.size_text(v_quota)

@@ -185,8 +185,9 @@ function organizationWebReports(project, tools) {
       const kept = each => (each ? versionBytes(currentOf(each)) : 0);
       const others = liveIn(orgId).filter(each => each.id !== id);
       const total = others.reduce((sum, each) => sum + kept(each), row.bytes);
-      if (quota !== null && row.bytes > kept(reportOf(orgId, id)))
-        if (total > quota + Math.floor(quota / 16)) over('scopeBytes');
+      const before = kept(reportOf(orgId, id));
+      const extra = before && row.bytes - before <= 65_536 ? Math.floor(quota / 16) : 0;
+      if (quota !== null && row.bytes > before && total > quota + extra) over('scopeBytes');
     } else if (action === 'download') publishedFileNames(actor, row);
     else requireFileRemover(actor, row);
     tickets.set(`${actor} ${action}`, row);

@@ -17,8 +17,16 @@ const { createHeldAnswers } = require('./held-answers.cjs');
 const UNAVAILABLE =
   'The report library is unavailable right now. Try again shortly; if it keeps failing, ask the administrator to check the library database.';
 
-/** A file that is there and is not opened (organization-data/reports.cjs): trying again does not help. */
-const NOT_OPENED = new Set(['library_file_changed', 'library_file_too_large']);
+/**
+ * Why a report that is there is not opened: its file (organization-data/reports.cjs), or too much that is on its way
+ * already or no room for it (held-answers.cjs).
+ */
+const NOT_OPENED = new Set([
+  'library_file_changed',
+  'library_file_too_large',
+  'library_busy',
+  'disk_full',
+]);
 
 /** How many reports and files are made at a time, for organizations and for personal libraries. */
 const REPORTS_AT_ONCE = 2;
@@ -48,7 +56,7 @@ function requireReadable({ markdown }) {
 }
 
 /**
- * Answers an error: a 4xx, or a file of NOT_OPENED, with its own message and code, anything else as
+ * Answers an error: a 4xx, or a reason of NOT_OPENED, with its own message and code, anything else as
  * library_unavailable.
  */
 function failure(res, error, log) {
@@ -56,6 +64,8 @@ function failure(res, error, log) {
     res.destroy();
     return;
   }
+  // Those of the file that was to be sent.
+  for (const name of ['Content-Type', 'Content-Disposition']) res.removeHeader(name);
   const status = Number.isInteger(error?.status) ? error.status : 0;
   const isNotOpened = error instanceof HttpError && NOT_OPENED.has(error.code);
   if ((status >= 400 && status < 500) || isNotOpened) {
@@ -119,15 +129,20 @@ function registerLibraryRoutes(
     return { user, scope: libraryScope(user) };
   };
   const answers = createHeldAnswers({ directory: answersDirectory, log });
-  /** A route whose work(req, res) answers the body, or null when it has answered itself: atOnce for each library. */
-  const heldRoute = (atOnce, work) => {
+  /**
+   * hold(req, res, make) of held-answers.cjs, with atOnce places for organizations and as many for personal libraries.
+   * What waits for somebody's own worker stays out of make: a slow one would hold a place that all people share.
+   */
+  const placesFor = atOnce => {
     const [organizations, personal] = [answers.places(atOnce), answers.places(atOnce)];
-    return route((req, res) => {
+    return (req, res, make) => {
       const { user, scope } = viewer(req);
       const hold = scope.startsWith('org:') ? organizations : personal;
-      return hold(personOf(user), res, () => work(req, res));
-    });
+      return hold(personOf(user), res, make);
+    };
   };
+  const holdReport = placesFor(REPORTS_AT_ONCE);
+  const holdFile = placesFor(FILES_AT_ONCE);
   /** Syncs the member's worker first, urgently when reportId names a report the library lacks. */
   const refreshFor = async (user, scope, reportId = '') => {
     const urgent = Boolean(reportId) && !(await library.exists(scope, reportId, user.id));
@@ -182,41 +197,50 @@ function registerLibraryRoutes(
   );
   app.get(
     '/api/library/reports/:id',
-    heldRoute(REPORTS_AT_ONCE, async (req, res) => {
+    route(async (req, res) => {
       const id = reportIdOf(req.params.id);
       const { user, scope } = viewer(req);
-      let report = await library.get(scope, id, user.id);
-      if (!report) {
-        // Perhaps just saved in the member's own worker and not synced yet.
-        await sync.refresh(user, { urgent: true });
-        report = await library.get(scope, id, user.id);
-      }
-      if (!report) return missing(res, 'Report not found in the library');
-      requireReadable(report);
-      res.type('json');
-      return Buffer.from(JSON.stringify(report));
+      /** Sends the report, or answers true when the library has none. */
+      const isMissing = async () => {
+        let isGone = false;
+        await holdReport(req, res, async () => {
+          const report = await library.get(scope, id, user.id);
+          isGone = !report;
+          if (isGone) return null;
+          requireReadable(report);
+          res.type('json');
+          return Buffer.from(JSON.stringify(report));
+        });
+        return isGone;
+      };
+      if (!(await isMissing())) return;
+      // Perhaps just saved in the member's own worker and not synced yet.
+      await sync.refresh(user, { urgent: true });
+      if (await isMissing()) missing(res, 'Report not found in the library');
     }),
   );
   app.get(
     '/api/library/reports/:id/:format',
-    heldRoute(FILES_AT_ONCE, async (req, res) => {
+    route((req, res) => {
       const id = reportIdOf(req.params.id);
       const format = formatOf(req.params.format);
       const { user, scope } = viewer(req);
-      const file = await library.artifact(scope, id, format, user.id);
-      if (!file) {
-        const isThere = await library.exists(scope, id, user.id);
-        return missing(
-          res,
-          isThere
-            ? `This report has no ${FORMAT_NAMES[format]} version`
-            : 'Report not found in the library',
-        );
-      }
-      // The type is the gateway's own for the format, never a worker's; nosniff is set for every reply.
-      res.attachment(file.filename);
-      res.type(file.contentType);
-      return file.content;
+      return holdFile(req, res, async () => {
+        const file = await library.artifact(scope, id, format, user.id);
+        if (!file) {
+          const isThere = await library.exists(scope, id, user.id);
+          return missing(
+            res,
+            isThere
+              ? `This report has no ${FORMAT_NAMES[format]} version`
+              : 'Report not found in the library',
+          );
+        }
+        // The type is the gateway's own for the format, never a worker's; nosniff is set for every reply.
+        res.attachment(file.filename);
+        res.type(file.contentType);
+        return file.content;
+      });
     }),
   );
   app.delete(
