@@ -84,7 +84,7 @@
  *
  * Organizations (migration 0004, deploy/supabase/organizations-contract.md): supabaseDatabase(t,
  * { migrations: ['0001', '0002', '0003', '0004'] }) applies the listed migrations in order, then those
- * that came later (0005 to 0013), as a project of today has them, and the last one again. With
+ * that came later (0005 to 0014), as a project of today has them, and the last one again. With
  * later: false it stops at the list: for what a migration does by itself, or to a project that has
  * not got the next one yet, such as applying 0005 again, which 0009 refuses. Naming the migrations also stubs what 0004 relies on, as a project has it:
  * auth.identities (one row per sign-in provider of a user), auth.users' last_sign_in_at and metadata
@@ -264,7 +264,9 @@ END $$`,
  * per provider account of a user; GitHub's provider_id is the account number and identity_data what
  * GitHub answered at the last sign-in), auth.users' last_sign_in_at and the metadata a user can edit,
  * service_role's rights on the auth and storage schemas, and the (empty) supabase_realtime
- * publication.
+ * publication. And what 0014 relies on: pgcrypto in the schema extensions, and Vault, as far as a
+ * migration sees it (a secret is made by create_secret and read from decrypted_secrets by its name;
+ * this stand-in does not encrypt it).
  */
 const ORGANIZATIONS_STUB = `
 ALTER TABLE auth.users
@@ -290,6 +292,26 @@ GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA auth TO service_role;
 GRANT ALL ON storage.objects, storage.buckets TO service_role;
 
 CREATE PUBLICATION supabase_realtime;
+
+CREATE SCHEMA extensions;
+CREATE EXTENSION pgcrypto SCHEMA extensions;
+
+CREATE SCHEMA vault;
+CREATE TABLE vault.secrets (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text UNIQUE,
+  description text NOT NULL DEFAULT '',
+  secret text NOT NULL
+);
+CREATE VIEW vault.decrypted_secrets AS
+  SELECT id, name, description, secret, secret AS decrypted_secret FROM vault.secrets;
+CREATE FUNCTION vault.create_secret(
+  new_secret text, new_name text DEFAULT NULL, new_description text DEFAULT '',
+  new_key_id uuid DEFAULT NULL
+) RETURNS uuid LANGUAGE sql AS $$
+  INSERT INTO vault.secrets (secret, name, description)
+  VALUES (new_secret, new_name, new_description) RETURNING id
+$$;
 `;
 
 /** The server's address with database name for the path. */
@@ -322,6 +344,7 @@ after(async () => {
 /** The migrations of organizations that came after 0004. */
 const LATER_MIGRATIONS = Object.freeze([
   ...['0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013'],
+  '0014',
 ]);
 
 /** The listed migrations, and after 0004 also the later ones, unless later is false. */
@@ -364,8 +387,7 @@ async function prepare(migrations) {
  * options.migrations (such as ['0001', '0002', '0003', '0004']) applies those migrations in order
  * and the last one again, over a stub that also has what 0004 relies on (ORGANIZATIONS_STUB); an
  * empty list applies none, and one with 0004 also the later ones, unless options.later is false.
- * db.migrate(version) applies one migration again, and db.migrate() every
- * default one.
+ * db.migrate(...versions) applies those again, in one transaction, and db.migrate() every default one.
  */
 async function supabaseDatabase(t, options = {}) {
   const { Pool } = require('pg');
@@ -391,9 +413,9 @@ async function supabaseDatabase(t, options = {}) {
     /** Run (in order) before the drop: what still uses the database, such as a Workbench, closes. */
     beforeDrop: [],
     query: (sql, params = []) => pool.query(sql, params),
-    /** Applies migration <version> again, or with no version every default migration in order. */
-    migrate: async version => {
-      if (version !== undefined) return pool.query(migrationSql(version));
+    /** Applies the migrations again, in one transaction, or with none every default one in order. */
+    migrate: async (...versions) => {
+      if (versions.length) return pool.query(versions.map(migrationSql).join('\n'));
       for (const migration of MIGRATIONS) await pool.query(migration);
     },
     drop() {

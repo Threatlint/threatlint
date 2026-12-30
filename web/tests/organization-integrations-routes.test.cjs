@@ -7,7 +7,7 @@
  * it, no answer, log line or request to the project holds a typed secret, and no connection of this
  * computer or its environment stands in for the organization's.
  *
- * The project is the one in memory of helpers/supabase-orgs-fake.cjs (0004 to 0013); no scenario
+ * The project is the one in memory of helpers/supabase-orgs-fake.cjs (0004 to 0014); no scenario
  * reaches the network. What the project itself refuses is in organizations-conformance.cjs.
  */
 const assert = require('node:assert/strict');

@@ -6,9 +6,9 @@
  *
  * An upsert and a delete hold a transaction-level advisory lock on their scope, so the counts of known
  * findings (library_known_findings) are right, and the quota check (library-model.cjs
- * QUOTAS: live reports; stored bytes, from library_artifacts.size plus the octet_length of the report
- * and finding text; and findings from finding_count, per owner and per scope; a new version of a held
- * report as quotaRefusal says for one) and the write happen one at a time per scope. A data error
+ * QUOTAS: the stored bytes of the live reports, from library_artifacts.size plus the octet_length of the
+ * report and finding text, per owner and per scope; a new version of a held report as quotaRefusal says
+ * for one) and the write happen one at a time per scope. A data error
  * (SQLSTATE class 22, for example text PostgreSQL cannot store) refuses that report as a
  * LibraryRejection instead of failing like an outage.
  */
@@ -33,9 +33,9 @@ const COUNT_FOUND = `INSERT INTO library_known_findings (scope, finding_key, fou
 const UPSERT_LOCK_CLASS = 724_301_912;
 
 /**
- * The live reports, stored bytes and findings of the owner ($2) and the scope ($1), report $3 left
- * out, and those of report $3 when it is the owner's live report (held_*: the version an update
- * replaces). Stored bytes are the files' sizes plus the text the library keeps for each report, in
+ * The stored bytes of the live reports of the owner ($2) and the scope ($1), report $3 left out, and
+ * the stored bytes and findings of report $3 when it is the owner's live report (held_*: the version an
+ * update replaces). Stored bytes are the files' sizes plus the text the library keeps for each report, in
  * the columns and the measure of library-model.cjs reportTextBytes: octet_length of each text column
  * and of each jsonb column as text. octet_length reads a long (TOASTed) body's stored length without
  * reading the body. The upsert runs it before it writes the new version's row.
@@ -59,12 +59,8 @@ const USAGE_QUERY = `WITH files AS (
       LEFT JOIN texts t ON t.report_id = r.id
     WHERE r.scope = $1 AND r.deleted_at IS NULL
   )
-  SELECT count(*) FILTER (WHERE owner_id = $2 AND NOT replaced) AS owner_reports,
-    coalesce(sum(bytes) FILTER (WHERE owner_id = $2 AND NOT replaced), 0) AS owner_bytes,
-    coalesce(sum(finding_count) FILTER (WHERE owner_id = $2 AND NOT replaced), 0) AS owner_findings,
-    count(*) FILTER (WHERE NOT replaced) AS scope_reports,
+  SELECT coalesce(sum(bytes) FILTER (WHERE owner_id = $2 AND NOT replaced), 0) AS owner_bytes,
     coalesce(sum(bytes) FILTER (WHERE NOT replaced), 0) AS scope_bytes,
-    coalesce(sum(finding_count) FILTER (WHERE NOT replaced), 0) AS scope_findings,
     count(*) FILTER (WHERE replaced AND owner_id = $2) AS held_reports,
     coalesce(sum(bytes) FILTER (WHERE replaced AND owner_id = $2), 0) AS held_bytes,
     coalesce(sum(finding_count) FILTER (WHERE replaced AND owner_id = $2), 0) AS held_findings
@@ -181,20 +177,10 @@ function reportConditions(params, filters, viewerId) {
 }
 
 /** The usage of USAGE_QUERY's row for library-model.cjs quotaRefusal. */
-function usageOf(row = {}) {
-  return {
-    owner: {
-      reports: number(row.owner_reports),
-      bytes: number(row.owner_bytes),
-      findings: number(row.owner_findings),
-    },
-    scope: {
-      reports: number(row.scope_reports),
-      bytes: number(row.scope_bytes),
-      findings: number(row.scope_findings),
-    },
-  };
-}
+const usageOf = (row = {}) => ({
+  ownerBytes: number(row.owner_bytes),
+  scopeBytes: number(row.scope_bytes),
+});
 
 /** { bytes, findings } of the owner's live version of the report (USAGE_QUERY held_*), or null. */
 function heldOf(row = {}) {

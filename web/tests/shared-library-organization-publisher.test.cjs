@@ -362,18 +362,18 @@ describe('Feature: when a pass starts, and what waits', () => {
   for (const [what, limit, lift] of [
     [
       'the organization is full',
-      here => here.project.quotas(here.acme, { reports: 0, bytes: null }),
-      here => here.project.quotas(here.acme, { reports: null, bytes: null }),
+      here => here.project.quotas(here.acme, { bytes: 1 }),
+      here => here.project.quotas(here.acme),
     ],
     [
-      'the person’s history is full (ownerRows)',
-      here => (here.project.settings.person_history_rows = 0),
-      (here, before) => (here.project.settings.person_history_rows = before),
+      'the person’s day is full (ownerDay)',
+      here => (here.project.settings.daily_upload_bytes = 160_000),
+      (here, before) => (here.project.settings.daily_upload_bytes = before),
     ],
   ])
     it(`Scenario: Given ${what}, when the limit is raised, then the refused report waits with that reason and is published after quotaRetryMs`, async t => {
       const here = await workingInAcme(t, { timings: { intervalMs: 10 } });
-      const before = here.project.settings.person_history_rows;
+      const before = here.project.settings.daily_upload_bytes;
       limit(here);
       const report = await here.save('Over the limit');
       await until(() => here.callsOf(PUBLISH).length > 0, 'the refusal');

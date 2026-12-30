@@ -12926,7 +12926,7 @@
             }
           },
           "409": {
-            "description": "`organization_changed`: `organization` is not what is open."
+            "description": "`organization_changed`: `organization` is not what is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet."
           },
           "503": {
             "description": "`needs_connection`: the open organization cannot be read now."
@@ -13170,7 +13170,7 @@
             "description": "A source is unknown."
           },
           "409": {
-            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open."
+            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet."
           },
           "503": {
             "description": "`needs_connection`: the open organization cannot be read now."
@@ -13461,7 +13461,7 @@
             "description": "The metric, a dimension or a source is unknown."
           },
           "409": {
-            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open."
+            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet."
           },
           "503": {
             "description": "`needs_connection`: the open organization cannot be read now."
@@ -13508,7 +13508,7 @@
             "description": "A source is unknown."
           },
           "409": {
-            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open."
+            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet."
           },
           "503": {
             "description": "`needs_connection`: the open organization cannot be read now."

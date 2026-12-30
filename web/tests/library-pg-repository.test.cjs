@@ -233,18 +233,14 @@ describe('Feature: the upsert, delete and answer branches', () => {
     );
   });
 
-  it('Scenario: Given usage at the member report quota when Alice upserts then, after the scope lock, the usage is measured before her row is written, the quota is checked in the transaction and nothing else is written', async () => {
+  it('Scenario: Given usage at the member’s quota when Alice upserts then, after the scope lock, the usage is measured before her row is written, the quota is checked in the transaction and nothing else is written', async () => {
     const db = recordingDb(text => {
       if (text.startsWith('INSERT INTO library_reports')) return [{ id: 'x' }];
       if (text.startsWith('WITH files AS'))
         return [
           {
-            owner_reports: '2000',
-            owner_bytes: '0',
-            owner_findings: '0',
-            scope_reports: '2000',
-            scope_bytes: '0',
-            scope_findings: '0',
+            owner_bytes: String(model.QUOTAS.ownerBytes),
+            scope_bytes: String(model.QUOTAS.ownerBytes),
           },
         ];
       return [];
@@ -253,7 +249,7 @@ describe('Feature: the upsert, delete and answer branches', () => {
     const report = publishedReport();
     await assert.rejects(
       library.upsert(ACME, ALICE, report, files()),
-      error => error.code === 'library_quota_exceeded' && error.quota === 'ownerReports',
+      error => error.code === 'library_quota_exceeded' && error.quota === 'ownerBytes',
     );
     assert.deepEqual(
       db.calls.map(call => call.text.split(' ').slice(0, 2).join(' ')),
@@ -263,7 +259,7 @@ describe('Feature: the upsert, delete and answer branches', () => {
     assert.match(db.calls[2].text, /r\.id = \$3 AS replaced/);
     assert.match(
       db.calls[2].text,
-      /FILTER \(WHERE owner_id = \$2 AND NOT replaced\) AS owner_reports/,
+      /FILTER \(WHERE owner_id = \$2 AND NOT replaced\), 0\) AS owner_bytes/,
     );
     assert.match(
       db.calls[2].text,
@@ -273,12 +269,8 @@ describe('Feature: the upsert, delete and answer branches', () => {
 
   it('Scenario: Given the usage query finds Alice’s live version of the report when she upserts a version that only grows its upload outcome at her byte quota then it is written as a minor update; without that version the same cost is refused', async () => {
     const usage = held => ({
-      owner_reports: '1',
       owner_bytes: '10000',
-      owner_findings: '0',
-      scope_reports: '1',
       scope_bytes: '10000',
-      scope_findings: '0',
       held_reports: held ? '1' : '0',
       held_bytes: held ? '600' : '0',
       held_findings: held ? '2' : '0',

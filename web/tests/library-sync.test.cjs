@@ -50,6 +50,35 @@ function library(t, options = {}) {
   return createFileReportLibrary({ directory: path.join(root, 'library'), ...options });
 }
 
+/**
+ * repository with limits on the live reports and findings of one person, as a Supabase project without
+ * migration 0014 has them.
+ */
+function limited(repository, { reports = Infinity, findings = Infinity }) {
+  const over = (quota, most, noun) =>
+    Object.assign(
+      new model.LibraryRejection(
+        `Not published: one person may keep ${most} ${noun}.`,
+        'library_quota_exceeded',
+      ),
+      { quota },
+    );
+  return {
+    ...repository,
+    async upsert(scope, owner, report, contents) {
+      const mine = { ...NO_REPORT_FILTERS, mine: true };
+      const live = (await repository.list(scope, owner.id, mine)).reports;
+      const others = live.filter(({ id }) => id !== report.id);
+      const held = live.find(({ id }) => id === report.id);
+      if (!held && others.length + 1 > reports) throw over('ownerReports', reports, 'reports');
+      const count = others.reduce((sum, { findingCount }) => sum + findingCount, 0);
+      if (count + report.findings.length > findings)
+        throw over('ownerFindings', findings, 'findings');
+      return repository.upsert(scope, owner, report, contents);
+    },
+  };
+}
+
 /** Profile workers that are running for the given { user, worker } entries; acquire must never run. */
 function runningWorkers(entries) {
   const running = new Map(entries.map(entry => [entry.user.id, entry]));
@@ -481,7 +510,7 @@ describe('Feature: the owner is told which of their reports were not published',
   it('Scenario: Given a report the library holds when a new version of it is refused or keeps failing then its owner is told it was not updated (the library still lists the earlier version), while a refused new report is not published', async t => {
     let time = 0;
     let slow = null;
-    const repository = library(t, { quotas: { ownerFindings: 3 } });
+    const repository = limited(library(t), { findings: 3 });
     const { sync, fake } = await setup(t, {
       library: repository,
       now: () => time,
@@ -510,14 +539,8 @@ describe('Feature: the owner is told which of their reports were not published',
         .map(item => [item.title, item.reason])
         .sort(),
       [
-        [
-          'New import',
-          'Not published: its 5 findings would take your reports past the 3 findings one member may keep. Delete reports you no longer need from the Report library.',
-        ],
-        [
-          'Payments review',
-          'Not updated: its 4 findings would take your reports past the 3 findings one member may keep. Delete reports you no longer need from the Report library.',
-        ],
+        ['New import', 'Not published: one person may keep 3 findings.'],
+        ['Payments review', 'Not updated: one person may keep 3 findings.'],
       ],
     );
     // The library still lists the earlier version of the held report.
@@ -586,10 +609,7 @@ describe('Feature: the owner is told which of their reports were not published',
       upsert: async (_scope, _owner, report) => {
         if (refused.has(report.id))
           throw model.quotaRefusal(
-            {
-              owner: { reports: 0, bytes: model.QUOTAS.ownerBytes, findings: 0 },
-              scope: { reports: 0, bytes: 0, findings: 0 },
-            },
+            { ownerBytes: model.QUOTAS.ownerBytes, scopeBytes: 0 },
             { bytes: 1, findings: 0 },
             model.QUOTAS,
           );
@@ -621,7 +641,7 @@ describe('Feature: the owner is told which of their reports were not published',
 
 describe('Feature: quotas stop a worker from filling the library', () => {
   it('Scenario: Given a worker that lists new report ids on every pass when it syncs again and again then the library holds no more than the member quota and, once full, new reports are not even fetched', async t => {
-    const repository = library(t, { quotas: { ownerReports: 3 } });
+    const repository = limited(library(t), { reports: 3 });
     const { sync, fake, lines } = await setup(t, { library: repository });
     const worker = fake(ALICE.id);
     const rotate = () => {
@@ -640,7 +660,7 @@ describe('Feature: quotas stop a worker from filling the library', () => {
       failed: 0,
       deferred: 0,
     });
-    assert.match(lines.at(-1), /you already keep 3 reports in the library/);
+    assert.match(lines.at(-1), /one person may keep 3 reports/);
     for (let pass = 0; pass < 3; pass++) {
       const fresh = rotate();
       const before = worker.fetched().length;
@@ -658,7 +678,7 @@ describe('Feature: quotas stop a worker from filling the library', () => {
   });
 
   it('Scenario: Given a member over the quota when a report of the library is deleted then their next sync publishes the waiting report without waiting for the retry time', async t => {
-    const repository = library(t, { quotas: { ownerReports: 1 } });
+    const repository = limited(library(t), { reports: 1 });
     const { sync, fake } = await setup(t, { library: repository });
     const first = publishedReport({ title: 'First' });
     const second = publishedReport({ title: 'Second' });
@@ -674,7 +694,7 @@ describe('Feature: quotas stop a worker from filling the library', () => {
 
   it('Scenario: Given a member near the finding quota when one large report does not fit then only it is refused with its own reason, the smaller reports listed after it are fetched and published, and each retry fetches the large one alone', async t => {
     let time = 1_000_000;
-    const repository = library(t, { quotas: { ownerFindings: 100 } });
+    const repository = limited(library(t), { findings: 100 });
     const { sync, fake } = await setup(t, { library: repository, now: () => time });
     const findings = count => Array.from({ length: count }, (_, index) => finding(`F-${index}`));
     const reports = {
@@ -699,8 +719,7 @@ describe('Feature: quotas stop a worker from filling the library', () => {
       {
         id: reports.big.id,
         title: 'Big import',
-        reason:
-          'Not published: its 10 findings would take your reports past the 100 findings one member may keep. Delete reports you no longer need from the Report library.',
+        reason: 'Not published: one person may keep 100 findings.',
       },
     ]);
     // Within the retry time nothing is fetched; after it, only the large report is fetched again.
@@ -724,7 +743,7 @@ describe('Feature: quotas stop a worker from filling the library', () => {
   });
 
   it('Scenario: Given a worker that lists new report ids on every pass when the member is at the finding quota then each pass fetches at most a few new reports, the rest wait, and a deletion lifts the bound', async t => {
-    const repository = library(t, { quotas: { ownerFindings: 2 } });
+    const repository = limited(library(t), { findings: 2 });
     const { sync, fake } = await setup(t, { library: repository, maxReportsPerPass: 50 });
     const worker = fake(ALICE.id);
     const held = publishedReport({ title: 'Held' });
@@ -763,7 +782,7 @@ describe('Feature: quotas stop a worker from filling the library', () => {
   });
 
   it('Scenario: Given a member over the quota when a report the library already holds changes then the new version is still published', async t => {
-    const repository = library(t, { quotas: { ownerReports: 1 } });
+    const repository = limited(library(t), { reports: 1 });
     const { sync, fake } = await setup(t, { library: repository });
     const held = publishedReport({ title: 'Held' });
     fake(ALICE.id).publish(held, files());
