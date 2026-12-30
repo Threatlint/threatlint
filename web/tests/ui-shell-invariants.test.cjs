@@ -1518,6 +1518,127 @@ describe('Feature: destructive actions wait for the user to confirm', () => {
   );
 });
 
+describe('Feature: a workspace says what happened to the files that Threatlint fetched for it', () => {
+  const copy = { id: 's1', repoPath: '/tmp/threatlint-abc123/repo', files: 'here' };
+  const kept = { ...copy, files: 'kept', filesReason: 'changed' };
+  const notes = f => f.node('session-list').querySelectorAll('.session-files');
+  const boot = (session, options) =>
+    bootShell({ sessions: [session], lastSession: session.id, ...options });
+
+  for (const [what, session, says, canDelete] of [
+    ['a folder that a person opened', { ...copy, files: null }],
+    ['a copy that is here', copy],
+    ['a copy that was removed', { ...copy, files: 'away' }, /gets them again when they are needed/],
+    [
+      'a copy that nothing can fetch again',
+      { ...copy, files: 'away', filesReason: 'unknown_origin' },
+      /Clone the repository again as a new workspace/,
+    ],
+    [
+      'collected files that were removed',
+      {
+        ...{ ...copy, files: 'away', filesReason: 'unknown_origin' },
+        provenance: { kind: 'xshell-collection' },
+      },
+      /Start the review again to collect them/,
+    ],
+    ['a copy with changes', kept, /may hold changes that are saved nowhere else/, true],
+    [
+      'a copy from an unknown place',
+      { ...kept, filesReason: 'unknown_origin' },
+      /cannot tell where they came from/,
+      true,
+    ],
+    [
+      'a copy that is open twice',
+      { ...kept, filesReason: 'opened' },
+      /you also opened this folder/,
+      true,
+    ],
+    [
+      'a copy with an opened folder in it',
+      { ...kept, filesReason: 'opened_inside' },
+      /or one inside it, as a workspace of its own/,
+      false,
+    ],
+  ])
+    it(`Scenario: Given ${what}, when the workspaces are listed, then ${says ? `it says so ${canDelete ? 'and' : 'but'} ${canDelete ? 'can' : 'cannot'} be deleted` : 'nothing is said'}`, async () => {
+      const found = [...notes(await boot(session))];
+      assert.equal(found.length, says ? 1 : 0);
+      if (!says) return;
+      assert.match(found[0].textContent, says);
+      assert.equal(found[0].querySelectorAll('button').length, canDelete ? 1 : 0);
+      if (canDelete)
+        assert.equal(found[0].querySelectorAll('button')[0].getAttribute('data-needs'), 'review');
+    });
+
+  const AGAIN =
+    'When the files are needed again, Threatlint gets the commit that it fetched first.';
+  for (const [filesReason, later, answer, status, deletes, toast] of [
+    ['changed', AGAIN, false, 200, 0, ''],
+    ['changed', AGAIN, true, 200, 1, 'The files of team/app were deleted.'],
+    [
+      'unknown_origin',
+      'Threatlint cannot get these files again.',
+      true,
+      409,
+      1,
+      'This copy is in use.',
+    ],
+  ])
+    it(`Scenario: Given a copy that is kept (${filesReason}), when its button is pressed, the question is answered with ${answer} and the server says ${status}, then ${deletes} requests to delete it are sent`, async () => {
+      const sessions = [{ ...kept, filesReason, provenance: { repository: 'team/app' } }];
+      const f = await boot(sessions[0], {
+        ...{ sessions, confirm: answer },
+        route: ({ method }) => {
+          if (method !== 'DELETE') return undefined;
+          if (status === 200)
+            sessions[0] = { ...sessions[0], files: 'away', filesReason: undefined };
+          const body = status === 200 ? { id: 's1' } : { error: 'This copy is in use.' };
+          return { ok: status === 200, status, headers: new Headers(), json: async () => body };
+        },
+      });
+      buttonIn(f.node('session-list'), 'Delete this copy').click();
+      await f.flush();
+      assert.deepEqual(f.confirmations, [
+        `Delete the files of team/app? Changes in them that you did not save elsewhere are lost. The reports and findings stay. ${later}`,
+      ]);
+      const sent = f.requests.filter(item => item.method === 'DELETE').map(item => item.url);
+      assert.deepEqual(sent, Array(deletes).fill('/api/session/s1/files'));
+      assert.equal(f.toast(), toast);
+      assert.equal(/are kept/.test(notes(f)[0].textContent), !(answer && status === 200));
+    });
+
+  it('Scenario: Given more workspaces than the list shows, when the last one is a kept copy, then it is listed too', async () => {
+    const others = Array.from({ length: 9 }, (_, at) => ({ ...copy, id: `o${at}` }));
+    const f = await boot(copy, { sessions: [...others, { ...kept, id: 'last' }] });
+    assert.equal(f.node('session-list').querySelectorAll('.session-button').length, 9);
+    assert.equal(notes(f).length, 1);
+  });
+
+  for (const [files, filled] of [
+    ['here', ''],
+    [null, copy.repoPath],
+  ])
+    it(`Scenario: Given an open workspace whose files are ${files}, when another repository is chosen, then the dialog starts with "${filled}"`, async () => {
+      const f = await boot({ ...copy, files });
+      f.node('choose-repo').click();
+      assert.equal(f.node('repo-path').value, filled);
+    });
+
+  it('Scenario: Given files that are fetched again, when the runner says so, then the activity shows it for a review and only the conversation for a question', async () => {
+    const f = await boot(copy);
+    const chat = f.events('threatlint:chat-event');
+    const [socket] = f.sockets;
+    socket.open();
+    const question = { type: 'repository_fetch', conversationId: 'c1', name: 'team/lib' };
+    socket.receive({ type: 'repository_fetch', name: 'team/app' });
+    socket.receive(question);
+    assert.equal(f.node('activity-log').textContent, 'Getting the files of team/app again…');
+    assert.deepEqual(plain(chat), [question]);
+  });
+});
+
 describe('Feature: repository names and the open-repository shortcut suit every platform', () => {
   it(
     'Scenario: Given Windows and POSIX repository paths, when the workspace opens, ' +

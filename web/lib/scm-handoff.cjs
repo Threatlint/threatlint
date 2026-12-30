@@ -31,10 +31,13 @@
  *   only the hand-off's own fields of each well-formed row are kept. heldRows(held, now) is what a run
  *   started now may use of them: nothing once the hand-off is older than HELD_MS (the gateway re-hands an
  *   open socket every five minutes), and never a row whose minted token has expired.
+ * - handedInput(row) is the way back from handoffRow(): the activation input of a row that was handed over, for a
+ *   repository that the worker itself fetches again. handedInputs(rows, provider) are those that serve that
+ *   source-manager provider, in the form of connection-activation.cjs checkoutInputs().
  */
 
 const { HttpError } = require('./http.cjs');
-const { activationInput, activationAuth } = require('./connection-activation.cjs');
+const { activationInput, activationAuth, SOURCE_BY_KIND } = require('./connection-activation.cjs');
 const { clearEntraTokens } = require('./entra-signin.cjs');
 const { clearInstallationTokens } = require('./github-app.cjs');
 const { githubEndpoints } = require('./github-endpoints.cjs');
@@ -112,6 +115,23 @@ function handoffRow(input) {
     organization: input.organization,
   });
 }
+
+/** The activation input that handoffRow() made this row of. */
+function handedInput({ id, provider, apiBase, kind, ...rest }) {
+  const input = { connectionId: id, provider, ...rest };
+  if (provider === 'github') {
+    const endpoints = githubEndpoints(apiBase);
+    input.provider = SOURCE_BY_KIND[endpoints.kind];
+    if (kind === 'installation') input.tokenType = kind;
+    if (endpoints.kind !== 'github') input.baseUrl = endpoints.apiUrl;
+  } else if (apiBase && apiBase !== GITLAB_URL) input.baseUrl = apiBase;
+  return input;
+}
+const handedInputs = (rows, provider) =>
+  rows
+    .map(handedInput)
+    .filter(input => input.provider === provider)
+    .map(input => async () => input);
 
 /** The key one connection serves; a second row for the same key is skipped. */
 function keyOf(row) {
@@ -258,6 +278,9 @@ module.exports = {
   resolveHandoff,
   handoffEnv,
   acceptHandoff,
+  handoffRow,
+  handedInput,
+  handedInputs,
   HANDOFF_PROVIDER,
   SCM_CREDENTIALS_ENV,
   MAX_HANDOFF_CHARS,

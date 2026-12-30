@@ -2638,7 +2638,7 @@
         "x-permission": "read",
         "responses": {
           "200": {
-            "description": "An array. Each item has `id`, `repoPath`, `reportCount`, `provenance` (where a checkout came from, or null), `createdAt` and `updatedAt` (milliseconds; `updatedAt` moves when a report is saved or deleted).",
+            "description": "An array. Each item has `id`, `repoPath`, `reportCount`, `provenance` (where a checkout came from, or null), `files` and `filesReason` (whether a copy that Threatlint fetched is still there), `createdAt` and `updatedAt` (milliseconds; `updatedAt` moves when a report is saved or deleted).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2661,6 +2661,29 @@
                           "null"
                         ],
                         "description": "Where a checkout came from, or null."
+                      },
+                      "files": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "here",
+                          "away",
+                          "kept",
+                          null
+                        ],
+                        "description": "The files of a copy that Threatlint fetched: `here`; `away`, removed until they are needed again; or `kept` after the last try to remove them. null for a folder that you opened."
+                      },
+                      "filesReason": {
+                        "type": "string",
+                        "enum": [
+                          "changed",
+                          "unknown_origin",
+                          "opened",
+                          "opened_inside"
+                        ],
+                        "description": "With `kept`, why: `changed`, not exactly the commit; `unknown_origin`, nothing says where they came from; `opened` or `opened_inside`, you also opened the folder, or one inside it, as a workspace. With `away`, `unknown_origin` says that nothing can fetch them again."
                       },
                       "createdAt": {
                         "type": "integer",
@@ -2743,7 +2766,7 @@
           "Workspaces"
         ],
         "summary": "Clones a Git repository over HTTPS and opens it as a workspace.",
-        "description": "It answers when the clone is complete.\n\nContacts the Git server and uses the Git credentials set up on the computer, except on the hosted web version. Only the latest 20 commits are fetched, and a clone stops after 5 minutes. Each call makes a new workspace.",
+        "description": "It answers when the clone is complete.\n\nContacts the Git server and uses the Git credentials set up on the computer, except on the hosted web version. Only the latest 20 commits are fetched, without tags, and a clone stops after 5 minutes. Each call makes a new workspace.",
         "x-permission": "review",
         "x-uses-credential": true,
         "requestBody": {
@@ -2858,6 +2881,52 @@
           },
           "404": {
             "description": "No such workspace in the organization that is open now."
+          }
+        }
+      }
+    },
+    "/api/session/{id}/files": {
+      "delete": {
+        "operationId": "deleteSessionIdFiles",
+        "tags": [
+          "Workspaces"
+        ],
+        "summary": "Deletes the copy of a repository that Threatlint fetched for a workspace.",
+        "description": "Permanent, with no confirmation: changes in the copy that are saved nowhere else are lost. The workspace, its reports and its findings stay. The files are fetched again when they are needed, at the commit that was fetched first, if Threatlint knows where they came from. A folder that you opened is never deleted.",
+        "x-permission": "review",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Workspace ID.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`id` of the workspace. Also when its files were away already.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "ID of the workspace."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace in the organization that is open now."
+          },
+          "409": {
+            "description": "The copy is in use, a folder inside it is open as a workspace of its own, or the workspace is a folder that you opened. Nothing was deleted."
           }
         }
       }
@@ -5701,8 +5770,20 @@
           "409": {
             "description": "The repository has a scan, fix or review running, or the workspace now points to another repository. `no_repository`: the workspace has no source code. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended."
           },
+          "410": {
+            "description": "The files of the workspace are away, and the commit is no longer on its server or nothing says where they came from."
+          },
+          "412": {
+            "description": "`source_not_connected`: the files of the workspace are away, and their source is not connected."
+          },
+          "502": {
+            "description": "The files of the workspace are away and could not be fetched."
+          },
           "503": {
             "description": "The Workbench is closing."
+          },
+          "507": {
+            "description": "The files of the workspace are away, and there is no room for them. `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       }
@@ -5988,8 +6069,20 @@
           "409": {
             "description": "The fix was already applied, the repository has a scan, fix or review running, or the workspace now points to another repository. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended."
           },
+          "410": {
+            "description": "The files of the workspace are away, and the commit is no longer on its server or nothing says where they came from."
+          },
+          "412": {
+            "description": "`source_not_connected`: the files of the workspace are away, and their source is not connected."
+          },
+          "502": {
+            "description": "The files of the workspace are away and could not be fetched."
+          },
           "503": {
             "description": "The Workbench is closing."
+          },
+          "507": {
+            "description": "The files of the workspace are away, and there is no room for them. `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
           }
         }
       }
@@ -8540,14 +8633,17 @@
           "409": {
             "description": "`no_repository`: the workspace has no source code. With `source.url`, `SCM_BRANCH_MOVED`: the branch changed during the checkout. `organization_changed`: `organization` is missing or is not the one that is open. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended, so nothing new can start there."
           },
+          "410": {
+            "description": "The files of the workspace are away, and the commit is no longer on its server or nothing says where they came from."
+          },
           "412": {
-            "description": "`source.url` is not readable with a connected account."
+            "description": "`source.url` is not readable with a connected account. `source_not_connected`: the files of the workspace are away, and their source is not connected."
           },
           "429": {
             "description": "Two scans of the same kind are running, the sandbox history is full of running scans, or two repositories are being cloned or checked out already (`clone_limit`)."
           },
           "502": {
-            "description": "With `source.url`: the source provider failed."
+            "description": "With `source.url`: the source provider failed. The files of the workspace are away and could not be fetched."
           },
           "503": {
             "description": "With `source.url`: Git is missing or local storage is not available. With `source`, `disk_unknown`: the free disk space, or the size of your storage on a shared server, could not be read."

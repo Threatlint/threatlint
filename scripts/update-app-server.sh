@@ -22,8 +22,8 @@
 #      removes profile containers again and restarts.
 #   6. After success: runs the release's scripts/clean-app-server.sh (old threatlint-profile images, keeping the
 #      new release image and the previous web.env image so a revert stays possible, and the Docker build cache
-#      that no build used for a week), and installs and starts the timer that repeats it every other day. If
-#      this fails, the release stays deployed.
+#      that no build used for a week), and installs and starts the timer that repeats it every other day, then
+#      with the homes of profiles that do not run. If this fails, the release stays deployed.
 # No cleanup runs during an update: a running one is stopped first, and both take the same lock.
 # Only THREATLINT_PROFILE_IMAGE in web.env is changed. Gateway state, Docker volumes, nginx and certificates
 # are not touched.

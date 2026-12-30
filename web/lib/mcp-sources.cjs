@@ -1,7 +1,7 @@
 'use strict';
 
 /** Headless source discovery uses exactly the same refreshed connections as HTTP. */
-function registerSourceTools({ tool, z, id, sources }) {
+function registerSourceTools({ tool, z, id, sources, visited = result => result }) {
   const page = z.number().int().min(1).max(100).optional();
   const provider = z.enum(['github', 'azure-devops', 'bitbucket', 'bitbucket-server', 'gitlab']);
   tool(
@@ -100,7 +100,7 @@ function registerSourceTools({ tool, z, id, sources }) {
       branch: z.string().min(1).max(255).optional(),
       confirm: z.literal(true),
     },
-    ({ confirm, ...input }) => sources.checkout(input),
+    async ({ confirm, ...input }) => visited(await sources.checkout(input)),
     { readOnly: false, openWorld: true },
   );
 }

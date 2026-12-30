@@ -4,12 +4,13 @@
  * Cloud-only, read-only source managers. No routes, persistence, or token refresh.
  * Export: createSourceManagers({ fetch?, execFile?, lookup?, diskLimits? }) and frozen
  * SOURCE_MANAGER_CAPABILITIES; and pinnedGitEnvironment, the environment of a clone, which workspaces.cjs
- * shares. Dependencies are trusted transport/process seams:
+ * shares, and gitEnvironment, that of the commands that reach no server. Dependencies are trusted transport/process seams:
  * fetch follows the Fetch/Response contract (including a streaming body);
  * execFile and lookup accept either Node callbacks or promise-returning functions.
  * The default HTTPS transport pins validated public DNS answers without a proxy.
  *
  * connect({ provider, token, tokenType?, organization?, email?, baseUrl? }) -> Promise<connection summary>
+ *   connect(input, { unlisted: true }): one that list() leaves out, so that only its caller can use it.
  * list() -> connection summaries; disconnect(id) -> boolean (idempotent).
  * repositories(id, { search?, page? }) / branches(id, repositoryId, { page? })
  *   -> Promise<{ repositories|branches, page, hasMore }>, at most 100 items.
@@ -21,6 +22,9 @@
  * Failed/in-flight checkouts are removed on failure/disconnect. Successful
  * checkouts survive disconnect; the caller MUST remove tempDir after session use.
  * checkout asks diskLimits (disk-limits.cjs, the Workbench's own) for a place and for room on the disk.
+ * restore(id, { repositoryId, branch, commit, tempDir, signal? }) -> Promise<boolean>: puts the repository of an
+ *   earlier checkout into tempDir again, at that commit; false when the server no longer has it. Host-internal: never
+ *   route it. Its caller (repository-copies.cjs) has the place, makes the folder and removes it on failure.
  * Errors expose only static message/code/status/statusCode, never a raw cause.
  *
  * Supply a GitHub fine-grained PAT or installation token with Contents: read and
@@ -53,6 +57,8 @@ const { createRepositoryDirectory } = require('./repo-store.cjs');
 const { createDiskLimits, DiskLimitError } = require('./disk-limits.cjs');
 const { execFileTree } = require('./child-lifecycle.cjs');
 const { discardFolder } = require('./remove-folder.cjs');
+const { fetchCommit } = require('./fetch-commit.cjs');
+const { NO_HOOKS, SAVED_BY_CLONE } = require('./copy-settings.cjs');
 const { withProgramSearch } = require('./program-search.cjs');
 const { invoke, resolveHost, httpsFetch, privateHostsAllowed } = require('./pinned-https.cjs');
 const {
@@ -434,7 +440,7 @@ function gitEnvironment(tempDir, resolve, cloneUrl, authorization) {
   if (process.platform === 'win32')
     env.SystemRoot = process.env.SystemRoot || String.raw`C:\Windows`;
   const config = [
-    ['core.hooksPath', os.devNull],
+    NO_HOOKS,
     ['core.fsmonitor', 'false'],
     ['core.askPass', ''],
     ['core.attributesFile', os.devNull],
@@ -686,7 +692,7 @@ function createSourceManagers(options = {}) {
     assertNonsecret,
     loadPage: loadRepositoryPage,
   });
-  const connect = publicAsync(async (input = {}) => {
+  const connect = publicAsync(async (input = {}, { unlisted = false } = {}) => {
     objectInput(input, ['provider', 'token', 'tokenType', 'organization', 'email', 'baseUrl']);
     const { provider, token, tokenType } = input;
     if (
@@ -737,6 +743,7 @@ function createSourceManagers(options = {}) {
       queue: Promise.resolve(),
       controller: new AbortController(),
       closed: false,
+      unlisted,
     };
     try {
       await adapter.connect(ctx, connection);
@@ -959,6 +966,7 @@ function createSourceManagers(options = {}) {
         '--no-tags',
         '--no-recurse-submodules',
         '--template=',
+        ...SAVED_BY_CLONE,
         '--branch',
         branch,
         '--',
@@ -982,6 +990,24 @@ function createSourceManagers(options = {}) {
     return { repoPath, commit };
   }
 
+  /** The addresses git may reach for repo: checked before any folder is made, so a refused clone URL makes none. */
+  async function cloneAddresses(connection, repo, parentSignal) {
+    assertOwned(connection, repo.cloneUrl);
+    const host = new URL(repo.cloneUrl).hostname;
+    const addresses = await deadline(
+      connection,
+      API_TIMEOUT_MS,
+      signal =>
+        resolveHost(lookup, host, signal, {
+          allowPrivate: connection.allowPrivate,
+          customHost: connection.customHost,
+        }),
+      parentSignal,
+    );
+    assertActive(connection);
+    return addresses;
+  }
+
   async function checkoutInto(connection, repo, input) {
     let tempDir;
     try {
@@ -996,16 +1022,7 @@ function createSourceManagers(options = {}) {
       );
       assertNonsecret(connection, branch);
       const expectedCommit = await confirmBranch(connection, repo, branch);
-      // Checked again before any name lookup or directory, so a refused clone URL causes neither.
-      assertOwned(connection, repo.cloneUrl);
-      const host = new URL(repo.cloneUrl).hostname;
-      const addresses = await deadline(connection, API_TIMEOUT_MS, signal =>
-        resolveHost(lookup, host, signal, {
-          allowPrivate: connection.allowPrivate,
-          customHost: connection.customHost,
-        }),
-      );
-      assertActive(connection);
+      const addresses = await cloneAddresses(connection, repo);
       try {
         tempDir = await allocateDirectory('threatlint-scm-');
       } catch {
@@ -1043,8 +1060,45 @@ function createSourceManagers(options = {}) {
     return diskLimits.cloning(() => checkoutInto(connection, repo, input));
   }, 'SCM_CHECKOUT_FAILED');
 
+  const restore = publicAsync(async (id, input = {}) => {
+    objectInput(input, ['repositoryId', 'branch', 'commit', 'tempDir', 'signal']);
+    const connection = connectionFor(id),
+      repo = repositoryFor(connection, input.repositoryId),
+      { commit, tempDir, signal } = input,
+      branch = branchName(input.branch);
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw failure('SCM_INVALID_INPUT');
+    const addresses = await cloneAddresses(connection, repo, signal);
+    const authorization = scmAdapter(connection.provider).gitAuthorization(connection);
+    // Only the command that reaches the server gets the credential; runGit blanks it afterwards.
+    const git = async (args, { cwd, signal: stopped, remote }) => ({
+      stdout: await runGit(
+        connection,
+        tempDir,
+        cwd,
+        args,
+        remote
+          ? pinnedGitEnvironment(tempDir, addresses, repo.cloneUrl, authorization)
+          : gitEnvironment(tempDir),
+        stopped,
+        GIT_TIMEOUT_MS,
+      ),
+    });
+    return fetchCommit({
+      git,
+      diskLimits,
+      directory: tempDir,
+      repoPath: path.join(tempDir, 'repository'),
+      url: repo.cloneUrl,
+      branch,
+      commit,
+      depth: 1,
+      detach: true,
+      signal,
+    });
+  }, 'SCM_CHECKOUT_FAILED');
+
   function list() {
-    return [...connections.values()].map(summary);
+    return [...connections.values()].filter(({ unlisted }) => !unlisted).map(summary);
   }
   // Host-internal: hands an active connection's credential to a local child process environment
   // (detect-xshell fleet scans). Never route this value to HTTP, MCP, logs, or stored job state.
@@ -1080,9 +1134,15 @@ function createSourceManagers(options = {}) {
     repositories,
     branches,
     checkout,
+    restore,
     refreshCredential,
     credential,
   });
 }
 
-module.exports = { createSourceManagers, SOURCE_MANAGER_CAPABILITIES, pinnedGitEnvironment };
+module.exports = {
+  createSourceManagers,
+  SOURCE_MANAGER_CAPABILITIES,
+  pinnedGitEnvironment,
+  gitEnvironment,
+};

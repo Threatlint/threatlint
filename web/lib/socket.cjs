@@ -5,6 +5,8 @@
  * run_pipeline reviews one workspace (sessionId) or, with sessionIds, several repositories or branches one after
  * another with the same specialists and context: pipeline_target precedes each, pipeline_target_error reports a
  * workspace that could not start, and one pipeline_complete ends the run (complete only when every target completed).
+ * All of them keep their files until their own turn has ended, and files that are away are fetched meanwhile
+ * (repository-copies.cjs).
  * cancel stops that pipeline, and only it. Actions: run_pipeline, cancel, chat, chat_cancel, and the review-set
  * actions below.
  *
@@ -43,6 +45,7 @@
 
 const { WebSocketServer } = require('ws');
 const { localRequest } = require('./http.cjs');
+const { NO_COPIES } = require('./repository-copies.cjs');
 const { scannerTool } = require('./scanner-runs.cjs');
 
 const MAX_PAYLOAD = 7 * 1024 * 1024;
@@ -208,11 +211,22 @@ function reviewSetActions(
 /**
  * `launch` is the Workbench's launch guard (launch-secret.cjs): with a secret set, every upgrade
  * needs it, as the cookie (desktop) or the launch query parameter (`npm start`). `access` (desktop-access.cjs)
- * refuses what the person's role may not do; it refuses nothing in a worker of the web gateway.
+ * refuses what the person's role may not do; it refuses nothing in a worker of the web gateway. `sessions` are the
+ * workspaces of the current scope, and `copies` is repository-copies.cjs.
  */
 function attachSocket(
   server,
-  { pipeline, conversations, avitRuns, scannerRuns, launch, access, pingMs = 30_000 },
+  {
+    pipeline,
+    conversations,
+    avitRuns,
+    scannerRuns,
+    launch,
+    access,
+    sessions = new Map(),
+    copies = NO_COPIES,
+    pingMs = 30_000,
+  },
 ) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   server.on('upgrade', (req, socket, head) => {
@@ -240,15 +254,18 @@ function attachSocket(
         return;
       }
       const controller = new AbortController();
-      let targets;
+      let targets, work;
       try {
         targets = pipelineTargets(message);
-        pipeline.startWork?.(controller, organizationOf(message));
+        work = pipeline.startWork?.(controller, organizationOf(message));
       } catch (error) {
         send({ type: 'error', code: error.code, message: error.message });
         return;
       }
       jobs.pipeline = controller;
+      const ended = new AbortController();
+      /** Each target's workspace is held until its own turn has ended. */
+      const releases = new Map();
       try {
         if (targets.length === 1) {
           const status = await pipeline.run(
@@ -261,6 +278,11 @@ function attachSocket(
           return;
         }
         // Each repository or branch is its own review and report; one that cannot start does not stop the others.
+        const waiting = targets.map(id => sessions.get(id)).filter(Boolean);
+        for (const session of waiting) releases.set(session.id, copies.hold(session));
+        // Now, while the organization is open that these repositories are fetched for.
+        const signal = AbortSignal.any([controller.signal, ended.signal]);
+        void copies.fetchAhead(waiting, { signal, work });
         const results = [];
         for (const [index, sessionId] of targets.entries()) {
           if (controller.signal.aborted) break;
@@ -285,6 +307,7 @@ function attachSocket(
               status = 'error';
             }
           }
+          releases.get(sessionId)?.();
           results.push({ sessionId, status });
           if (status === 'cancelled') break;
         }
@@ -301,6 +324,8 @@ function attachSocket(
       } catch (error) {
         send({ type: 'error', message: error.message });
       } finally {
+        ended.abort();
+        for (const release of releases.values()) release();
         jobs.pipeline = null;
       }
     }

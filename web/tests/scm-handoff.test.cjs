@@ -9,6 +9,9 @@ const { describe, it, after } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   scmHandoff,
+  handoffRow,
+  handedInput,
+  handedInputs,
   azureOrganizations,
   handoffFor,
   handoffEnv,
@@ -19,7 +22,7 @@ const {
   MAX_HANDOFF_CHARS,
   REMINT_MS,
 } = require('../lib/scm-handoff.cjs');
-const { activationInput } = require('../lib/connection-activation.cjs');
+const { activationInput, checkoutInputs } = require('../lib/connection-activation.cjs');
 const {
   ID,
   PROFILE,
@@ -145,7 +148,46 @@ describe('Feature: Saved rows become the hand-off', () => {
   for (const [name, [saved, expected]] of Object.entries(SHAPES))
     it(`Scenario: Given a ${name} row, when it is handed over, then the child receives exactly its hand-off fields`, async () => {
       assert.deepEqual(handed(await handoff([saved])), [expected]);
+      // And back, for the worker that connects with it itself: the same row for the same provider.
+      const input = handedInput(expected);
+      assert.deepEqual(handoffRow(input), expected);
+      assert.equal(input.provider, activation(saved).provider);
+      assert.deepEqual(await handedInputs([expected], input.provider)[0](), input);
+      assert.deepEqual(handedInputs([expected], 'other'), []);
     });
+
+  it('Scenario: Given saved rows, when one source is needed, then only the usable rows that connect as that provider are opened, one at a time', async () => {
+    const opened = [];
+    const shared = (id, provider, fields) => ({
+      ...row(id, provider, fields),
+      token: undefined,
+      open: async () => {
+        opened.push(id);
+        return row(id, provider, fields);
+      },
+    });
+    const rows = [
+      shared('g1', 'github'),
+      shared('g2', 'github-enterprise-cloud'),
+      shared('g3', 'github-enterprise-cloud', { baseUrl: 'https://acme.ghe.com' }),
+      shared('off', 'github', { enabled: false }),
+      row('gone', 'github', { deletedAt: NOW }),
+      row('bad', 'github-app', { baseUrl: 'not an address' }),
+      row('app', 'github-app', { baseUrl: '' }),
+      { ...row('jira', 'github'), kind: 'tracker' },
+    ];
+    const auth = { mintInstallation: async () => ({ token: 'minted', expiresAt: NOW }) };
+    const inputs = checkoutInputs(rows, 'github', auth);
+    assert.equal(inputs.length, 3);
+    assert.deepEqual(opened, []);
+    assert.equal((await inputs[0]()).token, `${TOKEN}-g1`);
+    assert.deepEqual(opened, ['g1']);
+    const app = await inputs[2]();
+    assert.deepEqual(
+      [app.connectionId, app.token, app.tokenType],
+      ['app', 'minted', 'installation'],
+    );
+  });
 
   it('Scenario: Given disabled, deleted, tracker and duplicate rows, when handed over, then only one usable row per key goes, the default first', async () => {
     const result = await handoff([

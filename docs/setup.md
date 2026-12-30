@@ -212,9 +212,9 @@ Replace the example with an existing folder on your machine. The environment set
 
 On macOS and Linux, paths beneath `/Volumes`, `/mnt`, `/media`, or `/run/media` must have an active mounted volume at or below that parent; a leftover unmounted folder is not enough. Ordinary custom folders are also supported. For a custom mount location, confirm that its disk is mounted before starting.
 
-Each checkout gets a separate directory. That actual path is retained for later reads and saved Workbench sessions; changing the setting does not relocate an existing workspace. Disconnecting a disk during active work can still cause an I/O error. Reconnect it before reopening a workspace stored there.
+Each checkout gets a separate directory. That actual path is retained for later reads and saved Workbench sessions, also when the files are fetched again; changing the setting does not relocate an existing workspace. Disconnecting a disk during active work can still cause an I/O error. Reconnect it before reopening a workspace stored there.
 
-Temporary review copies are normally removed afterward. Cleanup errors are reported without changing a completed review's result. Automatic AVIT cleanup removes only checkouts marked as created by Threatlint; existing unmarked user repositories are preserved. Use `--keep-checkout` in workflows that support it to retain a managed copy. Keep this machine-specific setting outside the repository. In the web app, it refers to storage available inside your server profile, not a disk attached to your laptop.
+Temporary review copies are normally removed afterward. The Workbench also removes [its copies of repositories](workbench.md#copies-of-repositories) after each scan and fetches them again when they are needed. Cleanup errors are reported without changing a completed review's result. Automatic AVIT cleanup removes only checkouts marked as created by Threatlint; existing unmarked user repositories are preserved. Use `--keep-checkout` in workflows that support it to retain a managed copy. Keep this machine-specific setting outside the repository. In the web app, it refers to storage available inside your server profile, not a disk attached to your laptop.
 
 ## Check the result
 

@@ -17,13 +17,13 @@ function createScannerPolicies(directory) {
   function save(session, target, expires, reportId, findingId) {
     const hasNoSource = ['scan-import', 'library-copy'].includes(session?.provenance?.kind);
     if (!session || hasNoSource || !directory) return false;
-    const root = fs.realpathSync(session.repoPath);
     const relative = target.path.replaceAll('\\', '/');
     if (path.isAbsolute(relative) || relative.split('/').some(part => ['..', '.'].includes(part)))
       return false;
-    const candidate = path.resolve(root, relative);
-    let stat;
+    let root, candidate, stat;
     try {
+      root = fs.realpathSync(session.repoPath);
+      candidate = path.resolve(root, relative);
       stat = fs.lstatSync(candidate);
     } catch {
       return false;
