@@ -1,0 +1,7 @@
+{
+  "name": "threatlint-unminified-html",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stands in for html-minifier-terser in the documentation build: pages are written as they are",
+  "main": "index.cjs"
+}
