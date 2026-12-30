@@ -543,7 +543,7 @@ plus its specialist skills. Assignments come from
 | --- | --- |
 | **Use it when** | You want one scan of a repository for exploitable code and exposed credentials, rated against the controls that really apply, with the paths that combine them. |
 | **Give it** | Source, configuration and git history; optional dependency-audit DA findings to chain. |
-| **You get** | VS-NNN findings with inherent and residual severity and a compensating-controls table, secrets to rotate, VS chain findings with component IDs and a `component max → chain` uplift, broken chains, and NOT RUN regression tests. |
+| **You get** | VS-NNN findings with inherent and residual severity, the check each belongs to and a compensating-controls table, a table of the 18 code-scan checks marked examined, not applicable or not examined, secrets to rotate, VS chain findings with component IDs and a `component max → chain` uplift, broken chains, and NOT RUN regression tests. |
 | **Run it** | `/vulnerability-scan` (add `-local` for LM Studio; pass a dependency-audit report with `--findings`) |
 | **Skills** | Shared + [Secrets triage](#threatlint-secrets-triage) · [Finding chaining](#threatlint-finding-chaining) · [Vulnerability scanning](#threatlint-vulnerability-scanning) |
 | **Guardrails** | Never prints or tests a secret. A control lowers a rating only when verified on the same path; a chain is rated above its components only when every link is CONFIRMED or PLAUSIBLE. |

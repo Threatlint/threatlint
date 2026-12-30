@@ -18,6 +18,7 @@ import pytest
 
 from threatlint import one_pager
 from threatlint.agent_tools import _validate_bash
+from threatlint.code_scan_checks import CHECKS, guidance
 from threatlint.skills import DATA, agent_prompt, markdown_body, skill_map
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -609,6 +610,23 @@ def test_given_the_vulnerability_scanner_template_when_read_then_it_shows_only_a
     body = role("appsec-vulnerability-scanner")
     rows = [line for line in body.splitlines() if line.startswith("| Evidence | Masked")]
     assert rows == [SECRETS_EVIDENCE_ROW]
+
+
+# The vulnerability scanner examines the checks of the model-driven code scan, word for word.
+def test_given_the_vulnerability_scanner_when_read_then_it_carries_every_check_of_the_code_scan():
+    body = role("appsec-vulnerability-scanner")
+    section = body.split("\n## Checks\n", 1)[1].split("\n## ", 1)[0]
+    assert guidance(CHECKS) in section
+    assert [line.split("`")[1] for line in section.splitlines() if line.startswith("- `")] == [
+        check.id for check in CHECKS
+    ]
+    for text in (
+        "| Check | Status | Findings |",
+        "| Check | The id of the check",
+        "| Check | `hardcoded-secrets` |",
+        "The rules of this agent win over a check's",
+    ):
+        assert text in body
 
 
 # The Copilot copy carries the same rule as a sentence, so the change reached it too.
