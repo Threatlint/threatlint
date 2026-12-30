@@ -4703,7 +4703,7 @@
           "Source control"
         ],
         "summary": "Requests a fresh token for the saved GitHub App and reconnects it.",
-        "description": "Use it after its settings or permissions changed.\n\nContacts GitHub.",
+        "description": "Use it after its settings or permissions changed. When another App or host was saved since, the earlier connection ends and the saved App gets its own: the token of one host is never sent to another.\n\nContacts GitHub.",
         "x-permission": "review",
         "x-uses-credential": true,
         "requestBody": {
