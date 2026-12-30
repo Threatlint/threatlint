@@ -221,6 +221,17 @@ const RESPONSE_CALLS = {
       'number, escaped; no token, code, verifier, nonce or start id is ever on a page',
     'res.end();': 'empty body: the start link’s 302 to the project’s authorize URL',
   },
+  'lib/routes/binary-scan.cjs': {
+    'res.attachment(file.filename);':
+      'a download: the fixed name threatlint-binary-<12 hex>.<json|sarif|pdf> of binary-scan.cjs, ' +
+      'never the uploaded name; the type is set by the next line',
+    "res.setHeader('Content-Type', file.contentType);":
+      'own type from the fixed table of binary-scan.cjs: application/json, ' +
+      'application/sarif+json or application/pdf, never HTML',
+    'res.status(200).send(file.body);':
+      'own type: the findings of a binary the person uploaded, with secrets found in it ' +
+      'redacted by the analysis and no credential of the Workbench in it',
+  },
   'lib/routes/runtime.cjs': {
     "res.setHeader('Content-Type', contentType);":
       "the export's own type from runtime.exportScan, for the send below",

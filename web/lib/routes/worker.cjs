@@ -6,6 +6,9 @@
  * No answer holds a local report path or a credential of a connection.
  *
  *   GET  /internal/management/report/:id           { report, parsed }: a saved report
+ *   GET  /internal/management/binary-scan/:scanId/finding/:findingId
+ *                                                  { subject: { name, sha256 }, finding }: one finding of a
+ *                                                  finished binary analysis (../binary-scan.cjs)
  *   POST /internal/management/source               connects a source with the gateway's activation input
  *   POST /internal/management/trackers             { connections, choices } for ticket triage and Metrics
  *   POST /internal/management/scm                  { connections } for this profile's CLI runs
@@ -22,12 +25,20 @@ const { handle } = require('../http.cjs');
 const { pickActivation } = require('../saved-sources.cjs');
 const servicenow = require('../servicenow.cjs');
 
-function registerWorkerRoutes(app, { rows, reports, activateSavedSource, fetchImpl, activity }) {
+function registerWorkerRoutes(
+  app,
+  { rows, reports, binaryScans, activateSavedSource, fetchImpl, activity },
+) {
   app.get('/internal/management/report/:id', (req, res) => {
     const located = reports.find(req.params.id);
     if (!located) return res.status(404).json({ error: 'Report not found' });
     res.json({ report: reports.metadata(located.report), parsed: reports.read(located.report) });
   });
+  // What a ticket for the finding is written from: 404 when it is not kept here, 409 while it is analysed.
+  app.get(
+    '/internal/management/binary-scan/:scanId/finding/:findingId',
+    handle(req => binaryScans.finding(req.params.scanId, req.params.findingId)),
+  );
   app.post('/internal/management/source', async (req, res) => {
     try {
       // The gateway's activation input (management-gateway.cjs): only the activation fields are read.

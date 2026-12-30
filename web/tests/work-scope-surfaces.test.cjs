@@ -22,6 +22,7 @@ const {
   ALICE_GITHUB,
 } = require('./helpers/organizations-computer.cjs');
 const { APP_FUNCTIONS } = require('./helpers/app-functions.cjs');
+const { elf, standInCli } = require('./helpers/binary-scan.cjs');
 const { verifiedEvidence } = require('./helpers/intelligence-ledger.cjs');
 const { callMcp } = require('./helpers/mcp-call.cjs');
 const { startWorkbench } = require('./helpers/workbench.cjs');
@@ -789,6 +790,7 @@ describe('Feature: a post to a tracker stops with the role', () => {
       runProvider: async () => FALSE_POSITIVE.replace('DOJO-1;', 'AVIT0012345;'),
       integrations: {
         semgrepToken: async () => 'synthetic',
+        binaryScanCli: standInCli().cli,
         sidekickCli: async args => {
           asked.push(args[0]);
           return { code: 0, json: {} };
@@ -813,6 +815,16 @@ describe('Feature: a post to a tracker stops with the role', () => {
       basis: [{ claim: 'The fix is in place.', evidenceIds: [0] }],
       from: { [finding.id]: null },
     };
+    // A finished binary analysis of Acme: what it kept there can be tried again only while Acme is not suspended.
+    const analysis = await fetch(
+      `${c.harness.base}/api/binary-scans?${new URLSearchParams({ filename: 'fw.bin', ...c.named })}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: elf() },
+    ).then(answer => answer.json());
+    await until(
+      async () =>
+        (await c.harness.api(`/api/binary-scans/${analysis.id}`)).body.status !== 'running',
+      'the binary analysis',
+    );
     c.project.suspend(c.acme);
     await c.refresh();
     asked.length = 0;
@@ -821,6 +833,9 @@ describe('Feature: a post to a tracker stops with the role', () => {
     /** By function: its form, and what stands in its address. */
     const FORMS = {
       'import-report': [{ filename: 'invicti.json', content: INVICTI, ...c.named }],
+      // The bytes are the body; what a form names stands in the address.
+      'start-binary-scan': [elf(), `?${new URLSearchParams(c.named)}`],
+      'retry-binary-scan': [c.named, analysis.id],
       'triage-tickets': [{ ...MODEL, references: 'SEC-7', ...c.named }, 'jira'],
       'post-scanner-review': [{ reference: 'DOJO-1', reportId, confirm: true }, 'dojo'],
       'attach-review': [{ number: 'AVIT0012345', servicenow, reportId, confirm: true }],
@@ -841,7 +856,13 @@ describe('Feature: a post to a tracker stops with the role', () => {
     for (const { name, desktop } of marked.filter(each => !elsewhere.includes(each.name))) {
       const [form, named] = FORMS[name];
       const address = desktop.replace('POST ', '').replace(/:\w+/, named);
-      const { status, body } = await c.harness.api(address, form);
+      const { status, body } = Buffer.isBuffer(form)
+        ? await fetch(c.harness.base + address + named, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: form,
+          }).then(async answer => ({ status: answer.status, body: await answer.json() }))
+        : await c.harness.api(address, form);
       // A write to a tracker or scanner says that the work was stopped.
       const isWrite = body.error === ACCESS_ENDED;
       assert.equal(status, isWrite ? 403 : 409, `${name}: ${JSON.stringify(body)}`);

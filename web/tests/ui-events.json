@@ -333,10 +333,11 @@
     },
     "threatlint:open-report": {
       "kind": "command",
-      "summary": "Opens a saved report in the Findings reader by its reader URL, switching first to the workspace of a Workbench report when no review runs. The listener also takes { reportId } (no dispatch site sends it yet): the report library's id, opened through GET /api/library/reports/<id> with no workspace switch, which wins over previewUrl. app.js hears it and workbench-reports.js checks it.",
-      "dispatchers": ["two-shell.js"],
+      "summary": "Opens a saved report in the Findings reader by its reader URL, switching first to the workspace of a Workbench report when no review runs. The listener also takes { reportId } (binary-scan.js sends it for the report a binary analysis saved): the report library's id, opened through GET /api/library/reports/<id> with no workspace switch, which wins over previewUrl. app.js hears it and workbench-reports.js checks it.",
+      "dispatchers": ["binary-scan.js", "two-shell.js"],
       "listeners": ["app.js"],
       "detail": {
+        "reportId": "The report library's id of the saved report; optional, and wins over previewUrl.",
         "previewUrl": "The report's reader URL: /api/report/... (a Workbench report) or /api/library/reports/<id>; used when reportId is absent.",
         "sessionId": "The workspace that holds a /api/report/ report; optional."
       },
@@ -582,6 +583,7 @@
       "kind": "command",
       "summary": "Asks the shell to open Settings at a section. The shell then announces the section with settings-section.",
       "dispatchers": [
+        "binary-scan.js",
         "management.js",
         "review-source.js",
         "scanners.js",
@@ -785,6 +787,7 @@
       "listeners": [
         "app.js",
         "aws-sign-in.js",
+        "binary-scan.js",
         "chat.js",
         "codex-login.js",
         "finding-intelligence.js",

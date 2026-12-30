@@ -35,6 +35,7 @@ INTEGRATION_HANDLED = {
     "detect-2shell",
     "detect-4shell",
     "bom",
+    "binary-scan",
 }
 
 

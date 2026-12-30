@@ -120,6 +120,7 @@ The endpoints below name other errors only where they help you act. Most errors 
 | [MCP endpoint](#mcp-endpoint) | 3 |
 | [Source control](#source-control) | 8 |
 | [Security scanner](#security-scanner) | 6 |
+| [Binary analysis](#binary-analysis) | 7 |
 | [Shell exposure detection](#shell-exposure-detection) | 10 |
 | [Runtime scans](#runtime-scans) | 7 |
 | [Scan report import](#scan-report-import) | 7 |
@@ -133,7 +134,7 @@ The endpoints below name other errors only where they help you act. Most errors 
 | [Report library](#report-library) | 6 |
 | [Sidekick](#sidekick) | 19 |
 | [Integrations](#integrations) | 13 |
-| [Issue tracking](#issue-tracking) | 8 |
+| [Issue tracking](#issue-tracking) | 9 |
 | [Team library](#team-library) | 12 |
 | [Organizations](#organizations) | 8 |
 | [Organization members](#organization-members) | 12 |
@@ -1474,6 +1475,153 @@ Changes a source file in the workspace. Application tests are not run.
 | 502 | The files of the workspace are away and could not be fetched. |
 | 503 | The Workbench is closing. |
 | 507 | The files of the workspace are away, and there is no room for them. `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full. |
+
+## Binary analysis
+
+### `GET /api/binary-scans`
+
+Lists the binary analyses still in memory, newest first.
+
+**Permission:** `read`.
+
+The records of the last 25 are kept, in memory only; a saved report and posted findings do not depend on them. The findings are not in the list.
+
+| Status | Answer |
+| --- | --- |
+| 200 | An array with `id`, `status`, `startedAt`, `endedAt`, `subject`, `summary` (counts by severity), `upload` and `error` on failure. An analysis that finished also has `saved` or `saveError`, and `posted` or `postError`. |
+
+### `POST /api/binary-scans`
+
+Uploads one compiled binary and starts its analysis.
+
+**Permission:** `review`.
+
+Send the binary itself as the request body, as it is, with `Content-Type: application/octet-stream` and its size in `Content-Length`; the name and the organization go in the query string. Or send `multipart/form-data` with one file part, whose file name is used, and `organization` as a text field. JSON with base64 content is not accepted. ELF, PE, Mach-O and ZIP-based files (zip, jar, war, apk, ipa, nupkg, whl) of at most 100 MB are analysed. The format is detected from the content, not the name.
+
+The binary is read only, never run, and never stored. It is held in memory once, only while it waits and is analysed, is never written to disk, and is destroyed when the analysis ends, however it ends: the memory that held it is overwritten with zeros. An upload that is refused or does not arrive whole is overwritten too. One binary is analysed at a time and one more may wait; a further upload is refused before its body is read.
+
+An analysis that finishes (`completed` or `partial`) saves its report in the report library, for the organization it was started in when the Workbench has one open (`saved.shared`), and posts its findings to the findings history. No request is needed for that. The analysis is `running` until both were tried; then it has `saved` or `saveError`, and `posted` or `postError`.
+
+What the headers of an upload say against it is answered before its body is read, and so is a start that is not allowed, for a body sent as `application/octet-stream`. On the hosted web app the web server must pass the body on as it arrives; a server that is not set up for that refuses the upload.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `filename` | query | string | No | The binary's file name, for a body sent as `application/octet-stream`. It is used as a label only: its last path part, with unusual characters replaced. Without it the name is `binary`. |
+| `organization` | query | string | No | Id of the organization open in the Workbench, or `none` when none is open. Required once this computer is signed in to a team library that has organizations; otherwise leave it out. In a `multipart/form-data` upload the `organization` field is used instead when it is there. |
+
+Send the body as `application/octet-stream`.
+
+| Status | Answer |
+| --- | --- |
+| 202 | 202 with `id`. Poll `GET /api/binary-scans/:id`. |
+| 400 | The binary is empty, the upload was interrupted before all of it arrived, or a `multipart/form-data` body does not hold one file part. |
+| 409 | `organization_changed`: `organization` is missing or is not the one that is open. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended, so nothing new can start there. |
+| 411 | `Content-Length` is missing or the body is sent in chunks. The size must be stated. |
+| 413 | The binary is over 100 MB. |
+| 415 | The content type is neither `application/octet-stream` nor `multipart/form-data`, or the body is compressed. JSON is answered so too. |
+| 429 | A binary is being analysed and one more is waiting. Answered before the body is read. |
+| 503 | The Workbench is closing. `upload_not_streamed`: on the hosted web app, the web server in front of it is not set up to pass a binary on without keeping it in a file, so the upload was refused before a Workbench got it. |
+
+### `GET /api/binary-scans/{id}`
+
+Returns one binary analysis with its result.
+
+**Permission:** `read`.
+
+Poll it until `status` is no longer `running`. A running analysis is answered without `result`, also while its report is saved and its findings are posted: the status is still `running` then, so `result`, `saved`, `posted`, `saveError` and `postError` are final when it changes. Every text in `result` comes from the binary: show it as text only.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Analysis id returned when the analysis started. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | The fields of the list, and `result` once the analysis has finished: the hardening checks, the components, the findings and the coverage. `completed` and `partial` both have a result; `partial` means a part was left out, and `result.coverage.limitations` says which. `failed` and `cancelled` are the other end states, with `error`, without a result and with nothing saved or posted. |
+| 404 | The analysis is unknown, removed or no longer retained. |
+
+### `DELETE /api/binary-scans/{id}`
+
+Removes one binary analysis from the list now.
+
+**Permission:** `review`.
+
+Only the record in memory goes, with its result. The saved report and the posted findings stay. A running analysis must be cancelled first.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Analysis id returned when the analysis started. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | `ok: true`. |
+| 404 | The analysis is unknown, removed or no longer retained. |
+| 409 | The analysis is still running. |
+
+### `POST /api/binary-scans/{id}/cancel`
+
+Stops a running binary analysis.
+
+**Permission:** `review`.
+
+The uploaded binary is destroyed as soon as the analysis has stopped: the memory that held it is overwritten with zeros. It has no effect on an analysis that has ended.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Analysis id returned when the analysis started. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | `ok: true`. The analysis then ends with `status` `cancelled`. |
+| 404 | The analysis is unknown, removed or no longer retained. |
+
+### `POST /api/binary-scans/{id}/retry`
+
+Repeats what could not be kept of a finished binary analysis.
+
+**Permission:** `review`.
+
+An analysis that ends saves its report and posts its findings itself; no request is needed for that. This repeats only a step that failed: saving the report when `saved` is missing, posting the findings when `posted` is missing. A step that succeeded is not done again, so a second call saves no second report. It is for the organization the analysis was started in, and needs what starting an analysis needs.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Analysis id returned when the analysis started. |
+| `organization` | body | string | No | Id of the organization open in the Workbench, or `none` when none is open, as for starting an analysis. The request is refused when another one is open. |
+
+```json
+{
+  "organization": "org_EXAMPLE"
+}
+```
+
+| Status | Answer |
+| --- | --- |
+| 200 | The analysis without its `result`: `saved` and `posted`, or `saveError` and `postError` for a step that failed again. |
+| 404 | The analysis is unknown, removed or no longer retained. |
+| 409 | The analysis is still running, or it ended without a result. `organization_changed`, `paused` or `suspended`, as for starting an analysis. |
+| 503 | The Workbench is closing. |
+
+### `GET /api/binary-scans/{id}/export`
+
+Downloads the results of one finished binary analysis.
+
+**Permission:** `read`.
+
+The file is made at that moment, from the result in memory, and is not stored. A download whose client has gone before it was made is stopped. The file name is `threatlint-binary-` plus the first 12 characters of the SHA-256, never the uploaded name. The saved report of the analysis is another thing: read it from the report library with `saved.reportId`.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | **Yes** | Analysis id returned when the analysis started. |
+| `format` | query | string | No | `json` (default), `sarif` or `pdf`. Values: `json`, `sarif`, `pdf`. Default: `json`. |
+
+| Status | Answer |
+| --- | --- |
+| 200 | A file download: `application/json` (the `result`), `application/sarif+json` (SARIF 2.1.0) or `application/pdf`. |
+| 400 | `format` is not `json`, `sarif` or `pdf`. |
+| 404 | The analysis is unknown, removed or no longer retained. |
+| 409 | The analysis is still running, or it ended without a result. |
+| 429 | Too many downloads are being made. |
+| 500 | The download could not be made. |
+| 503 | The Workbench is closing. |
 
 ## Shell exposure detection
 
@@ -4655,7 +4803,7 @@ Answers what is stored; it does not ask the trackers. Both lists are empty while
 
 | Status | Answer |
 | --- | --- |
-| 200 | `findings` (each with `id`, `connectionId`, `provider`, `externalId`, `title`, `state`, `url`, `severity`, `disposition` and `updatedAt`, and `reportId` and `findingId` for a ticket made from a report) and `connections`. |
+| 200 | `findings` (each with `id`, `connectionId`, `provider`, `externalId`, `title`, `state`, `url`, `severity`, `disposition` and `updatedAt`, and `reportId` and `findingId` for a ticket made from a report or from a binary analysis) and `connections`. |
 
 ### `GET /api/management/audit`
 
@@ -4727,7 +4875,7 @@ Reads specific tickets from one tracker and adds them to the list of tracked tic
 
 **Permission:** `manageFindings`. Uses a saved connection, a sign-in or a key you send.
 
-Contacts the tracker, but changes nothing there. It also settles an earlier ticket creation that could not be confirmed, when the ticket holds its ThreatLint reference.
+Contacts the tracker, but changes nothing there. It also settles an earlier ticket creation that could not be confirmed, when the ticket holds its ThreatLint reference. For a ticket of a binary analysis the reference line ends with a random code of 32 characters, and only the ticket with the code of that creation settles it.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
@@ -4756,7 +4904,7 @@ Creates a ticket in a tracker from one finding of a saved report.
 
 **Permission:** `manageFindings`. Uses a saved connection, a sign-in or a key you send.
 
-Asking again for the same finding and connection answers the ticket made before.
+Asking again for the same finding and connection answers the ticket made before. For the saved report of a binary analysis the ticket is remembered by the SHA-256 of the binary and the finding, as with `POST /api/management/findings/create-from-binary-scan`: a finding that got its ticket there is answered with it here, and the other way round.
 
 Writes to the tracker, and sends the text of the finding there. There is no confirm field. After a 502, look in the tracker first and import the ticket if it is there.
 
@@ -4781,6 +4929,44 @@ Writes to the tracker, and sends the text of the finding there. There is no conf
 | 403 | The tracker refused the credentials of the connection. No ticket was made. |
 | 404 | The connection or the report is not found. |
 | 409 | The connection is ServiceNow or is disabled, the finding id is not there exactly once in the report, an earlier creation could not be confirmed, 10,000 tickets are tracked already, or `not_available`: an organization is open on the desktop. |
+| 429 | The tracker limits requests. No ticket was made; wait before you try again. |
+| 502 | The tracker refused the request or did not answer. When the text says that the creation could not be confirmed, the ticket may exist: look in the tracker and import it. |
+
+### `POST /api/management/findings/create-from-binary-scan`
+
+Creates a ticket in a tracker from one finding of a binary analysis.
+
+**Permission:** `manageFindings`. Uses a saved connection, a sign-in or a key you send.
+
+The ticket is written by the Workbench from the analysis it keeps: a title or text in the request is ignored. Text that comes from the binary cannot become a mention, a link, a heading or HTML in the tracker, and the evidence is in a code block.
+
+The ticket is remembered by the SHA-256 of the binary and the id of the finding. Asking again for the same finding and connection answers the ticket made before, also after the same binary was analysed again, under the same name or another one: the id of a finding does not depend on the name of the upload. A ticket made from the saved report of the analysis with `POST /api/management/findings/create` has the same reference, so the two ways never make two tickets for one finding. That holds for the report as this Workbench saved it, not for a copy of it from another member's library.
+
+The ticket begins with the line `ThreatLint reference: binary-<sha256>/<finding-id>`, followed by a random code of 32 characters. Whoever has the binary can work the reference out, so `POST /api/management/findings/import` takes only the ticket with the code of the creation for its ticket.
+
+Writes to the tracker. There is no confirm field. After a 502, look in the tracker first and import the ticket if it is there.
+
+| Parameter | In | Type | Required | Notes |
+| --- | --- | --- | --- | --- |
+| `connectionId` | body | string | **Yes** | An enabled tracker connection, not ServiceNow. |
+| `scanId` | body | string | **Yes** | Id of a finished binary analysis whose record is still in memory. |
+| `findingId` | body | string | **Yes** | Id of a finding of that analysis: 24 characters, the `id` of the finding in `result.findings`. |
+
+```json
+{
+  "connectionId": "CONNECTION_ID",
+  "scanId": "00000000-0000-4000-8000-000000000000",
+  "findingId": "0123456789abcdef01234567"
+}
+```
+
+| Status | Answer |
+| --- | --- |
+| 200 | `finding` (the tracked ticket), and `existing`: true when it had been created before. |
+| 400 | The analysis id or finding id is malformed, the connection is not a tracker, or its server is on a private network that is not allowed here. |
+| 403 | The tracker refused the credentials of the connection. No ticket was made. |
+| 404 | The connection, the analysis or the finding is not found. |
+| 409 | The connection is ServiceNow or is disabled, the analysis is still running or has no results, an earlier creation could not be confirmed, 10,000 tickets are tracked already, or `not_available`: an organization is open on the desktop. |
 | 429 | The tracker limits requests. No ticket was made; wait before you try again. |
 | 502 | The tracker refused the request or did not answer. When the text says that the creation could not be confirmed, the ticket may exist: look in the tracker and import it. |
 
