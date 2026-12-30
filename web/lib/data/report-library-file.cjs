@@ -155,22 +155,16 @@ const filesOf = record =>
 const storedBytes = record => filesOf(record) + (Number(record.textBytes) || 0);
 
 /**
- * The live reports, stored bytes (files and text) and findings of ownerId and of the whole scope,
- * replacedId left out.
+ * The stored bytes (files and text) of the live reports of ownerId and of the whole scope, replacedId
+ * left out.
  */
 function usageOf(records, ownerId, replacedId) {
-  const usage = {
-    owner: { reports: 0, bytes: 0, findings: 0 },
-    scope: { reports: 0, bytes: 0, findings: 0 },
-  };
+  const usage = { ownerBytes: 0, scopeBytes: 0 };
   for (const record of records.values()) {
     if (record.id === replacedId) continue;
     const bytes = storedBytes(record);
-    for (const total of record.ownerId === ownerId ? [usage.owner, usage.scope] : [usage.scope]) {
-      total.reports++;
-      total.bytes += bytes;
-      total.findings += Number(record.findingCount) || 0;
-    }
+    usage.scopeBytes += bytes;
+    if (record.ownerId === ownerId) usage.ownerBytes += bytes;
   }
   return usage;
 }

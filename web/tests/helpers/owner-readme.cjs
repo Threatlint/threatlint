@@ -7,6 +7,7 @@
  *   readmeStatements(marker, { '<org_id>': org })  the SQL statements of section 8 in its ```sql block
  *                    that contains marker, with each placeholder replaced: comments dropped, split at
  *                    semicolons
+ *   troubleshootingRows(message)  the rows of its Troubleshooting table that quote message
  *   runAsOwner(db, statements)  runs them one after another on one connection, as the SQL editor does
  */
 const fs = require('node:fs');
@@ -37,6 +38,38 @@ function readmeStatements(marker, values = {}) {
     .filter(Boolean);
 }
 
+/**
+ * The rows of the README's Troubleshooting table ({ shows, fix }) whose message, a quoted text in
+ * its first column with … for the words that vary, is in message.
+ */
+function troubleshootingRows(message) {
+  const section = fs
+    .readFileSync(README, 'utf8')
+    .split(/^## /m)
+    .find(part => part.startsWith('Troubleshooting'));
+  assert.ok(section, 'README Troubleshooting');
+  const shown = quoted => {
+    let at = 0;
+    return quoted
+      .split('…')
+      .map(part => part.trim())
+      .filter(Boolean)
+      .every(part => {
+        const found = message.indexOf(part, at);
+        at = found + part.length;
+        return found !== -1;
+      });
+  };
+  return section
+    .split('\n')
+    .filter(line => /^\| .* \| .* \|$/.test(line) && !line.startsWith('| A member sees'))
+    .map(line => {
+      const [shows, ...fix] = line.slice(2, -2).split(' | ');
+      return { shows, fix: fix.join(' | ') };
+    })
+    .filter(row => [...row.shows.matchAll(/"([^"]+)"/g)].some(([, quoted]) => shown(quoted)));
+}
+
 async function runAsOwner(db, statements) {
   const client = await db.pool.connect();
   try {
@@ -49,4 +82,4 @@ async function runAsOwner(db, statements) {
   }
 }
 
-module.exports = { README, readmeBlocks, readmeStatements, runAsOwner };
+module.exports = { README, readmeBlocks, readmeStatements, troubleshootingRows, runAsOwner };

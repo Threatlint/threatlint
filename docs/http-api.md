@@ -2724,7 +2724,7 @@ With an organization open, trackers and runtime scans are listed as not yet avai
 | Status | Answer |
 | --- | --- |
 | 200 | `selected` (always `all`) and `sources`, each with `id`, `label`, `kind`, `available`, `connected`, `status`, `count` and `lastSyncedAt`. Tracker entries can also have `createdThrough` and `scope`. With an organization open, also `organization`, `change`, `decisions` and, when the numbers may be out of date, `completeAt`. |
-| 409 | `organization_changed`: `organization` is not what is open. |
+| 409 | `organization_changed`: `organization` is not what is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet. |
 | 503 | `needs_connection`: the open organization cannot be read now. |
 
 ### `GET /api/metrics/trackers`
@@ -2763,7 +2763,7 @@ With an organization open, only `all` and `report` can be counted; any other sou
 | --- | --- |
 | 200 | `workspaces`, `reports`, `runtimeScans`, `findings`, `open`, `critical`, `high`, `riskScore`, `falsePositiveRate`, `evidenceCoverage`, `last7Days`, `previous7Days` and `topRules` (up to 5 rows of `key` and `value`). `critical` and `high` count open findings; the two rates are whole percentages. |
 | 400 | A source is unknown. |
-| 409 | `organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. |
+| 409 | `organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet. |
 | 503 | `needs_connection`: the open organization cannot be read now. |
 
 ### `POST /api/metrics/query`
@@ -2806,7 +2806,7 @@ With an organization open, only `all` and `report` can be counted; any other sou
 | --- | --- |
 | 200 | Normally `metric`, `groupBy`, `rows` (each `key` and `value`) and `total`. For a heatmap: `rows` and `columns` (arrays of keys) and `cells`, an object keyed by row and column joined with a NUL character. |
 | 400 | The metric, a dimension or a source is unknown. |
-| 409 | `organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. |
+| 409 | `organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet. |
 | 503 | `needs_connection`: the open organization cannot be read now. |
 
 ### `GET /api/metrics/export`
@@ -2826,7 +2826,7 @@ Cells that a spreadsheet could run as a formula start with an apostrophe. With a
 | --- | --- |
 | 200 | A `text/csv` attachment with the columns `timestamp`, `source`, `workspace`, `agentId`, `category`, `findingType`, `findingId`, `title`, `severity`, `confidence`, `disposition` and `hasEvidence`. |
 | 400 | A source is unknown. |
-| 409 | `organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. |
+| 409 | `organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet. |
 | 503 | `needs_connection`: the open organization cannot be read now. |
 
 ## Defect trackers

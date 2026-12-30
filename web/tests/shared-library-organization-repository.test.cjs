@@ -30,6 +30,7 @@ const {
 const { OCTOCAT, ALICE_GITHUB } = require('./helpers/supabase-auth-stub.cjs');
 const { startOrganizationsLibrary, callName } = require('./helpers/supabase-orgs-library-fake.cjs');
 const { BOB_GITHUB } = require('./helpers/supabase-orgs-fake.cjs');
+const { troubleshootingRows } = require('./helpers/owner-readme.cjs');
 const {
   publishedReport,
   finding,
@@ -461,7 +462,7 @@ describe('Feature: why an upload was refused', () => {
   it('Scenario: Given a storage limit when a report is published then the upload is tried once more and the report waits as over a quota', async t => {
     const context = await setup(t);
     const { project, acme, repository } = context;
-    project.quotas(acme, { bytes: 8 });
+    project.settings.person_byte_quota = 8;
     project.objects.set(organizationObjectName(acme.id, reportId(), newVersion(), 'md'), {
       bytes: Buffer.alloc(20),
       owner: OCTOCAT.userId,
@@ -481,7 +482,7 @@ describe('Feature: why an upload was refused', () => {
     assert.equal(error.quota, 'storage');
     assert.equal(
       error.message,
-      "Not published: Acme's storage refused its files. Its space, or yours, is probably used up. Delete reports that are no longer needed; Threatlint tries again later.",
+      "Not published: Acme's storage refused its files. Probably as much was published as is possible in a day. Threatlint tries again later.",
     );
     assert.deepEqual(names(context), [UPLOAD, PUBLISH, UPLOAD]);
     assert.equal(kept(context), before);
@@ -687,11 +688,12 @@ describe('Feature: what a refused publish means', () => {
       assert.equal(context.project.objects.size, 0);
     });
 
-  it('Scenario: Given each quota of the project when a report is refused for it then the reason is the Workbench’s own, names the quota and never the project’s words', async t => {
+  it('Scenario: Given each quota of the project when a report is refused for it then the reason is the Workbench’s own, names the quota and never the project’s words, and one row of the README explains it to the project owner', async t => {
     const context = await setup(t);
     const quotas = [
-      ...['ownerReports', 'ownerRows', 'ownerBytes', 'ownerFindings'],
-      ...['scopeReports', 'scopeRows', 'scopeBytes', 'scopeFindings', 'somethingNew'],
+      ...['ownerDay', 'libraryDay', 'scopeBytes'],
+      // Of a project without migration 0014, and of one that has a newer one.
+      ...['ownerReports', 'scopeRows', 'somethingNew'],
     ];
     for (const name of quotas) {
       failNext(context, PUBLISH, quota(name));
@@ -704,22 +706,23 @@ describe('Feature: what a refused publish means', () => {
       assert.equal(error.quota, name);
       assert.doesNotMatch(error.message, /The SQL says so/);
       assert.match(error.message, /^Not published: /);
-      if (name.startsWith('scope')) assert.match(error.message, /Acme/);
-      if (name.endsWith('Rows')) assert.match(error.message, /Ask the library owner/);
+      assert.equal(troubleshootingRows(error.message).length, 1, error.message);
+      if (name !== 'ownerDay') assert.match(error.message, /Acme/);
+      if (name !== 'scopeBytes') assert.match(error.message, /Threatlint tries again later\.$/);
     }
   });
 
   it('Scenario: Given the project’s real quotas when they are used up then the report is refused with theirs', async t => {
     const context = await setup(t);
     const { project, acme, repository } = context;
-    project.quotas(acme, { reports: 1 });
     project.publish(ALICE_GITHUB, acme, { id: reportId() });
+    project.quotas(acme, { bytes: 1 });
     const scope = await failure(repository.upsert(context.at(), report(), { md: MD }));
     project.quotas(acme);
-    project.settings.person_history_rows = 0;
+    project.settings.daily_upload_bytes = 160_000;
     const owner = await failure(repository.upsert(context.at(), report(), { md: MD }));
 
-    assert.deepEqual([scope.quota, owner.quota], ['scopeReports', 'ownerRows']);
+    assert.deepEqual([scope.quota, owner.quota], ['scopeBytes', 'ownerDay']);
     assert.equal(project.objects.size, 1);
   });
 
@@ -1226,7 +1229,7 @@ describe('Feature: what the library asks of the port of an app', () => {
   it('Scenario: Given the project refuses the files for a quota when a report is published then it waits as over that quota, and the port is not asked to clear', async () => {
     const { library, steps } = over({
       put() {
-        throw refused('library_quota_exceeded:ownerBytes');
+        throw refused('library_quota_exceeded:ownerDay');
       },
     });
 
@@ -1237,7 +1240,7 @@ describe('Feature: what the library asks of the port of an app', () => {
       rejected: true,
       perReport: false,
     });
-    assert.equal(error.quota, 'ownerBytes');
+    assert.equal(error.quota, 'ownerDay');
     assert.equal(steps.length, 1);
   });
 

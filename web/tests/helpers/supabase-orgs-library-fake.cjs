@@ -8,13 +8,13 @@
  * It copies deploy/supabase/migrations/0004_threatlint_organizations.sql: each function below names
  * the SQL function it follows and keeps the order of its checks, its codes, SQLSTATEs and answer
  * keys. list_findings and metric_facts are those of 0007, whose count triggers it works out when it is
- * asked. Change them together. It is as strict and as silent as the project:
+ * asked, and the limits those of 0014 (nothing is sealed here). Change them together. It is as strict and as silent as the project:
  *
  *   publish      every check of op_publish_report in its order: membership, the person's publish
  *                lock, the organization's row, acceptance, role, suspension, the report's shape, its
  *                files' declarations, the id's owner, "deleted", "unchanged", the files in Storage
  *                (this uploader's, of the declared size), a version published before (exactly its
- *                texts, files and findings), the column limits, then the quotas. A refusal changes
+ *                texts, files and findings), the column limits, then the day and the quota. A refusal changes
  *                nothing and writes no event
  *   versions     append-only: the rows of a version never change, and earlier ones stay
  *   Storage      an upload is refused for a viewer, a stranger, a suspended or deleted organization,
@@ -32,9 +32,9 @@
  *
  *   storage:upload, storage:download, storage:remove
  *
- * Not copied: the size PostgreSQL stores a text at (its UTF-8 length is counted for ownerRows and
- * scopeRows), an upsert that waits for a publish that has already checked its file (it is refused at
- * once), the count of the organization_deleted event (0), and reads of the tables themselves.
+ * Not copied: the size of a sealed text (its UTF-8 length is counted), an upsert that waits for a publish
+ * that has already checked its file (it is refused at once), the count of the organization_deleted event
+ * (0), and reads of the tables themselves.
  */
 const crypto = require('node:crypto');
 const model = require('../../lib/data/library-model.cjs');
@@ -50,17 +50,14 @@ const HOUR = 3_600_000_000;
 const DAY = 24 * HOUR;
 const MIB = 1024 ** 2;
 const MAX_FILE_BYTES = 32 * MIB;
-const OWNER_FINDINGS = 100_000;
-const SCOPE_FINDINGS = 500_000;
+/** The most files that nobody published yet, of one person (may_upload_object). */
+const PENDING_FILES = 1000;
 const ORIGIN = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 
 /** The settings the library reads, with their defaults (project.settings holds them all). */
 const LIBRARY_SETTINGS = Object.freeze({
-  org_report_quota: 200,
   org_byte_quota: 500 * MIB,
-  person_report_quota: 2000,
   person_byte_quota: 2048 * MIB,
-  person_history_rows: 1_000_000,
   daily_upload_bytes: 20 * 1024 * MIB,
 });
 const TYPES = Object.freeze({
@@ -197,16 +194,6 @@ const versionBytes = version =>
   (version.upload ? utf8(jsonb(version.upload)) : 0) +
   findingBytes(version.findings) +
   version.files.reduce((sum, file) => sum + file.size, 0);
-/** What a version keeps for good, for ownerRows and scopeRows: every column of its rows. */
-const storedBytes = version =>
-  Object.entries(version).reduce(
-    (sum, [key, value]) =>
-      ['findings', 'files', 'published_at', 'created_at', 'uploader_id'].includes(key)
-        ? sum
-        : sum + (typeof value === 'string' ? utf8(value) : value ? utf8(jsonb(value)) : 0),
-    0,
-  ) + version.findings.reduce((sum, finding) => sum + utf8(jsonb(finding)), 0);
-
 /**
  * Starts the organizations project (options are startOrganizationsProject's; settings may name some
  * of LIBRARY_SETTINGS) with a library in it, and answers that project with, besides:
@@ -222,8 +209,7 @@ const storedBytes = version =>
  *   project.publishing(person, { outlasts })   another publish of the person runs until end() is
  *                       called: a publish (a probe too) waits for it, or with outlasts is refused
  *                       55P03 at once; their files are neither replaced nor removed
- *   project.quotas(org, { reports, bytes })   the owner sets an organization's quotas (null: the
- *                       defaults)
+ *   project.quotas(org, { bytes })   the owner sets an organization's quota (null: none)
  *   project.age(ms, name)   the object (without a name: every object) was written ms earlier
  *   project.report(org, id)   its row, or null
  *
@@ -236,6 +222,8 @@ async function startOrganizationsLibrary(t, options) {
   const reports = new Map();
   const objects = new Map();
   const publishing = new Map();
+  /** publish_hours: { actor, at (microseconds), files, rows } of each publish. */
+  const published = [];
   const busy = new Set();
   const lost = new Map();
   Object.assign(project, { reports, objects });
@@ -272,9 +260,6 @@ async function startOrganizationsLibrary(t, options) {
   const mayWrite = (orgId, actor) =>
     acceptedIn(orgId, actor) &&
     ['administrator', 'analyst'].includes(membershipOf(orgId, actor).role);
-  /** cannot_delete_in */
-  const cannotDeleteIn = (actor, orgId) =>
-    organizations.get(orgId).created_by !== actor && !mayWrite(orgId, actor);
   /** member_role */
   function memberRole(actor, orgId, { lock = false } = {}) {
     const row = membershipOf(orgId, actor);
@@ -329,6 +314,29 @@ async function startOrganizationsLibrary(t, options) {
   }
   const sizeOf = list => list.reduce((total, object) => total + object.bytes.length, 0);
 
+  /** day_room */
+  function dayRoom(actor, orgId) {
+    const { daily_upload_bytes: daily, org_byte_quota: usual } = project.settings;
+    const from = micros() - DAY;
+    const isToday = at => at >= from - (from % HOUR);
+    const today = published.filter(each => isToday(each.at));
+    const rows = today.reduce((sum, each) => sum + 10 * each.rows, 0);
+    const uploads = [...objects]
+      .filter(([name, object]) => {
+        return objectParts(name) && isToday(Math.max(object.created_at, object.updated_at));
+      })
+      .map(([, object]) => object);
+    const isTrusted = organizations.get(orgId).byte_quota > usual;
+    return {
+      person:
+        Math.floor(daily / 4) -
+        today
+          .filter(each => each.actor === actor)
+          .reduce((sum, each) => sum + each.files + 10 * each.rows, 0),
+      project: daily - (isTrusted ? 0 : Math.floor(daily / 4)) - sizeOf(uploads) - rows,
+    };
+  }
+
   /** may_upload_object */
   function mayUpload(account, name) {
     const actor = githubIdOf(account);
@@ -343,46 +351,17 @@ async function startOrganizationsLibrary(t, options) {
     const holder = reports.get(keyOf(orgId, reportId));
     if (holder && holder.owner_github_id !== actor) return false;
 
-    const named = [...objects].filter(([key]) => objectParts(key));
-    const mine = named.filter(([, object]) => object.owner === account.userId);
-    // Without what they published where they may not delete it.
-    const own = mine
-      .filter(([key]) => {
+    // Their files but those that are published now.
+    const pending = [...objects]
+      .filter(([key, object]) => {
         const at = objectParts(key);
-        return !(isPublished(at) && cannotDeleteIn(actor, at[0]));
+        return at && object.owner === account.userId && !isPublished(at);
       })
       .map(([, object]) => object);
-    if (
-      own.length >= 3 * settings.person_report_quota + 100 ||
-      sizeOf(own) >= settings.person_byte_quota + Math.floor(settings.person_byte_quota / 16)
-    )
+    if (pending.length >= PENDING_FILES || sizeOf(pending) >= settings.person_byte_quota)
       return false;
-
-    const reportQuota = organization.report_quota ?? settings.org_report_quota;
-    const byteQuota = organization.byte_quota ?? settings.org_byte_quota;
-    const others = liveIn(orgId)
-      .filter(row => row.owner_github_id !== actor)
-      .flatMap(row => currentOf(row).files);
-    const here = mine.filter(([key]) => key.startsWith(`${orgId}/`)).map(([, object]) => object);
-    if (
-      others.length + here.length >= 3 * reportQuota + 100 ||
-      others.reduce((sum, file) => sum + file.size, 0) + sizeOf(here) >=
-        byteQuota + Math.floor(byteQuota / 16)
-    )
-      return false;
-
-    const raised =
-      (byteQuota > settings.org_byte_quota || reportQuota > settings.org_report_quota) &&
-      byteQuota >= settings.org_byte_quota &&
-      reportQuota >= settings.org_report_quota;
-    const daily = settings.daily_upload_bytes;
-    const today = named
-      .map(([, object]) => object)
-      .filter(object => {
-        const from = micros() - DAY;
-        return Math.max(object.created_at, object.updated_at) >= from - (from % HOUR);
-      });
-    return sizeOf(today) < (raised ? daily : daily - Math.floor(daily / 4));
+    const room = dayRoom(actor, orgId);
+    return Math.min(room.person, room.project) > 0;
   }
 
   /** may_change_object, with owner_id = auth.uid() */
@@ -523,64 +502,42 @@ async function startOrganizationsLibrary(t, options) {
       invalid('its quality notes are larger than the shared library accepts (1 MiB)');
     if (row.upload && utf8(jsonb(row.upload)) > 65_536)
       invalid('its upload record is larger than the shared library accepts (64 KiB)');
+    const levels = value =>
+      isObject(value) || Array.isArray(value)
+        ? 1 + Math.max(-1, ...Object.values(value).map(levels))
+        : 0;
+    if (
+      Math.max(...[row.quality, row.upload, ...row.findings.map(f => f.evidence)].map(levels)) > 19
+    )
+      invalid(
+        'its quality notes, upload record or evidence nest deeper than the shared library accepts (20 levels)',
+      );
     if (row.local && utf8(jsonb(row.local)) > 1024)
       invalid('it breaks the library rule threatlint_report_versions_local_check');
   }
 
-  /** The quotas of op_publish_report, in its order. held is the version it replaces, or null. */
-  function checkQuotas({ actor, orgId, id, next, held, republished }) {
-    const { settings } = project;
-    const organization = organizations.get(orgId);
+  /** The limits of op_publish_report, in its order. held is the version it replaces, or null. */
+  function checkLimits({ actor, orgId, id, next, held, republished }) {
     const over = quota =>
       refuse(`library_quota_exceeded:${quota}`, `Not published: the ${quota} quota is used up.`);
-    const totals = rows => ({
-      reports: rows.length,
-      bytes: rows.reduce((sum, row) => sum + versionBytes(currentOf(row)), 0),
-      findings: rows.reduce((sum, row) => sum + currentOf(row).findings.length, 0),
-    });
-    const isThis = row => row.org_id === orgId && row.id === id;
-    const mine = ownedBy(actor);
-    // Their live reports but those they may not delete in others' organizations, and what went with
-    // their own.
-    const owner = totals(
-      mine.filter(
-        row =>
-          !isThis(row) &&
-          row.deleted_at === null &&
-          (organizations.get(row.org_id).deleted_at === null
-            ? !cannotDeleteIn(actor, row.org_id)
-            : organizations.get(row.org_id).created_by === actor),
-      ),
-    );
-    const scope = totals(liveIn(orgId).filter(row => !isThis(row)));
-    const ownerBytes = settings.person_byte_quota;
-    const scopeBytes = organization.byte_quota ?? settings.org_byte_quota;
     const bytes = versionBytes(next);
-    const count = next.findings.length;
-    const before = held ? versionBytes(held) : 0;
-    const minor = held && count <= held.findings.length && bytes - before <= 65_536;
-    const slack = quota => (minor ? Math.floor(quota / 16) : 0);
-    const grows = !held || bytes > before;
-    const adds = !held || count > held.findings.length;
-    if (!held && owner.reports + 1 > settings.person_report_quota) over('ownerReports');
-    if (!held && mine.length + 1 > 10 * settings.person_report_quota) over('ownerRows');
-    if (!held && scope.reports + 1 > (organization.report_quota ?? settings.org_report_quota))
-      over('scopeReports');
-    if (grows && owner.bytes + bytes > ownerBytes + slack(ownerBytes)) over('ownerBytes');
-    if (grows && scope.bytes + bytes > scopeBytes + slack(scopeBytes)) over('scopeBytes');
-    if (adds && owner.findings + count > OWNER_FINDINGS) over('ownerFindings');
-    if (adds && scope.findings + count > SCOPE_FINDINGS) over('scopeFindings');
-    if (republished) return;
-    const kept = rows => rows.flatMap(row => [...row.versions.values()]);
-    const stored = rows => kept(rows).reduce((sum, row) => sum + storedBytes(row), 0);
-    const rows = kept(mine).reduce((sum, row) => sum + row.findings.length + row.files.length, 0);
-    const added = storedBytes(next);
-    if (rows + count + next.files.length > settings.person_history_rows) over('ownerRows');
-    if (stored(mine) + added > 10 * ownerBytes) over('ownerRows');
-    if (stored(mine.filter(row => row.org_id === orgId)) + added > 2 * scopeBytes)
-      over('scopeRows');
-    const everyone = [...reports.values()].filter(row => row.org_id === orgId);
-    if (stored(everyone) + added > 10 * scopeBytes) over('scopeRows');
+    const files = next.files.reduce((sum, file) => sum + file.size, 0);
+    const added = 1 + next.findings.length + next.files.length;
+    const rows = 1024 + (republished ? 0 : 1024 * added + bytes - files);
+    const room = dayRoom(actor, orgId);
+    if (room.person < files + 10 * rows) over('ownerDay');
+    if (room.project < 10 * rows) over('libraryDay');
+    const quota = organizations.get(orgId).byte_quota;
+    if (quota !== null) {
+      const others = liveIn(orgId).filter(row => row.id !== id);
+      const total = others.reduce((sum, row) => sum + versionBytes(currentOf(row)), bytes);
+      const before = held ? versionBytes(held) : 0;
+      const isMinor =
+        held && next.findings.length <= held.findings.length && bytes - before <= 65_536;
+      if ((!held || bytes > before) && total > quota + (isMinor ? Math.floor(quota / 16) : 0))
+        over('scopeBytes');
+    }
+    published.push({ actor, at: micros(), files, rows });
   }
 
   /** op_publish_report. Everything is checked before anything changes: a refusal rolls back. */
@@ -632,7 +589,7 @@ async function startOrganizationsLibrary(t, options) {
         );
     } else checkColumns(next);
     const held = existing ? currentOf(existing) : null;
-    checkQuotas({ actor, orgId, id, next: before ?? next, held, republished: Boolean(before) });
+    checkLimits({ actor, orgId, id, next: before ?? next, held, republished: Boolean(before) });
 
     const previous = existing?.version ?? null;
     const report = existing ?? {
@@ -1184,8 +1141,8 @@ async function startOrganizationsLibrary(t, options) {
     publishing.clear();
   });
 
-  project.quotas = (org, { reports: count = null, bytes = null } = {}) => {
-    Object.assign(organizations.get(idOf(org)), { report_quota: count, byte_quota: bytes });
+  project.quotas = (org, { bytes = null } = {}) => {
+    organizations.get(idOf(org)).byte_quota = bytes;
   };
 
   project.age = (ms, name) => {

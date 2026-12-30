@@ -18,6 +18,7 @@ const { heapKeptBy, parsedText, MiB } = require('./helpers/library-heap.cjs');
 const {
   runLibraryConformance,
   publishedReport,
+  bytesOf,
   files,
   finding,
   ACME,
@@ -747,11 +748,12 @@ describe('Feature: the file library on disk', () => {
     assert.equal(listed.upload.records.at(-1).message, undefined, 'past the upload text budget');
   });
 
-  it('Scenario: Given a member at the report quota on disk when a new library instance reads the folder then the quota still holds', async t => {
+  it('Scenario: Given a member at their quota on disk when a new library instance reads the folder then the quota still holds', async t => {
     const directory = folder(t);
-    const first = createFileReportLibrary({ directory, quotas: { ownerReports: 1 } });
+    const quotas = { ownerBytes: bytesOf(publishedReport()) };
+    const first = createFileReportLibrary({ directory, quotas });
     await first.upsert(ACME, ALICE, publishedReport(), files());
-    const second = createFileReportLibrary({ directory, quotas: { ownerReports: 1 } });
+    const second = createFileReportLibrary({ directory, quotas });
     await assert.rejects(
       second.upsert(ACME, ALICE, publishedReport(), files()),
       error => error.code === 'library_quota_exceeded',
@@ -774,7 +776,7 @@ describe('Feature: the file library on disk', () => {
       /maxScopeBytes/,
     );
     assert.throws(
-      () => createFileReportLibrary({ directory: folder(t), quotas: { ownerReports: 0 } }),
+      () => createFileReportLibrary({ directory: folder(t), quotas: { ownerBytes: 0 } }),
       /positive whole number/,
     );
   });

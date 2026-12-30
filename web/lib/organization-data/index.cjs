@@ -5,7 +5,7 @@
  * person's own session (shared-library/organization-reads.cjs, functions threatlint_<name>), the web
  * gateway with its own key and the person's GitHub number (threatlint_gw_<name>).
  *
- *   createOrganizationData({ now, maxFindings, log }) -> { of(place), forget() }
+ *   createOrganizationData({ now, maxFindings, mostCounted, log }) -> { of(place), forget() }
  *
  *   place = { org, name, reader, call, isOpen }: metric-facts.cjs's org, reader and call, and
  *     name      what the organization is called
@@ -24,7 +24,8 @@
  *                    number than before. Asking writes no event
  *     decisions      the triage decisions (decisions.cjs of())
  *   }
- *   Both throw HttpErrors: 409 organization_changed once it is not open any more, 503
+ *   Both throw HttpErrors: 409 organization_changed once it is not open any more, 409
+ *   too_many_findings when they are more than Metrics counts (metric-facts.cjs), 503
  *   needs_connection when the project does not give them and nothing complete is there to show; the
  *   text says whether it could not be reached.
  *
@@ -69,9 +70,10 @@ function withDecisions(facts, versions, known) {
 function createOrganizationData({
   now,
   maxFindings,
+  mostCounted,
   log = message => console.error(message),
 } = {}) {
-  const metricFacts = createMetricFacts({ now, maxFindings, log });
+  const metricFacts = createMetricFacts({ now, maxFindings, mostCounted, log });
   const decisions = createOrganizationDecisions({ now, log });
 
   /** The newest decisions, the last known ones, or null when they cannot be read and none are known. */

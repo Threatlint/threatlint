@@ -1017,7 +1017,7 @@ describe('Feature: reports that wait to be delivered', () => {
     for (const [reason, why] of [
       ['paused', 'GitHub could not confirm that you are still a member of Acme'],
       ['viewer', 'you are a viewer in Acme now'],
-      ['full', 'the library of Acme is full, or your own limit is reached'],
+      ['full', 'the library of Acme is full, or the limit of a day is reached'],
       ['refused', 'refused by the library of Acme. The Report library says why'],
       ['sending', 'the next delivery is due soon'],
       ['constructor', 'the next delivery is due soon'],

@@ -94,6 +94,10 @@ function files({ markdown = '# Checkout service review\n\nBody.', pdf = true, do
   };
 }
 
+/** What report with these files takes of a byte quota. */
+const bytesOf = (report, contents = files()) =>
+  model.reportCost(model.normalizePublishedReport(report), contents).bytes;
+
 function runLibraryConformance({ describe, it, create }) {
   describe('Feature: publishing and listing shared reports', () => {
     it('Scenario: Given Alice publishes a report when Alice and Bob list the company library then both see it, owned by Alice, mine only for Alice', async t => {
@@ -475,16 +479,17 @@ function runLibraryConformance({ describe, it, create }) {
   describe('Feature: quotas per member and per library', () => {
     const over = error => error.code === 'library_quota_exceeded' && error.rejected === true;
 
-    it('Scenario: Given a member at the report quota when a new report is published then it is refused and nothing is stored, while a new version of a held report and a colleague still publish until the library quota', async t => {
-      const library = await create(t, { quotas: { ownerReports: 2, scopeReports: 3 } });
+    it('Scenario: Given a member whose quota holds two reports when a third is published then it is refused and nothing is stored, while a new version of a held report and a colleague still publish until the library quota', async t => {
       const first = publishedReport({ title: 'First' });
+      const half = Math.floor(bytesOf(first) / 2);
+      const library = await create(t, { quotas: { ownerBytes: 5 * half, scopeBytes: 7 * half } });
       await library.upsert(ACME, ALICE, first, files());
       await library.upsert(ACME, ALICE, publishedReport({ title: 'Second' }), files());
       const third = publishedReport({ title: 'Third' });
       await assert.rejects(library.upsert(ACME, ALICE, third, files()), error => {
         assert.ok(over(error));
-        assert.equal(error.quota, 'ownerReports');
-        assert.match(error.message, /you already keep 2 reports in the library/);
+        assert.equal(error.quota, 'ownerBytes');
+        assert.match(error.message, /would take your reports past the .* one member may keep/);
         return true;
       });
       assert.equal((await library.list(ACME, ALICE.id, NO_REPORT_FILTERS)).total, 2);
@@ -501,7 +506,7 @@ function runLibraryConformance({ describe, it, create }) {
       await library.upsert(ACME, BOB, publishedReport({ title: 'Bob one' }), files());
       await assert.rejects(
         library.upsert(ACME, BOB, publishedReport({ title: 'Bob two' }), files()),
-        error => over(error) && error.quota === 'scopeReports',
+        error => over(error) && error.quota === 'scopeBytes',
       );
       // Another company has its own quota.
       await library.upsert(BETA, CAROL, publishedReport(), files());
@@ -510,7 +515,7 @@ function runLibraryConformance({ describe, it, create }) {
       assert.equal((await library.upsert(ACME, ALICE, third, files())).status, 'published');
     });
 
-    it('Scenario: Given byte and finding quotas when versions are published then each costs its files plus its stored text, only the replaced version is left out of the usage, and a version that would pass a quota keeps the old one', async t => {
+    it('Scenario: Given byte quotas when versions are published then each costs its files plus its stored text, only the replaced version is left out of the usage, and a version that would pass a quota keeps the old one', async t => {
       const report = publishedReport();
       const textOf = value => model.reportTextBytes(model.normalizePublishedReport(value));
       const text = textOf(report);
@@ -592,26 +597,6 @@ function runLibraryConformance({ describe, it, create }) {
         error => over(error) && error.quota === 'ownerBytes',
       );
       assert.equal((await library.versions(ACME, ALICE.id)).get(report.id), 'v2');
-    });
-
-    it('Scenario: Given a finding quota when a version with more findings than it allows is published then it is refused and the old version keeps its findings', async t => {
-      const library = await create(t, { quotas: { ownerFindings: 3, scopeFindings: 100 } });
-      const report = publishedReport();
-      await library.upsert(ACME, ALICE, report, files());
-      await assert.rejects(
-        library.upsert(
-          ACME,
-          ALICE,
-          {
-            ...report,
-            version: 'v4',
-            findings: ['A-1', 'A-2', 'A-3', 'A-4'].map(id => finding(id)),
-          },
-          files(),
-        ),
-        error => over(error) && error.quota === 'ownerFindings',
-      );
-      assert.equal((await library.findings(ACME, ALICE.id, NO_FINDING_FILTERS)).total, 2);
     });
 
     it('Scenario: Given a byte quota when a report with a tiny Markdown file carries finding bodies, evidence and notes past it then it is refused, and the text of every report already held counts toward the quota', async t => {
@@ -726,6 +711,7 @@ module.exports = {
   publishedReport,
   finding,
   files,
+  bytesOf,
   reportId,
   ACME,
   BETA,

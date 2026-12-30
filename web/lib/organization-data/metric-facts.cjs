@@ -4,10 +4,11 @@
  * The facts that Metrics counts for an organization (lib/metrics.cjs reportFacts), read from the
  * project and kept in memory only, never on a disk.
  *
- *   createMetricFacts({ now, maxFindings, log }) -> { read(place), forget() }
+ *   createMetricFacts({ now, maxFindings, mostCounted, log }) -> { read(place), forget() }
  *
- *   place = { org, reader, call }
+ *   place = { org, name, reader, call }
  *     org      the organization's id
+ *     name     what it is called, for the text of a refusal
  *     reader   who asks, as text: one person, and on the desktop one sign-in of theirs
  *     call     (name, args) => answer: a function of the project as that person, named without its
  *              prefix ('metric_reports'). It throws an error whose code is the project's own ('not_member')
@@ -28,14 +29,19 @@
  *   refuses is forgotten at once.
  * - Requests of one reader at the same time share one reading.
  * - At most maxFindings are kept over all organizations; the one that was read longest ago goes first.
- *   The one being read is always kept whole, as nothing less gives a number (the project caps it).
+ *   The one being read is always kept whole, as nothing less gives a number.
+ * - An organization with more than mostCounted findings is not counted: an HttpError, 409
+ *   too_many_findings. Reading stops there, and does not start again for anybody until its library changes.
  */
 const { AGENTS } = require('../agents.cjs');
+const { HttpError } = require('../http.cjs');
 const { reportFacts, withFoundCounts } = require('../metrics.cjs');
 const { NOT_A_MEMBER } = require('./refusals.cjs');
 
 /** About 100 MB. */
 const MAX_FINDINGS = 200_000;
+/** The most findings of one organization that are counted, about 250 MB. The project has no limit of its own. */
+const MOST_COUNTED = 500_000;
 /** How many reports one call of metric_facts names: the answer is bounded by its findings anyway. */
 const REPORTS_A_CALL = 1000;
 /** How often a reading starts again because the library changed under it. */
@@ -46,6 +52,14 @@ const ACCESS_OVER = new Set([...NOT_A_MEMBER, 'not_signed_in', 'signed_out']);
 const isAccessOver = error => ACCESS_OVER.has(error?.code);
 const unreadable = (code, message) => Object.assign(new Error(message), { code });
 const badAnswer = () => unreadable('bad_answer', 'The project answered with something unexpected');
+const tooMany = ({ name }, most) =>
+  Object.assign(
+    new HttpError(
+      `${name} has more than ${most.toLocaleString('en-US')} findings, and Metrics cannot count that many yet. Its library, findings and decisions work as before.`,
+      409,
+    ),
+    { code: 'too_many_findings' },
+  );
 const keyOf = ({ id, version }) => `${id} ${version}`;
 
 /** One report of metric_reports with its findings of metric_facts, as lib/metrics.cjs counts reports. */
@@ -85,8 +99,11 @@ async function listReports({ org, call }) {
   return { change, reports };
 }
 
-/** Adds the facts of rows to versions. false when one is not its report's current version any more. */
-async function readFacts({ org, call }, rows, versions) {
+/**
+ * Adds the facts of rows to versions. false when one is not its report's current version any more.
+ * checkSize, called after each answer, throws when they are too many.
+ */
+async function readFacts({ org, call }, rows, versions, checkSize) {
   let missing = rows;
   while (missing.length) {
     const asked = missing.slice(0, REPORTS_A_CALL);
@@ -100,6 +117,7 @@ async function readFacts({ org, call }, rows, versions) {
       const row = named.get(keyOf(report));
       if (row) versions.set(keyOf(row), factsOf(row, report.findings));
     }
+    checkSize();
     const left = new Set(answer.left);
     if (asked.some(row => !versions.has(keyOf(row)) && !left.has(row.id))) return false;
     const again = asked.filter(row => left.has(row.id));
@@ -109,28 +127,40 @@ async function readFacts({ org, call }, rows, versions) {
   return true;
 }
 
+/** How many findings of rows are in versions. A report without any has one fact, which says so. */
+const findingsIn = (rows, versions) =>
+  rows.reduce((sum, row) => {
+    const facts = versions.get(keyOf(row));
+    return sum + (!facts || facts[0].empty ? 0 : facts.length);
+  }, 0);
+
 function createMetricFacts({
   now = Date.now,
   maxFindings = MAX_FINDINGS,
+  mostCounted = MOST_COUNTED,
   log = message => console.error(message),
 } = {}) {
   /** What is kept, by organization; the one read longest ago first. */
   const kept = new Map();
 
+  const newEntry = (tooManyAt = null) => ({
+    /** The facts of each live report, by its id and version. */
+    versions: new Map(),
+    /** All of them in one list, once complete, and the version of each report in it. */
+    facts: null,
+    counted: null,
+    change: null,
+    at: null,
+    /** The 'library' number at which there were too many to count. */
+    tooManyAt,
+    /** Whom the project confirmed as a member. */
+    readers: new Set(),
+    /** The reading that runs, by reader. */
+    readings: new Map(),
+  });
+
   function entryOf(org) {
-    const entry = kept.get(org) ?? {
-      /** The facts of each live report, by its id and version. */
-      versions: new Map(),
-      /** All of them in one list, once complete, and the version of each report in it. */
-      facts: null,
-      counted: null,
-      change: null,
-      at: null,
-      /** Whom the project confirmed as a member. */
-      readers: new Set(),
-      /** The reading that runs, by reader. */
-      readings: new Map(),
-    };
+    const entry = kept.get(org) ?? newEntry();
     kept.delete(org);
     kept.set(org, entry);
     return entry;
@@ -148,10 +178,12 @@ function createMetricFacts({
     }
   }
 
-  async function isUnchanged(entry, { org, call }) {
-    if (!entry.facts) return false;
-    const state = await call('organization_state', { p_org: org });
-    return state?.changes?.library === entry.change;
+  async function isUnchanged(entry, place) {
+    if (!entry.facts && entry.tooManyAt === null) return false;
+    const state = await place.call('organization_state', { p_org: place.org });
+    const change = state?.changes?.library;
+    if (!entry.facts && change === entry.tooManyAt) throw tooMany(place, mostCounted);
+    return Boolean(entry.facts) && change === entry.change;
   }
 
   async function load(entry, place) {
@@ -161,7 +193,13 @@ function createMetricFacts({
       const list = await listReports(place);
       if (!list) continue;
       const missing = list.reports.filter(row => !versions.has(keyOf(row)));
-      if (!(await readFacts(place, missing, versions))) continue;
+      const checkSize = () => {
+        if (findingsIn(list.reports, versions) <= mostCounted) return;
+        // What was kept of it goes: nobody is shown old numbers of a library that is not counted any more.
+        if (kept.get(place.org) === entry) kept.set(place.org, newEntry(list.change));
+        throw tooMany(place, mostCounted);
+      };
+      if (!(await readFacts(place, missing, versions, checkSize))) continue;
       // Another reader's reading has brought a later state meanwhile: that one stays.
       if (entry.change !== before && entry.change >= list.change) return;
       entry.versions = new Map(list.reports.map(row => [keyOf(row), versions.get(keyOf(row))]));
@@ -189,6 +227,7 @@ function createMetricFacts({
       entry.readers.add(reader);
       entry.at = now();
     } catch (error) {
+      if (error?.code === 'too_many_findings') throw error;
       if (isAccessOver(error) || !entry.readers.has(reader)) {
         dropReader(org, entry, reader);
         throw error;
