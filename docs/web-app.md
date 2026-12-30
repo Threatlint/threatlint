@@ -6,11 +6,10 @@ description: Configure Auth0, organization access, isolated workers, and persist
 # Self-host the web app
 
 :::info At a glance
-
 - **What it's for:** Host your own copy of the Threatlint web app.
 - **Who it's for:** Platform engineers and administrators.
 - **Before you start:** A server, an Auth0 tenant and Node.js.
-  :::
+:::
 
 The web app adds Auth0 sign-in to the same Workbench used by the desktop app. Users sign in with GitHub; [SSO is hidden for now](#sso-is-hidden-for-now). Nobody can use it without signing in. The login page advertises only providers explicitly enabled in the deployment configuration. Threatlint does not provide a local username/password login or password registration. Each verified identity has its own settings, repository sessions, reports, conversations, dashboards and running jobs. Visitors cannot select another identity's workspace by supplying a profile ID. In a company, finished reports and their findings are also published to a library that every member of that company can browse; see [Shared findings and reports](#shared-findings-and-reports).
 
@@ -22,15 +21,15 @@ This reference is for administrators running their own deployment. To use the ho
 
 The application uses these values:
 
-| Setting                         | Value                              |
-| ------------------------------- | ---------------------------------- |
-| Auth0 domain                    | `threatlint.us.auth0.com`          |
-| SPA client ID                   | `eysUAb8yPNapU4TXqRHpIfhSX4xC4Qqy` |
-| Application origin              | `https://app.threatlint.dev`       |
-| Allowed Callback URLs           | `https://app.threatlint.dev/`      |
-| Allowed Logout URLs             | `https://app.threatlint.dev/`      |
-| Allowed Web Origins             | `https://app.threatlint.dev`       |
-| API identifier / token audience | `https://threatlint.dev/api`       |
+| Setting | Value |
+| --- | --- |
+| Auth0 domain | `threatlint.us.auth0.com` |
+| SPA client ID | `eysUAb8yPNapU4TXqRHpIfhSX4xC4Qqy` |
+| Application origin | `https://app.threatlint.dev` |
+| Allowed Callback URLs | `https://app.threatlint.dev/` |
+| Allowed Logout URLs | `https://app.threatlint.dev/` |
+| Allowed Web Origins | `https://app.threatlint.dev` |
+| API identifier / token audience | `https://threatlint.dev/api` |
 
 These are application configuration values, including a public SPA client ID. The browser sign-in flow does not use an Auth0 client secret.
 
@@ -88,7 +87,9 @@ Users first sign in with a configured provider. With organization management ena
 Existing company entry points remain available at `https://app.threatlint.dev/c/<slug>/login`. Administrators may seed their names through a service-owned JSON registry and set `THREATLINT_COMPANIES_FILE` to its absolute path. Start with `web/companies.example.json` and replace the example organization IDs with real IDs from the configured tenant:
 
 ```json
-[{ "slug": "acme", "name": "Acme", "auth0OrganizationId": "org_0000000000000001" }]
+[
+  { "slug": "acme", "name": "Acme", "auth0OrganizationId": "org_0000000000000001" }
+]
 ```
 
 The zeros above are an example ID, not an existing organization. Slugs and organization IDs must each be unique. Keep this file outside the website's document root, readable by the service and writable only by administrators. Restart the gateway after seed-registry changes. Discovered and self-created organizations are saved separately in the persistent gateway state; this seed file need not be rewritten. When both sources describe the same organization ID, the seed file controls its name and slug.
@@ -183,13 +184,13 @@ What is different from organizations in Auth0:
 
 What the project says of a member holds within seconds. The gateway asks again after 3 seconds and counts an answer for at most 9. It asks for up to 500 people in one question, so this does not depend on how many use the web app:
 
-| The project says                                            | Requests                                           | Open sockets                  | Work that runs in the background                  |
-| ----------------------------------------------------------- | -------------------------------------------------- | ----------------------------- | ------------------------------------------------- |
-| Member                                                      | By role                                            | Stay; closed for a viewer     | Goes on; a viewer's is stopped                    |
-| Member of a suspended organization                          | By role, but nothing starts: 409, code `suspended` | Closed                        | Stopped; nothing is published                     |
-| No member any more, or not accepted                         | The session ends                                   | Closed                        | Stopped                                           |
-| Paused: GitHub has not confirmed the membership for an hour | 409, code `paused`                                 | Closed                        | Goes on for at most an hour; nothing is published |
-| Nothing: the project does not answer                        | 503, code `access_unknown`                         | Closed after about 10 seconds | Goes on for at most an hour; nothing is published |
+| The project says | Requests | Open sockets | Work that runs in the background |
+| --- | --- | --- | --- |
+| Member | By role | Stay; closed for a viewer | Goes on; a viewer's is stopped |
+| Member of a suspended organization | By role, but nothing starts: 409, code `suspended` | Closed | Stopped; nothing is published |
+| No member any more, or not accepted | The session ends | Closed | Stopped |
+| Paused: GitHub has not confirmed the membership for an hour | 409, code `paused` | Closed | Goes on for at most an hour; nothing is published |
+| Nothing: the project does not answer | 503, code `access_unknown` | Closed after about 10 seconds | Goes on for at most an hour; nothing is published |
 
 **In a suspended organization** administrators and analysts keep their role, as in the desktop app. They can still read, cancel, remove, change their own settings and sign-ins, connect their own sources and clone a repository. Starting work, writing to a tracker, recording a decision and changing or using a connection of the organization are refused, and a line at the top of the page says why. When the gateway first sees the suspension it stops the person's runtime once, with everything it has only in memory: a clone or a Codex sign-in under way, connected sources and finished review sets. Saved reports stay. The page opens no socket until the suspension ends.
 
@@ -248,11 +249,11 @@ A confirmed administrator changes the model services, the organization's model, 
 
 Company members have one of three roles. The gateway enforces roles on every API request before forwarding it to a profile or the shared integration service; browser controls are only a convenience.
 
-| Role          | Access                                                                                                                                                                                                                                                                     |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Administrator | Read data, run reviews, manage findings, configure connections and settings, and assign company roles.                                                                                                                                                                     |
-| Analyst       | Read data, select personal models and session credentials, connect personal source sessions, run reviews, import or create tracker findings, sync tickets, and close proven false positives. Persisted integration credentials and organization connections are read-only. |
-| Viewer        | Read data and reports and choose their own Guided/Advanced experience. Cannot run reviews, open review WebSockets, configure models or integrations, or update trackers.                                                                                                   |
+| Role | Access |
+| --- | --- |
+| Administrator | Read data, run reviews, manage findings, configure connections and settings, and assign company roles. |
+| Analyst | Read data, select personal models and session credentials, connect personal source sessions, run reviews, import or create tracker findings, sync tickets, and close proven false positives. Persisted integration credentials and organization connections are read-only. |
+| Viewer | Read data and reports and choose their own Guided/Advanced experience. Cannot run reviews, open review WebSockets, configure models or integrations, or update trackers. |
 
 Personal web profiles and the local desktop are owned by their individual user and have administrator permissions. An invitation grants **viewer** unless the administrator chooses another role. Members who joined by other means, such as the Auth0 Dashboard, default to **analyst** until an administrator assigns a role. Self-service creation explicitly assigns its creator as administrator; joining an existing organization never promotes its first visitor. To bootstrap an existing company's administrator, set `THREATLINT_ADMIN_SUBJECTS` on the gateway to a comma-separated list of exact, verified Auth0 subjects (for example, `github|123456`). This service-owned setting applies only after that subject signs into an organization of which it is a verified member. Restart the gateway after changing it and sign in again. Never use email addresses or unverified request headers as administrator selectors.
 
@@ -289,14 +290,14 @@ Without the key, sending an invitation answers that invitation email is unavaila
 
 The invitation routes are for company administrators only; anyone else gets 403. Each answer carries an invitation as `{ id, email, role, status, createdAt, expiresAt, invitedBy: { displayName } }`, where `status` is `pending` or `awaiting_approval`; an item awaiting approval adds `claimedBy: { subject, provider, displayName, email, emailVerified }`. No answer contains a token or a link.
 
-| Route                                       | Body                                                           | Answer                                                             |
-| ------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `GET /api/access/invitations`               | none                                                           | `{ invitations: [...] }`, newest first, open invitations only      |
-| `POST /api/access/invitations`              | `{ email, role }`; `role` is optional and defaults to `viewer` | 201 with `{ invitation }`, once the email is sent                  |
-| `POST /api/access/invitations/<id>/resend`  | none                                                           | `{ invitation }` with a new expiry; the earlier link stops working |
-| `DELETE /api/access/invitations/<id>`       | none                                                           | `{ invitation }` with status `revoked`                             |
-| `POST /api/access/invitations/<id>/approve` | `{ subject }`, the `claimedBy.subject` that was shown          | `{ invitation }` with status `accepted`                            |
-| `POST /api/access/invitations/<id>/decline` | `{ subject }`                                                  | `{ invitation }` with status `declined`                            |
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /api/access/invitations` | none | `{ invitations: [...] }`, newest first, open invitations only |
+| `POST /api/access/invitations` | `{ email, role }`; `role` is optional and defaults to `viewer` | 201 with `{ invitation }`, once the email is sent |
+| `POST /api/access/invitations/<id>/resend` | none | `{ invitation }` with a new expiry; the earlier link stops working |
+| `DELETE /api/access/invitations/<id>` | none | `{ invitation }` with status `revoked` |
+| `POST /api/access/invitations/<id>/approve` | `{ subject }`, the `claimedBy.subject` that was shown | `{ invitation }` with status `accepted` |
+| `POST /api/access/invitations/<id>/decline` | `{ subject }` | `{ invitation }` with status `declined` |
 
 Sending and resending share one budget per administrator, and revoking, approving and declining another: 100 of each in 15 minutes, then 429 with `Retry-After: 900`. Unknown body keys, an email that is not exact, or an unknown role answer 400. A second invitation to an address that has one open, a full organization, or a claim that changed since it was shown answer 409. The organization's daily email limit answers 429. A provider failure answers 503 with code `invitation_email_unavailable`. When the Supabase database does not answer, or is not configured, the answer is 503 with code `invitation_store_unavailable` and `Retry-After: 5`.
 
@@ -398,10 +399,10 @@ In Docker mode each running profile may use a fixed amount of memory: `THREATLIN
 The gateway does not limit how many people are signed in or work at once. You size the server for them: `THREATLINT_PROFILE_MEMORY_GB` for each person who works at the same time, and about 2 GB for the system, the gateway and its database. A profile counts from the person's first request until 15 minutes after the last one, and for as long as its reviews run. Most profiles use less than they may, so this is the safe size:
 
 | Memory of the server | People at the same time, 2 GB each | People at the same time, 4 GB each |
-| -------------------- | ---------------------------------- | ---------------------------------- |
-| 8 GB                 | 3                                  | 1                                  |
-| 16 GB                | 7                                  | 3                                  |
-| 32 GB                | 15                                 | 7                                  |
+| --- | --- | --- |
+| 8 GB | 3 | 1 |
+| 16 GB | 7 | 3 |
+| 32 GB | 15 | 7 |
 
 When more people work than the memory is enough for, nobody is refused. The server gets slower, and once its memory runs out the system ends programs of a profile, or a whole Workbench with the reviews that run in it. It takes profiles before the gateway and the database. Whoever loses a Workbench gets a new one when they reload the page, and their saved settings and reports are still there. If this happens, add memory to the server.
 
