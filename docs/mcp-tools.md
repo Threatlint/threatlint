@@ -938,7 +938,7 @@ Inspect repository status, revisions, history, diffs or blame with the existing 
 
 ### `start_scan`
 
-Start a repository security scan; select optional installed Semgrep/Trivy engines and poll get_scan. modelScan also runs the model code scan: it sends the code to the chosen provider, which must be claude, claude-code, codex or copilot.
+Start a repository security scan; select optional installed Semgrep/Trivy engines and poll get_scan. modelScan also runs the model code scan: it sends the code to the chosen provider, and runs your own model only when its key goes to the address the provider has by itself (no gateway address; lmstudio only on your own computer; foundry and foundry-claude need options.foundryResource). effort is checked and not passed on.
 
 **MCP annotations:** `readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=false`, `openWorldHint=true`.
 

@@ -192,11 +192,11 @@ const TOOLS = {
 // for any provider setting it cannot resolve, so the refusal is its warning.
 const REFUSED = { status: 'failed', message: 'Unknown model provider' };
 const UNTRIAGED = { status: 'done', message: 'not triaged: Unknown model provider' };
-// The model code scan takes four providers only, and says so before a scan exists.
+// The model code scan knows the providers of the registry only, and says so before a scan exists.
 const NOT_STARTED = {
   status: 'refused',
   message:
-    'The model code scan cannot use this model provider. Choose your own Claude, Claude Code, Codex, or Copilot model for this.',
+    'The model code scan cannot use this model provider. Choose a model provider from Settings for this.',
 };
 const EXPECTED = {
   start_avit_review: REFUSED,

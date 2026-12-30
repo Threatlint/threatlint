@@ -63,7 +63,7 @@ The baseline, Semgrep, Trivy and MobSF are deterministic: the same code gives th
 
 In the app:
 
-1. Choose a model in **Settings**. The scan runs with your own Claude, Claude Code, Codex or Copilot model. Other providers are refused with a message that says so. The organization's model works in the desktop app when it is a Claude model at Anthropic's own address; the web app refuses it, because its key is given to no other program.
+1. Choose a model in **Settings**. The scan runs with your own model of any [provider](model-providers.md), within the limits below. The organization's model works in the desktop app when it is a Claude model at Anthropic's own address; the web app refuses it, because its key is given to no other program.
 2. Tick **Model code scan** under **Checks to include** and choose **Scan my code**.
 3. Read the **Model code scan** card. It names the provider and model, the completed passes, and for each of the [18 checks](code-scanning.md#what-a-scan-examines) whether the model said it examined it, found it not applicable, or did not examine it. That is the model's own statement, not proof. A check that no pass examined makes the card `partial`.
 
@@ -71,7 +71,21 @@ Model findings carry their check, the model's confidence and how many passes rep
 
 A model scan takes a review slot, like a review, and a model pass may run for up to 60 minutes. While it waits for a free slot the page says so; it still counts as one of the three scans that may run at once. If every model pass fails, or the model scan cannot run on the snapshot, the deterministic result is kept and the card says `failed`. The model's key is given to the model run alone: Semgrep, Trivy, MobSF and git are started without the model key variables.
 
-Over MCP, `start_scan` takes `modelScan`, optional `checks`, and the `provider` and `model`; the same providers and limits apply.
+The model scan is run by the Threatlint command line, which sends a key only to the address its provider has by itself. A model that the app would reach in another way is refused before the scan starts, with a message that says why:
+
+| Your own model | What the model code scan needs |
+| --- | --- |
+| Claude | An Anthropic API key for Anthropic's own address. A gateway address or a gateway token is refused. |
+| Claude Code, Codex, Copilot | The signed-in program, or the token you entered in Settings. |
+| OpenAI, Gemini, Grok | The provider's API key. |
+| Amazon Bedrock (Claude and other models) | The Bedrock API key and the AWS region from Settings. Without a region the scan uses `us-east-1`; it is refused when only the server's own settings name another region. |
+| Microsoft Foundry (Claude and other models) | The Foundry key and the resource name from Settings. A resource that only the server's own settings name is refused. |
+| Daybreak Blue | With an OpenAI API key, OpenAI's own address. Without any key, your signed-in Codex program runs it. On Bedrock, the Bedrock API key in `us-east-2`. |
+| LM Studio | Only where the app runs on your own computer: the desktop app or `npm start`. The hosted web app refuses it. |
+
+A key that holds a space, a quote, a backslash or a control character is refused. The effort level from Settings is checked and not used: the model scan runs at the provider's own level.
+
+Over MCP, `start_scan` takes `modelScan`, optional `checks`, and the `provider` and `model`; the other model fields, such as a key or `foundryResource`, go in `options`. The same providers and limits apply.
 
 For CLI use, one command runs both:
 

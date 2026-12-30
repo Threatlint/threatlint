@@ -8,6 +8,7 @@
  * A scan may also ask for the model code scan (`modelScan`): the CLI then sends code to the chosen model, whose
  * settings and key live in that run alone (cli-model.cjs) and are on no scan. The scan after a fix never runs it.
  * It takes a review slot: while it waits for one the scan says `waiting`, and is not one of the three that run.
+ * loopbackModels is what the app can do (capabilities.cjs): only with it may that scan use a local model.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -81,6 +82,7 @@ function createSecurityScanner({
   copies = NO_COPIES,
   organizationModel = NO_ORGANIZATION_MODEL,
   reviewSlots = createReviewSlots(),
+  loopbackModels = false,
 }) {
   const scans = new Map();
   const plans = new Map();
@@ -124,12 +126,20 @@ function createSecurityScanner({
         policyFile = path.join(directory, 'approved.json');
         fs.writeFileSync(policyFile, JSON.stringify(policies), { mode: 0o600 });
       }
-      const result = await cli(['security-scanner', ...args], {
-        input: input === undefined ? undefined : JSON.stringify(input),
-        signal,
-        env: { ...model?.env, THREATLINT_REVIEWED_TRIVY_POLICY: policyFile, TMPDIR: directory },
-        ...(model ? { timeoutMs: MODEL_SCAN_TIMEOUT_MS } : {}),
-      });
+      let result;
+      try {
+        result = await cli(['security-scanner', ...args], {
+          input: input === undefined ? undefined : JSON.stringify(input),
+          signal,
+          env: { ...model?.env, THREATLINT_REVIEWED_TRIVY_POLICY: policyFile, TMPDIR: directory },
+          ...(model ? { timeoutMs: MODEL_SCAN_TIMEOUT_MS } : {}),
+        });
+      } catch (error) {
+        // A command that could not start may name what it was given: the key is taken out of that too.
+        if (model && error instanceof Error)
+          error.message = redactSecrets(model.redact(error.message));
+        throw error;
+      }
       if (result.code !== 0) {
         const detail = failure(result.stderr);
         throw new HttpError(model ? redactSecrets(model.redact(detail)) : detail);
@@ -218,7 +228,9 @@ function createSecurityScanner({
     )
       throw new HttpError('Choose supported checks');
     // Refused here, before anything runs; its key is asked for when the scan starts.
-    const planned = body.modelScan ? planCliModel(body, { organization, organizationModel }) : null;
+    const planned = body.modelScan
+      ? planCliModel(body, { organization, organizationModel, loopbackModels })
+      : null;
     // A model code scan that waits for a review slot is one of the three: all of them start when slots free.
     if ([...scans.values()].filter(item => item.status === 'running').length >= 3)
       throw new HttpError('Three scans are already running', 429);
