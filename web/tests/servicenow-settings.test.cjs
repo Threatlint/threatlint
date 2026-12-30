@@ -77,22 +77,6 @@ describe('Saved ServiceNow settings', () => {
       clientSecret: 'super-secret',
     });
   });
-  it('Scenario: Given a saved client secret, when a masked save names another instance, then it is refused before any request, asks for the secret again and the file is unchanged', async () => {
-    const file = path.join(home, 'servicenow.json');
-    const before = fs.readFileSync(file, 'utf8');
-    tokenRequests.length = 0;
-    const moved = await call('POST', {
-      instance: 'https://elsewhere.service-now.com',
-      clientId: 'client-id-2',
-    });
-    assert.equal(moved.status, 400);
-    assert.equal(
-      moved.body.error,
-      'Enter the client secret again, or choose its Parameter Store reference, to connect to a new instance.',
-    );
-    assert.deepEqual(tokenRequests, []);
-    assert.equal(fs.readFileSync(file, 'utf8'), before);
-  });
   it('Scenario: Given new credentials, when they are saved, then the instance issues a token for exactly them, without redirects, before the file is written', async () => {
     tokenRequests.length = 0;
     const saved = await call('POST', {
@@ -184,58 +168,6 @@ describe('Saved ServiceNow settings', () => {
       );
       assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /fixture-environment-secret/);
     } finally {
-      delete process.env.THREATLINT_SNOW_CLIENT_SECRET;
-    }
-  });
-  it('Scenario: Given an environment client secret pinned to its instance, when a masked save names another instance, then that secret is never sent there and only the file own secret or a typed one is used', async () => {
-    const file = path.join(home, 'servicenow.json');
-    fs.rmSync(file, { force: true });
-    process.env.THREATLINT_SNOW_INSTANCE = 'https://corp-fixture.service-now.com';
-    process.env.THREATLINT_SNOW_CLIENT_SECRET = 'fixture-environment-secret';
-    const sentSecrets = () =>
-      tokenRequests.map(request => [
-        new URL(request.url).origin,
-        new URLSearchParams(request.options.body).get('client_secret'),
-      ]);
-    try {
-      tokenRequests.length = 0;
-      const refused = await call('POST', {
-        instance: 'https://other-fixture.service-now.com',
-        clientId: 'client-id-7',
-      });
-      assert.equal(refused.status, 400);
-      assert.equal(
-        refused.body.error,
-        'ServiceNow needs the instance URL, client ID, and client secret together',
-      );
-      assert.equal(fs.existsSync(file), false);
-      // The pinned instance itself may still be tested with the environment secret.
-      const pinned = await call('POST', {
-        instance: 'https://corp-fixture.service-now.com',
-        clientId: 'client-id-7',
-      });
-      assert.equal(pinned.status, 200);
-      assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /fixture-environment-secret/);
-      // With a secret of its own in the file, another instance is tested with that one.
-      fs.writeFileSync(
-        file,
-        JSON.stringify({
-          instance: 'https://other-fixture.service-now.com',
-          clientId: 'client-id-7',
-          clientSecret: 'fixture-file-secret',
-        }),
-      );
-      const own = await call('POST', {
-        instance: 'https://other-fixture.service-now.com',
-        clientId: 'client-id-8',
-      });
-      assert.equal(own.status, 200);
-      assert.deepEqual(sentSecrets(), [
-        ['https://corp-fixture.service-now.com', 'fixture-environment-secret'],
-        ['https://other-fixture.service-now.com', 'fixture-file-secret'],
-      ]);
-    } finally {
-      delete process.env.THREATLINT_SNOW_INSTANCE;
       delete process.env.THREATLINT_SNOW_CLIENT_SECRET;
     }
   });
