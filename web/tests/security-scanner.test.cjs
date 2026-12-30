@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createSecurityScanner } = require('../lib/security-scanner.cjs');
+const { CLI_PROVIDERS } = require('../lib/cli-model.cjs');
+const { MODEL_PROVIDERS } = require('../lib/model-providers.cjs');
 const { createWorkScope } = require('../lib/work-scope.cjs');
 const { createReviewSlots } = require('../lib/concurrency.cjs');
 
@@ -310,40 +312,130 @@ function organizationOf(settings, extra = {}) {
   return { asked, chosen: answer('chosen'), settings: answer('settings'), ...extra };
 }
 
-for (const [provider, keys, variable] of [
-  ['claude', { apiKey: KEY }, 'ANTHROPIC_API_KEY'],
-  ['copilot', { copilotToken: KEY }, 'COPILOT_GITHUB_TOKEN'],
+/** Variables that would give a provider a key, a region, a resource or another address on this computer. */
+const OWN_VARIABLES = [
+  ...['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+  ...['OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'XAI_API_KEY', 'CODEX_HOME'],
+  ...['AWS_BEARER_TOKEN_BEDROCK', 'BEDROCK_API_KEY', 'AWS_REGION', 'AWS_DEFAULT_REGION'],
+  ...['AZURE_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_API_KEY'],
+  ...['AZURE_FOUNDRY_RESOURCE', 'ANTHROPIC_FOUNDRY_RESOURCE', 'THREATLINT_PROFILE_WORKER'],
+];
+/** A computer without settings of its own for any provider, but `values`; an undefined one is taken away. */
+function computer(t, values = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'security-scanner-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const wanted = {
+    ...Object.fromEntries(OWN_VARIABLES.map(name => [name, undefined])),
+    ...{ HOME: home, USERPROFILE: home, ANTHROPIC_BASE_URL: 'https://api.anthropic.com' },
+    ...values,
+  };
+  const before = Object.fromEntries(Object.keys(wanted).map(name => [name, process.env[name]]));
+  const set = all => {
+    for (const [name, value] of Object.entries(all))
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+  };
+  set(wanted);
+  t.after(() => set(before));
+}
+
+const BEDROCK = { bedrockApiKey: KEY, model: 'anthropic.claude-1' };
+const FOUNDRY = { foundryApiKey: KEY, model: 'model-1', foundryResource: ' My-Foundry ' };
+const MODEL_1 = ['--model', 'model-1'];
+const DAYBREAK_CODEX = ['--provider', 'codex', '--model', 'gpt-6-sol', '--daybreak-blue'];
+// [provider, the other model fields, the one variable of the key, the flags after --model-scan]
+for (const [provider, fields, variable, flags] of [
+  ['claude', { apiKey: KEY, model: 'model-1' }, 'ANTHROPIC_API_KEY', MODEL_1],
+  ['claude-code', { claudeCodeToken: KEY, model: 'model-1' }, 'CLAUDE_CODE_OAUTH_TOKEN', MODEL_1],
+  // Without a typed token the Claude Code program uses its own login.
+  ['claude-code', { model: 'model-1' }, null, MODEL_1],
+  ['copilot', { copilotToken: KEY, model: 'model-1' }, 'COPILOT_GITHUB_TOKEN', MODEL_1],
+  // effort is checked and not passed on: the CLI has no flag for it.
+  ['openai', { openaiApiKey: KEY, model: 'model-1', effort: 'high' }, 'OPENAI_API_KEY', MODEL_1],
+  ['gemini', { geminiApiKey: KEY, model: 'model-1' }, 'GEMINI_API_KEY', MODEL_1],
+  ['grok', { xaiApiKey: KEY, model: 'model-1' }, 'XAI_API_KEY', MODEL_1],
+  [
+    'bedrock',
+    { ...BEDROCK, bedrockRegion: 'eu-west-1' },
+    'AWS_BEARER_TOKEN_BEDROCK',
+    ['--model', 'anthropic.claude-1', '--bedrock-region', 'eu-west-1'],
+  ],
+  [
+    'bedrock',
+    BEDROCK,
+    'AWS_BEARER_TOKEN_BEDROCK',
+    ['--model', 'anthropic.claude-1', '--bedrock-region', 'us-east-1'],
+  ],
+  [
+    'bedrock-models',
+    { bedrockApiKey: KEY, model: 'openai.gpt-oss-1', bedrockRegion: 'us-west-2' },
+    'AWS_BEARER_TOKEN_BEDROCK',
+    ['--model', 'openai.gpt-oss-1', '--bedrock-region', 'us-west-2'],
+  ],
+  [
+    'daybreak-bedrock',
+    { bedrockApiKey: KEY },
+    'AWS_BEARER_TOKEN_BEDROCK',
+    ['--model', 'openai.gpt-daybreak-blue-5.6-sol', '--bedrock-region', 'us-east-2'],
+  ],
+  ['foundry', FOUNDRY, 'AZURE_FOUNDRY_API_KEY', [...MODEL_1, '--foundry-resource', 'my-foundry']],
+  [
+    'foundry-claude',
+    FOUNDRY,
+    'AZURE_FOUNDRY_API_KEY',
+    [...MODEL_1, '--foundry-resource', 'my-foundry'],
+  ],
+  ['daybreak', { openaiApiKey: KEY }, 'OPENAI_API_KEY', ['--model', 'gpt-6-sol']],
+  // Without a key anywhere Node lets the signed-in Codex program run Daybreak Blue, and so does the CLI.
+  ['daybreak', {}, null, DAYBREAK_CODEX],
+  ['codex', { codexDaybreak: true }, null, DAYBREAK_CODEX],
+  ['codex', { model: 'model-1' }, null, ['--provider', 'codex', ...MODEL_1]],
+  [
+    'lmstudio',
+    { lmstudioUrl: 'http://localhost:1234/v1/', lmstudioModel: 'model-1' },
+    null,
+    [...MODEL_1, '--base-url', 'http://localhost:1234/v1'],
+  ],
 ])
-  test(`a model code scan on ${provider} gets its flags, an hour, and the key in the environment alone`, async t => {
-    claudeAddress(t);
-    const { scanner, calls, scan } = fixture(t);
+  test(`a model code scan on ${provider} with ${Object.keys(fields)} gets its flags, an hour, and the key in the environment alone`, async t => {
+    computer(t);
+    const { scanner, calls, scan } = fixture(t, { loopbackModels: true });
     scan.findings[0].snippet = `token = "${KEY}"`;
-    const body = { ...MODEL_SCAN, provider, model: 'model-1', ...keys };
     const { id } = scanner.start({
-      ...body,
+      ...MODEL_SCAN,
+      provider,
+      ...fields,
       engines: ['semgrep'],
       checks: ['sql-injection', 'xss'],
     });
     await ended(scanner, id);
     const [{ args, env, timeoutMs }] = calls;
     assert.deepEqual(args.slice(4), [
-      ...['--engine', 'semgrep', '--model-scan', '--provider', provider, '--model', 'model-1'],
+      ...['--engine', 'semgrep', '--model-scan'],
+      ...(flags[0] === '--provider' ? flags : ['--provider', provider, ...flags]),
       ...['--check', 'sql-injection', '--check', 'xss'],
     ]);
     assert.equal(timeoutMs, 80 * 60_000);
-    assert.equal(env[variable], KEY);
+    if (variable) assert.equal(env[variable], KEY);
     assert.deepEqual(
       Object.keys(env).sort(),
-      ['THREATLINT_REVIEWED_TRIVY_POLICY', 'TMPDIR', variable].sort(),
+      ['THREATLINT_REVIEWED_TRIVY_POLICY', 'TMPDIR', ...(variable ? [variable] : [])].sort(),
     );
     const record = scanner.get(id);
     assert.deepEqual(
       [record.status, record.modelScan, record.requestedChecks],
       ['partial', true, ['sql-injection', 'xss']],
     );
-    assert.equal(record.findings[0].snippet, 'token = "[REDACTED]"');
-    assert.equal(JSON.stringify([args, record, scanner.list()]).includes(KEY), false);
+    // Without a key of the request nothing is taken out: the snippet is the repository's own text.
+    const snippet = variable ? 'token = "[REDACTED]"' : `token = "${KEY}"`;
+    assert.equal(record.findings[0].snippet, snippet);
+    const shown = JSON.stringify(variable ? [args, record, scanner.list()] : args);
+    assert.equal(shown.includes(variable ? KEY : '--api-key'), false);
   });
+
+test('the model code scan has a row for every model provider of the registry', () => {
+  assert.deepEqual([...CLI_PROVIDERS].sort(), [...MODEL_PROVIDERS].sort());
+});
 
 test('a scan without the model code scan passes no model flag, key or longer limit', async t => {
   const { scanner, calls } = fixture(t);
@@ -355,24 +447,91 @@ test('a scan without the model code scan passes no model flag, key or longer lim
   assert.equal('modelScan' in scanner.get(id), false);
 });
 
-test('a model code scan is refused at once for a model the CLI cannot use, and for unsupported checks', async t => {
-  claudeAddress(t, 'https://models.example');
-  const gateway = organizationOf({ provider: 'claude' }, { fromGateway: true });
-  const { scanner, calls } = fixture(t, { organizationModel: gateway });
-  for (const model of [
-    { provider: 'openai', openaiApiKey: KEY },
-    { provider: 'lmstudio' },
-    { provider: 'claude', apiKey: KEY },
-    { provider: 'organization' },
-  ])
+const GATEWAY = { ANTHROPIC_BASE_URL: 'https://models.example' };
+const LMSTUDIO = { provider: 'lmstudio', lmstudioModel: 'model-1' };
+// [the model fields, the status (none: the route answers 400), the words of the refusal, this computer's
+// variables, local models allowed]
+for (const [model, status, words, variables = {}, loopbackModels = true] of [
+  [{ provider: 'claude', apiKey: KEY }, 412, /gateway address/, GATEWAY],
+  // A token in place of a key is a gateway's, also at Anthropic's own address.
+  [{ provider: 'claude' }, 412, /gateway address/, { ANTHROPIC_AUTH_TOKEN: KEY }],
+  [{ provider: 'organization' }, 412, /organization model in the web app/],
+  [{ provider: 'gitlab', apiKey: KEY }, 412, /cannot use this model provider/],
+  [{ provider: 'constructor', apiKey: KEY }, 412, /cannot use this model provider/],
+  [LMSTUDIO, 412, /your own computer/, {}, false],
+  [LMSTUDIO, 412, /your own computer/, {}, null],
+  [LMSTUDIO, 412, /your own computer/, { THREATLINT_PROFILE_WORKER: '1' }],
+  [{ ...LMSTUDIO, lmstudioUrl: 'http://models.example/v1' }, undefined, /must use HTTPS/],
+  [{ ...LMSTUDIO, lmstudioUrl: 'file:///etc/passwd' }, undefined, /HTTP\(S\)/],
+  // A region or a resource of this computer alone would move the key to a host the request never named.
+  [{ provider: 'bedrock', ...BEDROCK }, 412, /AWS region in Settings/, { AWS_REGION: 'eu-west-1' }],
+  [
+    { provider: 'bedrock-models', bedrockApiKey: KEY, model: 'openai.gpt-oss-1' },
+    412,
+    /AWS region in Settings/,
+    { AWS_DEFAULT_REGION: 'eu-west-1' },
+  ],
+  [
+    { provider: 'foundry', ...FOUNDRY, foundryResource: undefined },
+    412,
+    /Microsoft Foundry resource from Settings alone/,
+    { AZURE_FOUNDRY_RESOURCE: 'other-foundry' },
+  ],
+  ...['--api-key', 'us-east-1 --api-key', 'us-east-1.evil.example', 'US-EAST-1'].map(region => [
+    { provider: 'bedrock', ...BEDROCK, bedrockRegion: region },
+    400,
+    /AWS region/,
+  ]),
+  [
+    { provider: 'daybreak-bedrock', bedrockApiKey: KEY, bedrockRegion: 'eu-west-1' },
+    400,
+    /us-east-2/,
+  ],
+  ...['-x', 'my foundry', 'my-foundry.evil.example', 'a/b'].map(resource => [
+    { provider: 'foundry-claude', ...FOUNDRY, foundryResource: resource },
+    400,
+    /Foundry resource name/,
+  ]),
+  [{ provider: 'openai', openaiApiKey: KEY, model: '--api-key' }, 400, /Invalid model name/],
+  [{ provider: 'openai', openaiApiKey: KEY, model: 'm', effort: 'most' }, 400, /effort/],
+  ...['"', '\\', ' ', '\n', '\0'].map(character => [
+    { provider: 'grok', xaiApiKey: `${KEY}${character}${KEY}`, model: 'm' },
+    412,
+    /cannot pass this key on/,
+  ]),
+])
+  test(`a model code scan is refused at once for ${JSON.stringify(model).replaceAll(KEY, 'key')} with ${JSON.stringify(variables)}, local models ${loopbackModels}`, t => {
+    computer(t, variables);
+    const gateway = organizationOf({ provider: 'claude' }, { fromGateway: true });
+    const { scanner, calls } = fixture(t, { organizationModel: gateway, loopbackModels });
     assert.throws(
       () => scanner.start({ ...MODEL_SCAN, ...model }),
-      error =>
-        error.status === 412 &&
-        /Claude, Claude Code, Codex, or Copilot/.test(error.message) &&
-        !error.message.includes(KEY),
-      model.provider,
+      error => error.status === status && words.test(error.message) && !error.message.includes(KEY),
     );
+    assert.deepEqual([calls, gateway.asked, scanner.list()], [[], [], []]);
+  });
+
+test('a model code scan that cannot start shows no key', async t => {
+  computer(t);
+  const cli = async (_args, { env }) => {
+    throw new Error(`The argument 'options.env' is invalid: ${env.OPENAI_API_KEY}`);
+  };
+  const { scanner } = fixture(t, { cli });
+  const { id } = scanner.start({
+    ...MODEL_SCAN,
+    provider: 'openai',
+    openaiApiKey: KEY,
+    model: 'm',
+  });
+  await ended(scanner, id);
+  assert.deepEqual(
+    [scanner.get(id).status, scanner.get(id).error],
+    ['failed', "The argument 'options.env' is invalid: [REDACTED]"],
+  );
+});
+
+test('unsupported checks of a model code scan are refused at once', t => {
+  const { scanner, calls } = fixture(t);
   for (const body of [
     { sessionId: 'session', checks: ['xss'] },
     { ...MODEL_SCAN, checks: 'xss' },
@@ -384,7 +543,7 @@ test('a model code scan is refused at once for a model the CLI cannot use, and f
   ])
     assert.throws(() => scanner.start({ provider: 'codex', ...body }), /Choose supported checks/);
   assert.throws(() => scanner.start({ ...MODEL_SCAN, modelScan: 'yes' }), /modelScan must be/);
-  assert.deepEqual([calls, gateway.asked, scanner.list()], [[], [], []]);
+  assert.deepEqual([calls, scanner.list()], [[], []]);
 });
 
 test('the organization model runs a model code scan only as Claude at the Anthropic address', async t => {

@@ -1175,6 +1175,11 @@ const CHOICE = 'to be passed in by the entry file as something this app can or c
  * worker, and nothing a request says changes it. The guards stay; what an app offers or says does not.
  */
 const WORKER_QUESTIONS = Object.freeze([
+  {
+    file: 'lib/cli-model.cjs',
+    count: 1,
+    reason: `${GUARD}the Python CLI asks a model server without the protection of lib/providers.cjs`,
+  },
   { file: 'lib/http.cjs', count: 1, reason: `${GUARD}a worker answers only its gateway` },
   {
     file: 'lib/pinned-https.cjs',

@@ -271,6 +271,7 @@ function createWorkbench(options = {}) {
     copies,
     organizationModel,
     reviewSlots,
+    loopbackModels: host.capabilities.loopbackModels,
   });
   // An uploaded binary is never stored. The report of its analysis is saved, and its findings are posted
   // to the findings history, for the organization the analysis was started in (lib/binary-scan-filing.cjs).
