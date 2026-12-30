@@ -14,8 +14,8 @@
  *   report, then shapes it;
  * - libraryRecord is the record every answer is made from. A local report has no owner and is always
  *   the viewer's own; a shared report is the viewer's own when its owner is the viewer;
- * - the quotas both gateway repositories enforce (reports, stored bytes and findings per owner and per
- *   scope) and the refusal of a report that would exceed one;
+ * - the quotas both gateway repositories enforce (stored bytes per owner and per scope) and the refusal
+ *   of a report that would exceed one;
  * - which findings of different reports are the same known finding (knownFindingKeys), and in how many
  *   reports of a library each one was found;
  * - the browser query filters, matching, order, paging, facets, download names and the
@@ -64,21 +64,17 @@ const LIMITS = Object.freeze({
   maxPage: 200,
 });
 /**
- * How much one member (owner) and one library (scope) may keep: live reports, the bytes they take
- * (their files, Markdown, PDF and Word, plus the text the library stores for them: findings with
- * their bodies and evidence, summary, quality notes and upload; see reportTextBytes) and their
- * findings. Both repositories enforce them inside the same serialized or transactional upsert; a
- * report that would pass one is refused with library_quota_exceeded (a new version of a report the
- * library holds as quotaRefusal says: see UPDATE_ALLOWANCE). Deleted reports count for nothing.
+ * How many bytes the live reports of one member (owner) and of one library (scope) may take: their files,
+ * Markdown, PDF and Word, plus the text the library stores for them (findings with their bodies and
+ * evidence, summary, quality notes and upload; see reportTextBytes). There is no limit on the number of
+ * reports or findings. Both repositories enforce them inside the same serialized or transactional
+ * upsert; a report that would pass one is refused with library_quota_exceeded (a new version of a report
+ * the library holds as quotaRefusal says: see UPDATE_ALLOWANCE). Deleted reports count for nothing.
  * createFileReportLibrary and createPgReportLibrary take { quotas } to change any of them.
  */
 const QUOTAS = Object.freeze({
-  ownerReports: 2000,
   ownerBytes: 2 * 1024 ** 3,
-  ownerFindings: 100_000,
-  scopeReports: 20_000,
   scopeBytes: 20 * 1024 ** 3,
-  scopeFindings: 500_000,
 });
 /**
  * A new version of a report the library already holds that adds no findings and grows it by at most
@@ -88,7 +84,7 @@ const QUOTAS = Object.freeze({
  * scopeBytes) or a memory bound (report-library-file.cjs) by up to a headroom of that bound, so the
  * outcome of an upload still reaches the library of a member at their bound: their new reports stop
  * at the bound, and what minor updates add past it stays within the headroom. A version that does
- * not grow the report (in bytes, findings or reports) is never refused.
+ * not grow the report is never refused.
  */
 const UPDATE_ALLOWANCE = Object.freeze({ growth: 64 * 1024, headroom: 1 / 16 });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -489,8 +485,6 @@ function sizeText(bytes) {
   return `${bytes} bytes`;
 }
 
-/** "1 report", "3 reports". */
-const counted = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 const OWN_REMEDY = 'Delete reports you no longer need from the Report library.';
 const SCOPE_REMEDY = 'Ask an administrator or analyst to delete reports that are no longer needed.';
 
@@ -514,52 +508,28 @@ function updateBound(bound) {
 
 /**
  * The refusal (code library_quota_exceeded) of a report version that would take its owner or its
- * library past a quota, or null. usage is { owner, scope }, each { reports, bytes, findings } of the
- * other live reports (the version being replaced is not counted); cost is { bytes, findings } of the
- * new version; held is { bytes, findings } of the owner's live version it replaces, or null for a
- * report the library does not hold. An update takes no new report, is refused for bytes or findings
- * only when it grows them, and a minor one (minorUpdate) may use the headroom of the byte quotas
- * (UPDATE_ALLOWANCE). The refusal names the quota in error.quota.
+ * library past a quota, or null. usage is { ownerBytes, scopeBytes }, what the other live reports take
+ * (the version being replaced is not counted); cost is { bytes, findings } of the new version; held is
+ * { bytes, findings } of the owner's live version it replaces, or null for a report the library does
+ * not hold. An update is refused only when it grows the report, and a minor one (minorUpdate) may use
+ * the headroom of the quotas (UPDATE_ALLOWANCE). The refusal names the quota in error.quota.
  */
 function quotaRefusal(usage, cost, quotas, held = null) {
+  if (held && cost.bytes <= held.bytes) return null;
   const refuse = (quota, message) =>
     Object.assign(new LibraryRejection(`Not published: ${message}`, 'library_quota_exceeded'), {
       quota,
     });
-  const { owner, scope } = usage;
-  const added = !held;
-  const byteBound = minorUpdate(held, cost) ? updateBound : bound => bound;
-  const growsBytes = added || cost.bytes > held.bytes;
-  const addsFindings = added || cost.findings > held.findings;
-  if (added && owner.reports + 1 > quotas.ownerReports)
-    return refuse(
-      'ownerReports',
-      `you already keep ${counted(owner.reports, 'report')} in the library, the most one member may keep. ${OWN_REMEDY}`,
-    );
-  if (added && scope.reports + 1 > quotas.scopeReports)
-    return refuse(
-      'scopeReports',
-      `the library already holds ${counted(scope.reports, 'report')}, the most it keeps. ${SCOPE_REMEDY}`,
-    );
-  if (growsBytes && owner.bytes + cost.bytes > byteBound(quotas.ownerBytes))
+  const bound = minorUpdate(held, cost) ? updateBound : quota => quota;
+  if (usage.ownerBytes + cost.bytes > bound(quotas.ownerBytes))
     return refuse(
       'ownerBytes',
       `its files and findings (${sizeText(cost.bytes)}) would take your reports past the ${sizeText(quotas.ownerBytes)} one member may keep. ${OWN_REMEDY}`,
     );
-  if (growsBytes && scope.bytes + cost.bytes > byteBound(quotas.scopeBytes))
+  if (usage.scopeBytes + cost.bytes > bound(quotas.scopeBytes))
     return refuse(
       'scopeBytes',
       `its files and findings (${sizeText(cost.bytes)}) would take the library past the ${sizeText(quotas.scopeBytes)} it keeps. ${SCOPE_REMEDY}`,
-    );
-  if (addsFindings && owner.findings + cost.findings > quotas.ownerFindings)
-    return refuse(
-      'ownerFindings',
-      `its ${counted(cost.findings, 'finding')} would take your reports past the ${counted(quotas.ownerFindings, 'finding')} one member may keep. ${OWN_REMEDY}`,
-    );
-  if (addsFindings && scope.findings + cost.findings > quotas.scopeFindings)
-    return refuse(
-      'scopeFindings',
-      `its ${counted(cost.findings, 'finding')} would take the library past the ${counted(quotas.scopeFindings, 'finding')} it keeps. ${SCOPE_REMEDY}`,
     );
   return null;
 }

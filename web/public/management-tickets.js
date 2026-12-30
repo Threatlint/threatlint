@@ -6,6 +6,8 @@
 // reports are requested through api at each call, so they always belong to the current profile.
 // The ticket dialog has three modes: create (one finding), close (one false positive) and push
 // (several findings of one report, each sent on its own through the idempotent create route).
+// binary-scan.js asks for the rule of which trackers can take a new ticket alone: called with
+// trackersOnly, the factory returns trackerConnections and wires nothing.
 (window.ThreatlintManagement ||= {}).createTicketDialogs = function createTicketDialogs({
   $,
   state,
@@ -19,6 +21,7 @@
   pullOnly,
   automaticServiceNow,
   loadFindings,
+  trackersOnly = false,
 }) {
   function trackerConnections() {
     if (noTickets) return [];
@@ -26,6 +29,7 @@
       c => c.kind === 'tracker' && c.enabled !== false && !pullOnly(c),
     );
   }
+  if (trackersOnly) return { trackerConnections };
   function selectedConnectionLabel(c) {
     return `${c.name} · ${providerFor(c.provider)?.label || c.provider}${c.isDefault ? ' · default' : ''}`;
   }

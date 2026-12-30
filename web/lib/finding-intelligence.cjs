@@ -14,6 +14,7 @@ const {
   currentAgentIds,
   ingestionFromScan,
   ingestionFromReport,
+  postedByScans,
   ingestionFromImport,
 } = require('./finding-intelligence-ingestion.cjs');
 
@@ -154,6 +155,7 @@ module.exports = {
   normalizeIngestion,
   ingestionFromScan,
   ingestionFromReport,
+  postedByScans,
   ingestionFromImport,
   overview,
   hash,

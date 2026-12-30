@@ -450,89 +450,52 @@ describe('Feature: what a worker publishes is validated by the gateway', () => {
 });
 
 describe('Feature: library quotas and storage refusals', () => {
-  const empty = () => ({
-    owner: { reports: 0, bytes: 0, findings: 0 },
-    scope: { reports: 0, bytes: 0, findings: 0 },
-  });
-
   it('Scenario: Given the defaults and overrides when the quotas are read then the generous defaults apply and only known positive whole numbers are accepted', () => {
     assert.deepEqual(model.libraryQuotas(), {
-      ownerReports: 2000,
       ownerBytes: 2 * 1024 ** 3,
-      ownerFindings: 100_000,
-      scopeReports: 20_000,
       scopeBytes: 20 * 1024 ** 3,
-      scopeFindings: 500_000,
     });
-    assert.equal(model.libraryQuotas({ ownerReports: 5 }).ownerReports, 5);
-    assert.throws(() => model.libraryQuotas({ reports: 5 }), /Unknown report library quota/);
+    assert.equal(model.libraryQuotas({ ownerBytes: 5 }).ownerBytes, 5);
+    assert.throws(() => model.libraryQuotas({ ownerReports: 5 }), /Unknown report library quota/);
     for (const value of [0, -1, 1.5, '5', Infinity])
       assert.throws(() => model.libraryQuotas({ scopeBytes: value }), /positive whole number/);
   });
 
   it('Scenario: Given usage at each quota when one more report would pass it then it is refused with library_quota_exceeded naming the quota, and a report that fits is not', () => {
-    const quotas = model.libraryQuotas({
-      ownerReports: 2,
-      scopeReports: 3,
-      ownerBytes: 100,
-      scopeBytes: 150,
-      ownerFindings: 10,
-      scopeFindings: 15,
-    });
+    const quotas = model.libraryQuotas({ ownerBytes: 100, scopeBytes: 150 });
     const cost = { bytes: 10, findings: 1 };
     const cases = [
-      ['ownerReports', { owner: { reports: 2 } }, /you already keep 2 reports/],
-      ['scopeReports', { scope: { reports: 3 } }, /the library already holds 3 reports/],
       [
         'ownerBytes',
-        { owner: { bytes: 91 } },
-        /its files and findings \(10 bytes\) would take your reports past the 100 bytes one member may keep/,
+        { ownerBytes: 91, scopeBytes: 91 },
+        /your reports past the 100 bytes one member may/,
       ],
-      [
-        'scopeBytes',
-        { scope: { bytes: 141 } },
-        /its files and findings \(10 bytes\) would take the library past the 150 bytes it keeps/,
-      ],
-      ['ownerFindings', { owner: { findings: 10 } }, /past the 10 findings one member may keep/],
-      ['scopeFindings', { scope: { findings: 15 } }, /past the 15 findings it keeps/],
+      ['scopeBytes', { ownerBytes: 0, scopeBytes: 141 }, /the library past the 150 bytes it keeps/],
     ];
-    for (const [quota, used, message] of cases) {
-      const usage = empty();
-      Object.assign(usage.owner, used.owner);
-      Object.assign(usage.scope, used.scope);
+    for (const [quota, usage, message] of cases) {
       const refusal = model.quotaRefusal(usage, cost, quotas);
       assert.equal(refusal.code, 'library_quota_exceeded', quota);
       assert.equal(refusal.rejected, true);
       assert.equal(refusal.quota, quota);
-      assert.match(refusal.message, /^Not published: /);
+      assert.match(
+        refusal.message,
+        /^Not published: its files and findings \(10 bytes\) would take /,
+      );
       assert.match(refusal.message, message);
       assert.ok(refusal.message.length <= 300, refusal.message);
     }
-    const fits = empty();
-    Object.assign(fits.owner, { reports: 1, bytes: 90, findings: 9 });
-    Object.assign(fits.scope, { reports: 2, bytes: 140, findings: 14 });
-    assert.equal(model.quotaRefusal(fits, cost, quotas), null);
+    assert.equal(model.quotaRefusal({ ownerBytes: 90, scopeBytes: 140 }, cost, quotas), null);
     assert.equal(model.sizeText(2 * 1024 ** 3), '2 GiB');
     assert.equal(model.sizeText(1536 * 1024), '1.5 MiB');
   });
 
   it('Scenario: Given a member at their byte quota when a new version of a report the library holds comes then a minor one (no new finding, at most UPDATE_ALLOWANCE.growth bytes more, such as an upload outcome) uses the headroom, one that does not grow is never refused, and a new report or a larger update is refused as before', () => {
-    const quotas = model.libraryQuotas({
-      ownerReports: 2,
-      scopeReports: 10,
-      ownerBytes: 16 * MiB,
-      scopeBytes: 64 * MiB,
-      ownerFindings: 100,
-      scopeFindings: 1000,
-    });
+    const quotas = model.libraryQuotas({ ownerBytes: 16 * MiB, scopeBytes: 64 * MiB });
     assert.deepEqual(model.UPDATE_ALLOWANCE, { growth: 64 * 1024, headroom: 1 / 16 });
     assert.equal(model.updateBound(16 * MiB), 17 * MiB);
     // The other reports of the member take 15 MiB; the held one 1 MiB and 40 findings: 16 MiB in all.
     const held = { bytes: MiB, findings: 40 };
-    const usage = (owner = {}) => ({
-      owner: { reports: 1, bytes: 15 * MiB, findings: 60, ...owner },
-      scope: { reports: 5, bytes: 30 * MiB, findings: 300 },
-    });
+    const usage = (ownerBytes = 15 * MiB) => ({ ownerBytes, scopeBytes: 30 * MiB });
     const quota = (...args) => model.quotaRefusal(...args)?.quota ?? null;
     const outcome = { bytes: MiB + 2048, findings: 40 };
     assert.equal(quota(usage(), outcome, quotas, held), null, 'the upload outcome is published');
@@ -543,20 +506,20 @@ describe('Feature: library quotas and storage refusals', () => {
       'an update that grows more than the allowance is not',
     );
     assert.equal(
-      quota(usage({ bytes: 16 * MiB }), outcome, quotas, held),
+      quota(usage(16 * MiB), outcome, quotas, held),
       'ownerBytes',
       'nor one past the headroom',
     );
     assert.equal(
-      quota(usage(), { bytes: MiB, findings: 41 }, quotas, held),
-      'ownerFindings',
-      'an update with one more finding counts its findings',
+      quota(usage(), { ...outcome, findings: 41 }, quotas, held),
+      'ownerBytes',
+      'an update with one more finding is not a minor one',
     );
-    // Usage over every quota (lowered since): an update that does not grow, or takes no new report,
-    // is still published; a new report is refused.
-    const over = usage({ reports: 2, bytes: 20 * MiB, findings: 200 });
-    assert.equal(quota(over, { bytes: MiB - 10, findings: 40 }, quotas, held), null);
-    assert.equal(quota(over, { bytes: 10, findings: 0 }, quotas), 'ownerReports');
+    // Usage over the quota (lowered since): an update that does not grow is still published, however
+    // many findings it has; a new report is refused.
+    const over = usage(20 * MiB);
+    assert.equal(quota(over, { bytes: MiB - 10, findings: 41 }, quotas, held), null);
+    assert.equal(quota(over, { bytes: 10, findings: 0 }, quotas), 'ownerBytes');
   });
 
   it('Scenario: Given a library kept in files when a report would take it or one member past the memory kept for it then each refusal names its quota and remedy in one bounded reason', () => {

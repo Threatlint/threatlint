@@ -99,7 +99,7 @@ const REASONS = Object.freeze({
   viewer: () => 'you are a viewer there now',
   suspended: name => `${name} is suspended`,
   paused: name => `GitHub could not confirm that you are still a member of ${name}`,
-  full: name => `the library of ${name} is full, or your own limit is reached`,
+  full: name => `the library of ${name} is full, or the limit of a day is reached`,
 });
 /** SupabaseError kinds that are answers about the request, not about reaching the project. */
 const ANSWERED = new Set(['refused', 'not_found']);

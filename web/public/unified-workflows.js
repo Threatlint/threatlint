@@ -39,13 +39,14 @@
       return;
     }
     if ($('view-security')) {
-      for (const view of ['workbench', 'security', 'sources']) {
+      for (const view of ['workbench', 'security', 'binary', 'sources']) {
         const nav = node('div');
         nav.className = 'operations-button-row';
         nav.setAttribute('aria-label', 'Review code workflow');
         for (const [destination, label] of [
           ['workbench', 'Specialist review'],
           ['security', 'Run scanners'],
+          ['binary', 'Scan a binary'],
           ['sources', 'Connect source'],
         ]) {
           const button = node('button', label);

@@ -266,50 +266,46 @@ describe('Feature: the triage decisions of an organization (0006)', { skip: SKIP
   });
 
   describe('Rule: a decision counts only for exactly the same finding', () => {
-    it('Scenario: Given two findings when any one column differs then they are the same only when it is their place in the report', async t => {
-      const { db, acme, version } = await project(t);
+    it('Scenario: Given a finding when any one of its columns says something else then it is another finding, unless it is only whether it was located', async t => {
+      const { db, acme } = await project(t);
       const columns = await all(
         db,
         `SELECT column_name AS name, data_type AS type FROM information_schema.columns
-         WHERE table_schema = 'public' AND table_name = 'threatlint_findings'`,
+         WHERE table_schema = 'public' AND table_name = 'threatlint_findings'
+           AND column_name NOT IN ('org_id', 'report_id', 'version', 'position')`,
       );
-      const other = {
-        ...{ text: 'other', integer: 7, boolean: null, jsonb: [{ path: 'other.js' }] },
-        ...{ severity: 'INFO', confidence: 'THEORETICAL', version: 'f'.repeat(24) },
-      };
+      const sealed = ['title', 'rule', 'location', 'body', 'evidence'];
+      const other = { severity: "'INFO'", confidence: "'THEORETICAL'", evidence: `'["other"]'` };
+      const client = await db.pool.connect();
+      const digest = async () =>
+        (
+          await client.query(
+            `SELECT encode(threatlint_private.finding_words(f), 'hex') AS digest
+             FROM public.threatlint_findings f WHERE f.org_id = $1 AND f.position = 0`,
+            [acme],
+          )
+        ).rows[0].digest;
       const same = [];
-      for (const { name, type } of columns) {
-        const [row] = await all(
-          db,
-          `SELECT threatlint_private.finding_words(f) = threatlint_private.finding_words(jsonb_populate_record(f, jsonb_build_object(
-             $4::text, CASE WHEN $5 THEN to_jsonb(NOT (to_jsonb(f) ->> $4)::boolean) ELSE $6::jsonb END
-           ))) AS same
-           FROM public.threatlint_findings f
-           WHERE f.org_id = $1 AND f.report_id = $2 AND f.version = $3 AND f.position = 0`,
-          [
-            ...[acme, 'r-1', version, name, type === 'boolean'],
-            JSON.stringify(other[name] ?? other[type] ?? null),
-          ],
-        );
-        if (row.same) same.push(name);
+      try {
+        const before = await digest();
+        for (const { name, type } of columns) {
+          const value = type === 'boolean' ? `NOT ${name}` : (other[name] ?? "'other'");
+          const [table, set] = sealed.includes(name)
+            ? ['threatlint_private.finding_texts', `threatlint_private.seal_text(${value})`]
+            : ['public.threatlint_findings', value];
+          await client.query('BEGIN');
+          await client.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+          await client.query(`UPDATE ${table} SET ${name} = ${set} WHERE position = 0`);
+          if ((await digest()) === before) same.push(name);
+          await client.query('ROLLBACK');
+        }
+      } finally {
+        await client.query('ROLLBACK').catch(() => {});
+        client.release();
       }
-      // The version is what a republish changes; located is computed from the location.
-      assert.deepEqual(same.sort(), ['located', 'position', 'version']);
-      // The digests of decided findings are kept: a migration that changes this one has to work them
-      // out again, or the decisions made before it no longer apply.
-      const [{ digest }] = await all(
-        db,
-        `SELECT encode(threatlint_private.finding_words(jsonb_populate_record(
-           NULL::public.threatlint_findings, $1)), 'hex') AS digest`,
-        [
-          JSON.stringify({
-            ...{ org_id: 'org', report_id: 'r-1', version: 'v', position: 0, finding_id: 'F-1' },
-            ...{ title: 'Größe', severity: 'HIGH', unverified: false, body: 'a\nb' },
-            evidence: [{ path: 'a.js', line: 1.5 }],
-          }),
-        ],
-      );
-      assert.equal(digest, '5b599eba0a8180e0d2a9c38504e2d2cc6e74938ce8cb873cc2603a1d72f09c82');
+      // Its place is not compared either: a republish of the same finding keeps its decision. Whether it
+      // was located is computed from the location.
+      assert.deepEqual(same, ['located']);
     });
 
     it('Scenario: Given decided findings when their decisions are read then no text of them is read again, and only the changed version’s own after a republish', async t => {
@@ -567,7 +563,7 @@ describe('Feature: the triage decisions of an organization (0006)', { skip: SKIP
     });
 
     it('Scenario: Given decisions from before the digests were kept when 0006 is applied again then each decided finding has its digest, and the decisions still apply', async t => {
-      const { db, acme, version } = await project(t);
+      const { db, acme, version } = await project(t, { later: false });
       await desk(db, ALICE, 'record_decision', recording(acme, version));
       const before = await contents(db);
       await db.query('DROP TABLE threatlint_private.finding_decision_words CASCADE');
@@ -585,6 +581,46 @@ describe('Feature: the triage decisions of an organization (0006)', { skip: SKIP
         /finding_decision_findings_words_fkey/,
         'a decided finding without a digest',
       );
+    });
+
+    it('Scenario: Given decisions and counts of findings from before 0014 when it is applied, and 0006, 0007 or 0008 again together with it, then all of them stay, and what is published and decided after that is matched as before', async t => {
+      const { db, acme, version } = await project(t, { later: false });
+      await desk(db, ALICE, 'record_decision', recording(acme, version));
+      const later = ['0007', '0008', '0009', '0010', '0011', '0012', '0013'];
+      for (const migration of later) await db.migrate(migration);
+      const kept = async () => [
+        await contents(db),
+        await all(db, 'SELECT * FROM threatlint_private.finding_keys ORDER BY 1, 2, 3, 4'),
+        await all(db, 'SELECT * FROM threatlint_private.found_findings ORDER BY 1, 2'),
+        await all(
+          db,
+          `SELECT f.report_id, f.version, f.position,
+             encode(threatlint_private.finding_words(f), 'hex') AS words
+           FROM public.threatlint_findings f ORDER BY 1, 2, 3`,
+        ),
+        await desk(db, CAROL, 'report_decisions', { p_org: acme, p_report: 'r-1' }),
+      ];
+      const before = await kept();
+      await db.migrate('0014');
+      assert.deepEqual(await kept(), before);
+      let [current, last] = [version, before[4].decisions[0].id];
+      for (const [n, again] of ['0006', '0007', '0008'].entries()) {
+        const now = await kept();
+        await db.migrate(again, '0014');
+        assert.deepEqual(await kept(), now, again);
+        // The same findings in a new version and in another report: known, and found once more.
+        current = await publish(db, BOB, acme, 'r-1', { title: `After ${again}` });
+        await publish(db, BOB, acme, `other-${again}`);
+        const { items } = await desk(db, CAROL, 'list_findings', { p_org: acme, p: {} });
+        assert.deepEqual(new Set(items.map(item => item.found_count)), new Set([n + 2]), again);
+        const { reports } = await desk(db, CAROL, 'decisions', { p_org: acme });
+        assert.deepEqual(
+          reports.map(each => [each.id, each.findings.map(finding => finding.decision)]),
+          [['r-1', [last]]],
+          again,
+        );
+        ({ id: last } = await desk(db, ALICE, 'record_decision', recording(acme, current, last)));
+      }
     });
 
     it('Scenario: Given a project without 0005 when 0006 is applied then it refuses and changes nothing', async t => {

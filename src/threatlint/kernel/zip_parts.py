@@ -30,8 +30,9 @@ MAX_DEPTH = 200
 # Small, so that few finished elements wait to be dropped. After a long comment, tag or other token the parser still
 # holds data back and then hands over all of it at once, so the limits count the waiting elements too.
 _CHUNK = 4 * 1024
-# zipfile bounds what one read inflates for these methods only; Office files use no other.
-_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+# zipfile bounds what one read inflates for these methods only; Office files use no other. A reader that
+# opens a part itself checks its method against this list first.
+METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 # A start tag over MAX_TAG_ATTRIBUTES. The parser makes all attributes of a tag before it reports the tag. A tag
 # has no "<" inside and nothing here backtracks, so the search takes one pass.
 _CROWDED_TAG = r"""<[^<>"'=]*+(?:=[^<>"'=]*+(?:"[^"<]*+"|'[^'<]*+')[^<>"'=]*+){%d}""" % (
@@ -72,7 +73,7 @@ def read_part(
     zipfile.BadZipFile when the part is damaged or encrypted, does not have the size and content the archive
     states, or uses a compression method Office files do not."""
     info = name if isinstance(name, zipfile.ZipInfo) else archive.getinfo(name)
-    if info.compress_type not in _METHODS:
+    if info.compress_type not in METHODS:
         raise zipfile.BadZipFile(f"{info.filename} uses an unsupported compression method")
     if info.file_size > limit:
         raise PartTooLarge(f"{info.filename} is too large")

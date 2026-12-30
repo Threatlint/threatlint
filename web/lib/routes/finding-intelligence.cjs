@@ -1,7 +1,12 @@
 'use strict';
 
 const { handle, HttpError } = require('../http.cjs');
-const { ingestionFromReport, ingestionFromImport, text } = require('../finding-intelligence.cjs');
+const {
+  ingestionFromReport,
+  postedByScans,
+  ingestionFromImport,
+  text,
+} = require('../finding-intelligence.cjs');
 const { serviceNowPreview, developerRiskPreview } = require('../finding-intelligence-previews.cjs');
 const {
   findingInWorkspace,
@@ -65,9 +70,12 @@ function registerFindingIntelligenceRoutes(app, { intelligence, store }) {
       const selected = session(req);
       const results = [],
         errors = [];
+      const posted = postedByScans(intelligence);
       for (const report of selected.reports || []) {
         try {
-          results.push(intelligence.ingest(ingestionFromReport(report, selected)));
+          // Already there: the analysis posted its findings itself. When it could not, they come from here.
+          if (posted(report)) results.push({ duplicate: true });
+          else results.push(intelligence.ingest(ingestionFromReport(report, selected)));
         } catch (error) {
           errors.push({ reportId: report.id, error: error.message });
         }

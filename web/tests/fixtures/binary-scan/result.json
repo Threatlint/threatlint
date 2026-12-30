@@ -1,0 +1,324 @@
+{
+  "schemaVersion": 1,
+  "kind": "binary-scan",
+  "status": "completed",
+  "observedAt": "2026-01-01T00:00:00Z",
+  "subject": {
+    "name": "app.apk",
+    "sha256": "2e4939b5bf25ac20de65607cee950a8e42744c7cbf928d4a191e8ebc86e72935",
+    "bytes": 1259,
+    "format": "zip",
+    "architecture": "",
+    "bits": 0,
+    "kind": "archive"
+  },
+  "hardening": [
+    {
+      "id": "TL-BIN-ELF-NX",
+      "check": "Non-executable stack",
+      "state": "fail",
+      "detail": "PT_GNU_STACK asks for an executable stack.",
+      "path": "app.apk!lib/libweak.so"
+    },
+    {
+      "id": "TL-BIN-ELF-PIE",
+      "check": "Position-independent executable",
+      "state": "pass",
+      "detail": "The file type is ET_DYN.",
+      "path": "app.apk!lib/libweak.so"
+    },
+    {
+      "id": "TL-BIN-ELF-WX",
+      "check": "No writable and executable segment",
+      "state": "pass",
+      "detail": "No loadable segment is writable and executable.",
+      "path": "app.apk!lib/libweak.so"
+    },
+    {
+      "id": "TL-BIN-ELF-RELRO",
+      "check": "Read-only relocations (RELRO)",
+      "state": "fail",
+      "detail": "No RELRO: PT_GNU_RELRO is missing.",
+      "path": "app.apk!lib/libweak.so"
+    },
+    {
+      "id": "TL-BIN-ELF-TEXTREL",
+      "check": "No text relocations",
+      "state": "pass",
+      "detail": "No TEXTREL entry.",
+      "path": "app.apk!lib/libweak.so"
+    },
+    {
+      "id": "TL-BIN-ELF-RPATH",
+      "check": "Safe library search path",
+      "state": "pass",
+      "detail": "The file sets no run path.",
+      "path": "app.apk!lib/libweak.so"
+    },
+    {
+      "id": "TL-BIN-ELF-CANARY",
+      "check": "Stack protector",
+      "state": "fail",
+      "detail": "The file uses the C library and has no __stack_chk_fail.",
+      "path": "app.apk!lib/libweak.so"
+    },
+    {
+      "id": "TL-BIN-ELF-FORTIFY",
+      "check": "Fortified C library calls",
+      "state": "pass",
+      "detail": "Fortified calls: __memcpy_chk.",
+      "path": "app.apk!lib/libweak.so"
+    }
+  ],
+  "components": [
+    {
+      "name": "OpenSSL",
+      "version": "1.0.2k",
+      "path": "app.apk!lib/libweak.so",
+      "evidence": "OpenSSL 1.0.2k"
+    }
+  ],
+  "findings": [
+    {
+      "id": "e4cda73b0a41591222a2cdf0",
+      "fingerprint": "e4cda73b0a41591222a2cdf0795f230a7518c3b2eec539ef13770f2f31423685",
+      "category": "secrets",
+      "source": "threatlint-binary",
+      "ruleId": "TL-BIN-SECRET-AWS",
+      "title": "Embedded AWS access key ID",
+      "severity": "HIGH",
+      "confidence": "PATTERN_MATCH",
+      "path": "app.apk!lib/libweak.so",
+      "line": 1,
+      "column": 1,
+      "snippet": "[secret redacted]",
+      "impact": "The pattern TL-SECRET-AWS matches 1 time(s) in the strings of this file, first at file offset 0x21c. The value is not shown. Whoever has the file has the secret.",
+      "recommendation": "Take the secret out of the build, revoke or rotate it, and read it from a secret store at run time.",
+      "cwe": [
+        "CWE-798"
+      ],
+      "references": [],
+      "package": null,
+      "fixAvailable": false,
+      "evidence": [
+        {
+          "path": "app.apk!lib/libweak.so",
+          "line": 1,
+          "quote": "[secret redacted]",
+          "verification": "reported"
+        }
+      ]
+    },
+    {
+      "id": "f07fb9cbd91fe2987f1c83a1",
+      "fingerprint": "f07fb9cbd91fe2987f1c83a1946c9af8b2e49895b5aac025c9bc62b8b2e6ee63",
+      "category": "binary",
+      "source": "threatlint-binary",
+      "ruleId": "TL-BIN-ELF-NX",
+      "title": "The stack can be executed",
+      "severity": "HIGH",
+      "confidence": "PATTERN_MATCH",
+      "path": "app.apk!lib/libweak.so",
+      "line": 1,
+      "column": 1,
+      "snippet": "PT_GNU_STACK asks for an executable stack.",
+      "impact": "Code that an attacker writes to the stack can run, which turns a memory error into code execution.",
+      "recommendation": "Link without an executable stack (-z noexecstack) and mark assembly files with a .note.GNU-stack section.",
+      "cwe": [
+        "CWE-693"
+      ],
+      "references": [],
+      "package": null,
+      "fixAvailable": false,
+      "evidence": [
+        {
+          "path": "app.apk!lib/libweak.so",
+          "line": 1,
+          "quote": "PT_GNU_STACK asks for an executable stack.",
+          "verification": "reported"
+        }
+      ]
+    },
+    {
+      "id": "fd84ef6fa6dffac964ac314e",
+      "fingerprint": "fd84ef6fa6dffac964ac314eec91cea1fde162a52d19fd0e68f53062bda986b4",
+      "category": "secrets",
+      "source": "threatlint-binary",
+      "ruleId": "TL-BIN-URL-CREDENTIALS",
+      "title": "An address with a user name and password is embedded",
+      "severity": "HIGH",
+      "confidence": "PATTERN_MATCH",
+      "path": "app.apk!lib/libweak.so",
+      "line": 1,
+      "column": 1,
+      "snippet": "[secret redacted]",
+      "impact": "1 address(es) with a user name and password are in the strings of this file, first at file offset 0x231. The value is not shown. Whoever has the file has the password.",
+      "recommendation": "Take the credentials out of the build, change the password, and read it from a secret store at run time.",
+      "cwe": [
+        "CWE-798"
+      ],
+      "references": [],
+      "package": null,
+      "fixAvailable": false,
+      "evidence": [
+        {
+          "path": "app.apk!lib/libweak.so",
+          "line": 1,
+          "quote": "[secret redacted]",
+          "verification": "reported"
+        }
+      ]
+    },
+    {
+      "id": "0c68ea311a3a172e39463e40",
+      "fingerprint": "0c68ea311a3a172e39463e40ea39ab17c62ed149f20bf053a4560190e56921f5",
+      "category": "binary",
+      "source": "threatlint-binary",
+      "ruleId": "TL-BIN-EOL-OPENSSL",
+      "title": "An OpenSSL version before 3.0 is embedded",
+      "severity": "MEDIUM",
+      "confidence": "PATTERN_MATCH",
+      "path": "app.apk!lib/libweak.so",
+      "line": 1,
+      "column": 1,
+      "snippet": "OpenSSL 1.0.2k",
+      "impact": "OpenSSL before 3.0 no longer gets public security fixes.",
+      "recommendation": "Build with a supported OpenSSL release.",
+      "cwe": [
+        "CWE-1104"
+      ],
+      "references": [],
+      "package": {
+        "name": "OpenSSL",
+        "version": "1.0.2k",
+        "fixedVersion": "3.0"
+      },
+      "fixAvailable": false,
+      "evidence": [
+        {
+          "path": "app.apk!lib/libweak.so",
+          "line": 1,
+          "quote": "OpenSSL 1.0.2k",
+          "verification": "reported"
+        }
+      ]
+    },
+    {
+      "id": "628663143975f373131bd8d0",
+      "fingerprint": "628663143975f373131bd8d072bb9510ebe472bc54b4e30f7315d28e1364125c",
+      "category": "binary",
+      "source": "threatlint-binary",
+      "ruleId": "TL-BIN-ELF-CANARY",
+      "title": "No stack protector",
+      "severity": "MEDIUM",
+      "confidence": "PATTERN_MATCH",
+      "path": "app.apk!lib/libweak.so",
+      "line": 1,
+      "column": 1,
+      "snippet": "The file uses the C library and has no __stack_chk_fail.",
+      "impact": "A stack buffer overflow can overwrite a return address without being noticed.",
+      "recommendation": "Compile with -fstack-protector-strong.",
+      "cwe": [
+        "CWE-693"
+      ],
+      "references": [],
+      "package": null,
+      "fixAvailable": false,
+      "evidence": [
+        {
+          "path": "app.apk!lib/libweak.so",
+          "line": 1,
+          "quote": "The file uses the C library and has no __stack_chk_fail.",
+          "verification": "reported"
+        }
+      ]
+    },
+    {
+      "id": "7d41d917ea1ea59fda7cd40a",
+      "fingerprint": "7d41d917ea1ea59fda7cd40aaf40e551b4b7dd8d3ad0a57ca870623c1b804d5f",
+      "category": "binary",
+      "source": "threatlint-binary",
+      "ruleId": "TL-BIN-ELF-RELRO",
+      "title": "Relocations are not read-only",
+      "severity": "MEDIUM",
+      "confidence": "PATTERN_MATCH",
+      "path": "app.apk!lib/libweak.so",
+      "line": 1,
+      "column": 1,
+      "snippet": "No RELRO: PT_GNU_RELRO is missing.",
+      "impact": "The table of function addresses stays writable, so a memory error can redirect a call.",
+      "recommendation": "Link with -z relro -z now.",
+      "cwe": [
+        "CWE-693"
+      ],
+      "references": [],
+      "package": null,
+      "fixAvailable": false,
+      "evidence": [
+        {
+          "path": "app.apk!lib/libweak.so",
+          "line": 1,
+          "quote": "No RELRO: PT_GNU_RELRO is missing.",
+          "verification": "reported"
+        }
+      ]
+    },
+    {
+      "id": "d4b6fcbc3901769b1153975a",
+      "fingerprint": "d4b6fcbc3901769b1153975a5700874e9fa5e9f552b16b051c4dbbc9ea0dd1e3",
+      "category": "binary",
+      "source": "threatlint-binary",
+      "ruleId": "TL-BIN-HTTP-ENDPOINT",
+      "title": "Plain http:// addresses are embedded",
+      "severity": "INFO",
+      "confidence": "PATTERN_MATCH",
+      "path": "app.apk!lib/libweak.so",
+      "line": 1,
+      "column": 1,
+      "snippet": "http://plain.example/a",
+      "impact": "1 different plain http:// address(es) are in the strings of this file; at most 20 are listed. What is sent to them is not encrypted.",
+      "recommendation": "Review each address and use https:// where the program really contacts it.",
+      "cwe": [
+        "CWE-319"
+      ],
+      "references": [],
+      "package": null,
+      "fixAvailable": false,
+      "evidence": [
+        {
+          "path": "app.apk!lib/libweak.so",
+          "line": 1,
+          "quote": "http://plain.example/a",
+          "verification": "reported"
+        }
+      ]
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "members": {
+      "listed": 1,
+      "analysed": 1,
+      "skipped": 0
+    },
+    "limits": {
+      "maxBytes": 104857600,
+      "maxMembers": 200,
+      "maxFindings": 2000
+    },
+    "findingLimitReached": false,
+    "limitations": []
+  },
+  "summary": {
+    "CRITICAL": 0,
+    "HIGH": 3,
+    "MEDIUM": 3,
+    "LOW": 0,
+    "INFO": 1,
+    "UNKNOWN": 0
+  },
+  "engine": {
+    "id": "threatlint-binary",
+    "version": "0.0.0"
+  }
+}

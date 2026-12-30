@@ -250,7 +250,7 @@ When the library has migration 0006, a decision about a finding (**TRUE POSITIVE
 - **Offline**, the pages show the last decisions that Threatlint read, with their time, or say that the decisions could not be read. Nothing can be decided.
 - **Decisions you made on this computer** without an organization stay here. They are never uploaded, and do not show while an organization is open. The same is true of decisions that an earlier version kept on this computer under an organization: they are no longer shown.
 
-Reasons and quoted evidence are stored like the reports, so every member can read them. Do not put secrets in them.
+Every member can read the reasons and quoted evidence, and the database does not encrypt them. Do not put secrets in them.
 
 ### Work on another member's report
 
@@ -330,7 +330,7 @@ Threatlint delivers each report in the background, also to an organization that 
 
 - the organization cannot be reached: they go out once it can be;
 - GitHub could not confirm that you are still a member: they go out once it does;
-- the organization is suspended, or its library or your own limit is full: they go out when that ends;
+- the organization is suspended, its library is full, or as much was published as is possible in a day: they go out when that ends;
 - you are a viewer now, or no longer in the organization: they go out only if you may write there again.
 
 With the organization open, the **Report library** and **Findings** also say so. If you sign out before a report is delivered, it goes out after you sign in again with the same GitHub account.
@@ -345,6 +345,7 @@ With an organization open, **Metrics** counts every report in its library, whoev
 
 - The page looks for changes every minute while you see it, and when you return to it. It reads the numbers again only when the library has changed.
 - When newer numbers cannot be read, the last complete ones stay, with their time. Without any, the page says why. It never shows a part of the numbers.
+- An organization with more than 500,000 findings is not counted yet: the page says so, instead of numbers. Its library, findings and decisions work as before.
 - **Export CSV** downloads the findings of the organization, whose name is in the file name.
 - The numbers use the organization's latest decisions. Without migration 0006 they use what each report says.
 - [Times found](reports.md#times-found) counts the reports of every member. Without migration 0007 it says **Not counted**, and the metrics for it are empty.
@@ -379,12 +380,12 @@ The numbers are kept in memory only. Threatlint drops them when you open another
 - If the library does not have migration 0011, the organization model cannot be used in the web app. Roles given there then open saved connections without a confirmation.
 - If the library does not have migration 0012, an administrator who is not confirmed can change connections and the model. Whoever breaks into the web app's server can also choose which organization Threatlint opens on a computer where you have not used it yet.
 - If the library does not have migration 0013, the web app shows the model services and the members, but all that an administrator can change there is this: remove a member, withdraw an invitation, disconnect the GitHub organization, end the organization model on the web, or delete the organization. Neither app then says in which one a change was made, or shows the connections that were removed.
+- If the library does not have migration 0014, the texts of the reports are not encrypted in its database, and an organization may keep 200 reports unless the library owner allows more. With it, there is no limit on their number, only on how much may be published in a day.
 - Scanners still use the keys and sign-ins of this computer, also while an organization is open, and so does a model of your own. Repositories do not: a review set reads them with the organization's connections only, and fails for a repository that none of them covers. The organization's saved connections for DefectDojo, SonarQube, Semgrep and ServiceNow are not used yet. A connection to a model service is used only as the organization model.
 - If the library does not have migration 0005, **Integrations** says so while an organization is open, and shows no connections.
 - **Findings** shows no tickets of an organization yet. **Issue management** and the ticket forms say so: neither the organization's trackers nor your own can be used there.
 - A source that is connected stays connected for up to 30 seconds after an administrator changes, turns off or removes its connection.
 - Two people or organizations on one computer that review the same DefectDojo or SonarQube finding at the same time each get their own review of it, one after the other.
-- Reports of an organization you created and then deleted keep counting toward your own limits. Only the library owner can make room for them.
 - Two Workbenches that use the same storage folder at the same time each remember the open organization. The one that saves last wins.
 
 ## Sign out

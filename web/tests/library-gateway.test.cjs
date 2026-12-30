@@ -18,7 +18,7 @@ const { createFileReportLibrary } = require('../lib/data/report-library-file.cjs
 const { ROLE_CLAIM } = require('../lib/rbac.cjs');
 const { createAuth0Fixture } = require('./helpers/auth0.cjs');
 const { startLibraryWorker } = require('./helpers/library-worker.cjs');
-const { publishedReport, files, finding } = require('./helpers/library-conformance.cjs');
+const { publishedReport, files, finding, bytesOf } = require('./helpers/library-conformance.cjs');
 const { boundPort } = require('./helpers/ports.cjs');
 
 const ACME = { slug: 'acme', name: 'Acme', auth0OrganizationId: 'org_Acme123' };
@@ -316,17 +316,17 @@ describe('Feature: the owner learns which of their reports were not published', 
     assert.deepEqual(other.body.unpublished, [], "never another member's refusals");
   });
 
-  it('Scenario: Given a member at the report quota when one of their reports is deleted then the next list publishes the waiting report and the notice clears', async t => {
+  it('Scenario: Given a member at their quota when one of their reports is deleted then the next list publishes the waiting report and the notice clears', async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'threatlint-library-quota-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const first = publishedReport({ title: 'First review' });
+    const second = publishedReport({ title: 'Second review' });
     const library = createFileReportLibrary({
       directory: path.join(root, 'library'),
-      quotas: { ownerReports: 1 },
+      quotas: { ownerBytes: bytesOf(second) },
     });
     const gateway = await startGateway(t, { library });
     const alice = await gateway.login('github|alice');
-    const first = publishedReport({ title: 'First review' });
-    const second = publishedReport({ title: 'Second review' });
     const worker = await gateway.run(alice);
     worker.publish(first, files());
     worker.publish(second, files());
@@ -337,7 +337,10 @@ describe('Feature: the owner learns which of their reports were not published', 
     );
     assert.equal(full.body.unpublished.length, 1);
     assert.equal(full.body.unpublished[0].id, second.id);
-    assert.match(full.body.unpublished[0].reason, /you already keep 1 report in the library/);
+    assert.match(
+      full.body.unpublished[0].reason,
+      /would take your reports past the .* one member may keep/,
+    );
     const removed = await gateway.call(`/api/library/reports/${first.id}`, {
       method: 'DELETE',
       cookie: alice.cookie,

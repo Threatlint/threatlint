@@ -76,6 +76,15 @@ In a report's findings, choose **Push findings…** to push several findings to 
 
 Findings are pushed one at a time, each through the same deduplicated creation as a single ticket. Each finding shows its result: created with its ticket ID, already pushed with the existing ticket, or failed with the reason. A finding already pushed to that tracker keeps its ticket and is not created again. If the tracker or your role refuses access, or the tracker rate-limits requests, pushing stops and the remaining findings are marked not pushed; fix the access, or wait for the rate limit to reset, and push them again. Pushing needs the same role as creating a ticket.
 
+### Send findings from a binary scan
+
+Every finished [binary scan](binary-analysis.md) is saved as a report automatically, so its findings can be sent in two ways, and each finding becomes its own ticket either way:
+
+- **From the scan page**, while the scan is still in its list: tick the findings under **Review code → Scan a binary**, choose an enabled tracker that creates tickets, and select **Send selected findings to the tracker**. The ticket has the file's name and SHA-256, the rule, severity, impact, recommendation and evidence.
+- **From the saved report**, at any later time: open the report **Binary analysis: \<file name>** in **Findings** and choose **Push findings…**, as above. A report holds the 500 most severe findings.
+
+Both ways use one deduplicated creation with one reference: the file's SHA-256 and the finding, not the scan or the report. A finding that has a ticket in a tracker keeps it whichever way you ask again, in either order, and scanning the same file again, under the same name or another one, does not open a second ticket. This holds for the report as your Workbench saved it; **Push findings…** from a copy of the report that another member got from the organization's library can open a second ticket. With no tracker connected, the scan page strongly recommends connecting one here.
+
 Use status sync to refresh Jira, Azure Boards, GitHub, and DefectDojo ticket records. A sync across all sources skips ServiceNow AVITs; pull them again instead. Check individual errors when an update is partial; a failed provider request does not erase existing records. Imports accept up to 100 IDs per request. Large status lists are paged.
 
 ### Recover an uncertain ticket creation
@@ -85,7 +94,7 @@ Threatlint deduplicates creation by connection, saved report, and finding. If a 
 If the request times out or confirmation fails, check the provider before creating another ticket:
 
 1. Look for the ticket ID in the error, if one was returned.
-2. Otherwise search the provider for `ThreatLint reference: <report-id>/<finding-id>`.
+2. Otherwise search the provider for `ThreatLint reference: <report-id>/<finding-id>`. For a finding from a binary scan, the report ID is `binary-` followed by the file's SHA-256 and the finding ID is the first 24 characters of the finding's fingerprint, also when the ticket was made from the saved report. Neither depends on the name the file was uploaded under. For such a finding the line ends with a random code of 32 characters, and only the ticket with the code of the uncertain creation is taken for its ticket: a ticket that somebody else wrote with the same reference stays a ticket of its own.
 3. Import that ticket with its exact stored reference to reconcile the pending operation.
 
 Threatlint blocks another create request while the first result is uncertain to avoid duplicate tickets.

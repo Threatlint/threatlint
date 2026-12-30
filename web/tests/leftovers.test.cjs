@@ -104,6 +104,7 @@ describe('Feature: a profile container removes what a killed process left', () =
       // It may hold work that exists nowhere else: only repository-copies.cjs, which looks, decides.
       'threatlint-aside-': 'repository-copies.cjs',
       // Without a state folder only, which a profile always has.
+      'threatlint-binary-scans-': 'binary-scan-filing.cjs',
       'threatlint-library-copy-': 'working-copies.cjs',
       'threatlint-scan-imports-': 'scan-import/jobs.cjs',
       'threatlint-scanner-reviews-': 'scanner-batch.cjs',

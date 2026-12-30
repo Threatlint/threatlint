@@ -259,6 +259,18 @@ HEADER = "-----BEGIN " + "PRIVATE KEY-----"
             f"{HEADER.replace('PRIVATE', 'RSA PRIVATE')}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n{PEM_BODY}",
             1,
         ),
+        (f"k = '{HEADER}\\nProc-Type: 4,ENCRYPTED\\nDEK-Info: AES-128-CBC,00\\n\\n{PEM_BODY}'", 1),
+        (f"KEY={HEADER} Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,00 {PEM_BODY}", 1),
+        (f"{HEADER}\nProc-Type: 4,ENCRYPTED{' ' * 180}\n{PEM_BODY}", 1),
+    ],
+    ids=[
+        "lines",
+        "escaped-line-end",
+        "concatenated",
+        "header-lines",
+        "escaped-header-lines",
+        "header-lines-on-one-line",
+        "long-header-line",
     ],
 )
 def test_given_a_header_with_a_key_body_when_scanned_then_the_header_line_is_reported(text, line):
@@ -274,8 +286,21 @@ def test_given_a_header_with_a_key_body_when_scanned_then_the_header_line_is_rep
         f"key: '{HEADER}\\nx',",
         f"const key = ['{HEADER}', ...body, '-----END PRIVATE KEY-----'];",
         f"{HEADER}\n\n\n\n\n{PEM_BODY}",
+        f"{HEADER}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n",
+        f"{HEADER}\nProc-Type: 4\nDEK-Info: 00\nProc-Type: 4\n{PEM_BODY}",
+        f"{HEADER}\nProc-Type: {'-' * 201}{PEM_BODY}",
+        f"{HEADER}\nComment: {PEM_BODY}",
     ],
-    ids=["form-placeholder", "stub-body", "header-in-array", "body-beyond-context"],
+    ids=[
+        "form-placeholder",
+        "stub-body",
+        "header-in-array",
+        "body-beyond-context",
+        "header-lines-without-a-body",
+        "a-third-header-line",
+        "body-beyond-a-header-line-of-200",
+        "another-header-line",
+    ],
 )
 def test_given_a_header_without_a_key_body_when_scanned_then_no_private_key_is_reported(text):
     assert "TL-SECRET-PRIVATE-KEY" not in _ids(scan_text(text, language="javascript"))

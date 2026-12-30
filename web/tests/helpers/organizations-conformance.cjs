@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * The contract of 0004 to 0013 as the desktop's clients meet it over HTTP, as one list of cases that
+ * The contract of 0004 to 0014 as the desktop's clients meet it over HTTP, as one list of cases that
  * runs against two projects: the one in memory (helpers/supabase-orgs-fake.cjs with
  * helpers/supabase-orgs-data-fake.cjs, helpers/supabase-orgs-decisions-fake.cjs,
  * helpers/supabase-orgs-github-fake.cjs, helpers/supabase-orgs-web-model-fake.cjs,
@@ -33,7 +33,7 @@
  *                             GitHub becomes ms older, as if that time had passed
  *   snapshot()                { <table>: '<rows> <digest>' } of every table there is, files included
  *   events()                  the audit trail, oldest first
- *   settings(changes), suspend(org, on), quotas(org, { reports, bytes }), age(ms, name)
+ *   settings(changes), suspend(org, on), quotas(org, { bytes }), age(ms, name)
  *                             what the project owner, or time, does
  *   stored(person, names)     the files are in Storage, one byte each, as person's uploads
  *   quietly(org, person, role)   sets a role without the rules of set_role
@@ -457,11 +457,11 @@ async function postgresSide(t) {
          SET suspended_at = CASE WHEN $2::boolean THEN now() END WHERE id = $1`,
         [org.id, on],
       ),
-    quotas: (org, { reports = null, bytes = null } = {}) =>
-      db.query(
-        'UPDATE threatlint_private.organizations SET report_quota = $2, byte_quota = $3 WHERE id = $1',
-        [org.id, reports, bytes],
-      ),
+    quotas: (org, { bytes = null } = {}) =>
+      db.query('UPDATE threatlint_private.organizations SET byte_quota = $2 WHERE id = $1', [
+        org.id,
+        bytes,
+      ]),
     age: (ms, name) => project.ageObjects(ms, name === undefined ? null : [name]),
     stored: (person, names) =>
       db.query(
@@ -1492,6 +1492,7 @@ given(
       ...[{ id: '' }, { id: 'x'.repeat(65) }, { severity: 'SEVERE' }, { confidence: 'SURE' }],
       ...[{ unverified: 'yes' }, { located: 1 }, { evidence: 'here' }, { title: {} }],
       { evidence: ['x'.repeat(140_000)] },
+      { evidence: JSON.parse('['.repeat(21) + ']'.repeat(21)) },
     ])
       refused(await send(args.p_report, [{ ...finding, ...change }]), 'library_invalid_report');
     refused(await send('text'), 'library_invalid_report');
@@ -1709,66 +1710,26 @@ given(
     const next = report('r-2');
     await octocat.upload(fileName(acme, next));
     const send = () => octocat.rpc('publish_report', publishArguments(acme, next, { md: MD }));
-    const defaults = {
-      ...{ person_report_quota: 2000, person_byte_quota: 2_147_483_648 },
-      person_history_rows: 1_000_000,
-    };
     const before = await side.counts();
     for (const [change, quota] of [
-      [() => side.settings({ person_report_quota: 1 }), 'ownerReports'],
-      [() => side.settings({ person_byte_quota: 500 }), 'ownerBytes'],
-      [() => side.settings({ person_history_rows: 5 }), 'ownerRows'],
-      [() => side.quotas(acme, { reports: 1 }), 'scopeReports'],
+      // A publish of this report takes some 60 KB of a day, and a person has a quarter of it.
+      [() => side.settings({ daily_upload_bytes: 400_000 }), 'ownerDay'],
       [() => side.quotas(acme, { bytes: 500 }), 'scopeBytes'],
     ]) {
       await change();
       refused(await send(), `library_quota_exceeded:${quota}`);
-      await side.settings(defaults);
+      await side.settings({ daily_upload_bytes: 21_474_836_480 });
       await side.quotas(acme, {});
     }
     assert.deepEqual(await side.counts(), before);
     // A full organization still takes a new version of what is there, and another one's room is its own.
-    await side.quotas(acme, { reports: 1 });
+    await side.quotas(acme, { bytes: 500 });
     assert.equal((await octocat.publish(acme, report('r-1'))).body.status, 'published');
     const beta = await create(alice, 'Beta');
     await join(side, alice, beta, OCTOCAT);
     assert.equal((await octocat.publish(beta, next)).body.status, 'published');
     await side.quotas(acme, {});
     assert.equal((await send()).body.status, 'published');
-  },
-);
-
-given(
-  'a person at their own report quota, when they leave organizations and delete one, then what they left with others, or only view there now, counts no more, and what an organization of their own holds always does',
-  async side => {
-    const { alice, acme, octocat } = await acmeWith(side);
-    await side.settings({ person_report_quota: 1 });
-    const over = async org =>
-      refused(await octocat.publish(org, report('r-9')), 'library_quota_exceeded:ownerReports');
-    await octocat.publish(acme, report('r-1'));
-    const mine = await create(octocat, 'Beta');
-    await over(mine);
-    // Their files there leave their upload cap too.
-    await side.settings({ person_byte_quota: MD.length });
-    deniedByStorage(await octocat.upload(fileName(mine, report('r-2'))));
-    // A viewer can delete nothing there either; as an analyst again, both count again.
-    const role = p_role =>
-      alice.ask('set_role', { p_org: acme.id, p_github_id: Number(OCTOCAT.githubId), p_role });
-    await role('viewer');
-    assert.equal((await octocat.upload(fileName(mine, report('r-2')))).status, 200);
-    await role('analyst');
-    await side.settings({ person_byte_quota: 2_147_483_648 });
-    await over(mine);
-    await octocat.ask('leave_organization', { p_org: acme.id });
-    assert.equal((await octocat.publish(mine, report('r-3'))).body.status, 'published');
-    await join(side, octocat, mine, ALICE_GITHUB, 'administrator');
-    const next = await create(octocat, 'Gamma');
-    await octocat.ask('leave_organization', { p_org: mine.id });
-    await over(next);
-    await alice.ask('delete_organization', { p_org: mine.id });
-    await over(next);
-    await side.settings({ person_report_quota: 2 });
-    assert.equal((await octocat.publish(next, report('r-4'))).body.status, 'published');
   },
 );
 
@@ -2054,7 +2015,7 @@ given(
 );
 
 given(
-  'the caps on files, by person, organization and day, when one is reached, then uploads are refused until there is room',
+  'the caps on files, by person and day, when one is reached, then uploads are refused until there is room',
   async side => {
     const { alice, acme, octocat } = await acmeWith(side);
     const kib = Buffer.alloc(1024, 'x');
@@ -2064,29 +2025,23 @@ given(
     deniedByStorage(await more(octocat));
     assert.equal((await more(alice)).status, 200, 'another person has their own room');
     await side.settings({ person_byte_quota: 2_147_483_648 });
-    await side.quotas(acme, { bytes: 960 });
-    deniedByStorage(await more(octocat));
-    await side.quotas(acme, {});
-    // The last quarter of the day's bytes is kept for organizations whose quotas the owner raised.
+    // The last quarter of the day's bytes is kept for organizations whose quota the owner raised.
     await side.settings({ daily_upload_bytes: 1300 });
     deniedByStorage(await more(octocat));
-    await side.quotas(acme, { reports: 201 });
+    await side.quotas(acme, { bytes: 500 * 1024 ** 2 + 1 });
     assert.equal((await more(octocat)).status, 200);
     await side.settings({ daily_upload_bytes: 1000 });
     deniedByStorage(await more(alice));
     // The day is counted in whole hours, so it is up to an hour longer.
     await side.age(90_100_000);
     assert.equal((await more(alice)).status, 200);
-    // By number: three files for each report of the quota, and 100 more.
-    await side.settings({ person_report_quota: 0, daily_upload_bytes: 21_474_836_480 });
+    // By number: a thousand files that nobody published.
+    await side.settings({ daily_upload_bytes: 21_474_836_480 });
     const bob = await join(side, alice, acme, BOB_GITHUB);
-    const names = Array.from({ length: 99 }, (_, n) => fileName(acme, report(`b-${n}`)));
+    const names = Array.from({ length: 999 }, (_, n) => fileName(acme, report(`b-${n}`)));
     await side.stored(BOB_GITHUB, names);
-    assert.equal((await bob.upload(fileName(acme, report('b-99')))).status, 200, 'the hundredth');
-    deniedByStorage(await bob.upload(fileName(acme, report('b-100'))));
-    await side.settings({ person_report_quota: 2000 });
-    await side.quotas(acme, { reports: 0 });
-    deniedByStorage(await bob.upload(fileName(acme, report('b-101'))));
+    assert.equal((await bob.upload(fileName(acme, report('b-999')))).status, 200, 'the thousandth');
+    deniedByStorage(await bob.upload(fileName(acme, report('b-1000'))));
   },
 );
 

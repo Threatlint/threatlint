@@ -49,6 +49,10 @@ const TOOLTIPS = {
     'Paste AVIT, SCTASK, and ISST numbers in any mix, separated by commas, spaces, semicolons, or new lines. Each SCTASK expands to the AVITs in its description; each ISST expands to the AVITs on its exact repository and branch; duplicates are reviewed once. There is no limit on how many numbers a list holds. Each list starts its own review set, and you can start another while sets run: when the most sets already run, it waits for its turn; a set keeps going if you leave the page and is shown again in Review sets when you return.',
   'evidence-coverage':
     'Share of findings that cite a file:line location. Higher means easier to fix.',
+  'binary-file':
+    'Choose one compiled binary of up to 100 MB: an ELF, PE or Mach-O file, or a ZIP-based package such as a JAR, APK or IPA. Threatlint reads it and never runs it. The binary is held in memory only while it is analysed and is never stored. The report and the findings are saved automatically.',
+  'binary-tracker':
+    'Tick findings and send them to a connected defect tracker. Each finding becomes its own ticket, and a finding already sent to that tracker keeps its ticket. Connect a tracker in Settings → Integrations.',
 };
 const ON_A_SERVER = {
   'open-repo':
@@ -71,6 +75,20 @@ const HELP_TOPICS = [
       'For a supported change, choose Review suggested change, inspect the before/after lines, then Apply this change & rescan. This edits your workspace.',
       'The first fix policy handles an exact Python DEBUG=True assignment only. Other recommendations remain advisory. Run your application tests before committing.',
       'Open Repository risk and Metrics. Historical observations remain visible; a missing finding in a partial scan does not prove remediation.',
+    ],
+  },
+  {
+    id: 'binary-scan',
+    title: 'Scan a compiled binary',
+    minutes: 2,
+    steps: [
+      'Open Review code and choose Scan a binary. No repository and no model are needed.',
+      'Drop one binary of up to 100 MB, or press Choose file: an ELF, PE or Mach-O file, or a ZIP-based package such as a JAR, APK or IPA.',
+      'Press Start analysis. Threatlint reads the file and never runs it. It keeps the binary in memory only while it is analysed and never stores it.',
+      'When the analysis ends, Threatlint saves the report and posts the findings by itself, for the organization that was open when the scan started. The status says where they went: press Open the report to read the saved report. If saving or posting failed, the status says why: press Retry.',
+      'Read the hardening table, then the findings, highest severity first. A finding is a lead: check its evidence. Read the coverage notes before you call a binary clean.',
+      'Download the result as PDF, SARIF or JSON. Each file is generated at that moment and not stored. The downloads stay until you remove the scan or the Workbench stops. Removing a scan keeps its saved report and its posted findings.',
+      'Tick the findings to track and press Send selected findings to the tracker. Critical, High and Medium are ticked for you. With no tracker connected, connect one in Settings → Integrations first.',
     ],
   },
   {

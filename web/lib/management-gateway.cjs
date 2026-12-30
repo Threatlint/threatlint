@@ -9,6 +9,8 @@ const { pickActivation } = require('./saved-sources.cjs');
 const { activationInput, activationAuth } = require('./connection-activation.cjs');
 const { resolveHandoff } = require('./scm-handoff.cjs');
 const { privateHostsAllowed } = require('./pinned-https.cjs');
+const { text } = require('./trackers/shared.cjs');
+const { SCAN_ID, FINDING_ID } = require('./binary-scan-ticket.cjs');
 
 /** The worker requests that read the organization's tracker connections (ticket triage, Metrics, MCP). */
 const TRACKER_REQUEST =
@@ -26,8 +28,10 @@ const WORKER_CALL_MS = 30_000;
 
 /** A bounded private call into the current user's isolated worker. The organization registry
  * stays at the gateway; source credentials enter only the requesting member's runtime. A body may be an
- * async function: it is asked once the worker runs, as a start may take long. */
-async function workerCall(workers, user, pathname, body) {
+ * async function: it is asked once the worker runs, as a start may take long. `refusals` are the statuses
+ * of the worker whose own sentence the caller gets, for a refusal that reads as the desktop app's does: the
+ * worker serves this person alone, and the sentence goes to nobody else. */
+async function workerCall(workers, user, pathname, body, { refusals = [] } = {}) {
   const lease = await workers.acquire(user);
   // Only runningOnly() answers null.
   if (!lease) return null;
@@ -73,6 +77,20 @@ async function workerCall(workers, user, pathname, body) {
             finish(new HttpError('Your profile could not be reached', 502)),
           );
           response.on('end', () => {
+            if (refusals.includes(response.statusCode)) {
+              let said = '';
+              try {
+                said = text(JSON.parse(Buffer.concat(chunks).toString('utf8'))?.error, 200).trim();
+              } catch {
+                /* the fixed sentence below */
+              }
+              return finish(
+                new HttpError(
+                  said || 'Your profile could not complete this action',
+                  response.statusCode,
+                ),
+              );
+            }
             if (response.statusCode === 404)
               return finish(new HttpError('Report not found in your profile', 404));
             if (response.statusCode < 200 || response.statusCode >= 300)
@@ -165,6 +183,23 @@ function registerGatewayManagement(
         workers,
         userForRequest(req),
         `/internal/management/report/${encodeURIComponent(id)}`,
+      );
+    },
+    // One finding of a binary analysis, which only the person's worker keeps, and only in its memory.
+    resolveBinaryFinding: (req, scanId, findingId) => {
+      if (
+        typeof scanId !== 'string' ||
+        !SCAN_ID.test(scanId) ||
+        typeof findingId !== 'string' ||
+        !FINDING_ID.test(findingId)
+      )
+        throw new HttpError('Binary analysis not found', 404);
+      return workerCall(
+        workers,
+        userForRequest(req),
+        `/internal/management/binary-scan/${encodeURIComponent(scanId)}/finding/${encodeURIComponent(findingId)}`,
+        undefined,
+        { refusals: [404, 409] },
       );
     },
     // The activation input (connection-activation.cjs): a PAT row's own token or a minted one, never a

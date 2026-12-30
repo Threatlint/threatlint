@@ -134,6 +134,7 @@ const WHILE_SUSPENDED = [
   // Ending work.
   'POST /api/scan-import/:id/cancel',
   'POST /api/security-scanner/scans/:id/cancel',
+  'POST /api/binary-scans/:id/cancel',
   'POST /api/detect-xshell/scans/:id/cancel',
   'POST /api/detect-2shell/scans/:id/cancel',
   'POST /api/runtime/scans/:id/cancel',
@@ -145,6 +146,7 @@ const WHILE_SUSPENDED = [
   'DELETE /api/session/:id/files',
   'DELETE /api/library/reports/:id',
   'DELETE /api/design-inputs/:id',
+  'DELETE /api/binary-scans/:id',
   'DELETE /api/sidekick/loadouts/:name',
   'DELETE /api/sidekick/runs/:id',
   'DELETE /api/issue-trackers/:id/settings',

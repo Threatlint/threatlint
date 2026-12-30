@@ -21,6 +21,7 @@ const model = require('../lib/data/library-model.cjs');
 const {
   runLibraryConformance,
   publishedReport,
+  bytesOf,
   files,
   ACME,
   ALICE,
@@ -113,10 +114,11 @@ describe('Feature: the gateway database on PostgreSQL', { skip: SKIP }, () => {
     assert.equal((await db.query('SELECT count(*) AS n FROM documents', [])).rows[0].n, '0');
   });
 
-  it('Scenario: Given a library one report short of its quota when two members publish at the same moment then the scope lock lets exactly one in', async t => {
+  it('Scenario: Given a library with room for one more report when two members publish at the same moment then the scope lock lets exactly one in', async t => {
     const { db } = await schemaDatabase(t);
     await db.migrate();
-    const library = createPgReportLibrary({ db, quotas: { scopeReports: 2 } });
+    const scopeBytes = Math.floor(2.5 * bytesOf(publishedReport()));
+    const library = createPgReportLibrary({ db, quotas: { scopeBytes } });
     await library.upsert(ACME, ALICE, publishedReport(), files());
     const outcomes = await Promise.allSettled([
       library.upsert(ACME, ALICE, publishedReport(), files()),
@@ -125,7 +127,7 @@ describe('Feature: the gateway database on PostgreSQL', { skip: SKIP }, () => {
     assert.deepEqual(outcomes.map(outcome => outcome.status).sort(), ['fulfilled', 'rejected']);
     const refused = outcomes.find(outcome => outcome.status === 'rejected').reason;
     assert.equal(refused.code, 'library_quota_exceeded');
-    assert.equal(refused.quota, 'scopeReports');
+    assert.equal(refused.quota, 'scopeBytes');
     assert.equal((await library.list(ACME, ALICE.id, NO_REPORT_FILTERS)).total, 2);
   });
 

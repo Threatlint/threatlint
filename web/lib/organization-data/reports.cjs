@@ -94,28 +94,16 @@ function ownerIdOf(row) {
 /** The organization in a sentence: "Acme", or "this organization" when its name is not known. */
 const nameOf = place => model.line(place.name, 80) || 'this organization';
 
-/** Only the library's owner can free the reports that went with an organization its creator deleted. */
-const OWN_REMEDY =
-  'Delete reports you no longer need. Those of organizations you created and deleted keep counting.';
+/** What is left since migration 0014. A project without it has others, which quotaRejection words as one. */
 const QUOTA_TEXTS = Object.freeze({
-  ownerReports: () =>
-    `you already keep the most reports one person may have in all organizations together. ${OWN_REMEDY}`,
-  ownerBytes: () =>
-    `it would take your reports past the space one person may use in all organizations together. ${OWN_REMEDY}`,
-  ownerFindings: () =>
-    `it would take your reports past the most findings one person may keep in all organizations together. ${OWN_REMEDY}`,
-  scopeReports: name =>
-    `the library of ${name} already holds the most reports it may keep. Delete reports that are no longer needed.`,
+  ownerDay: () =>
+    'it would be more than one person may publish in a day, in all organizations together. Threatlint tries again later.',
+  libraryDay: name =>
+    `the library of ${name} has taken as much as it may in a day. Threatlint tries again later.`,
   scopeBytes: name =>
     `it would take the library of ${name} past the space it may use. Delete reports that are no longer needed.`,
-  scopeFindings: name =>
-    `it would take the library of ${name} past the most findings it may keep. Delete reports that are no longer needed.`,
-  ownerRows: () =>
-    'the library already keeps too many versions of reports for you. Ask the library owner. Threatlint tries again later.',
-  scopeRows: name =>
-    `the library already keeps too many versions of reports for ${name}. Ask the library owner. Threatlint tries again later.`,
   storage: name =>
-    `${name}'s storage refused its files. Its space, or yours, is probably used up. Delete reports that are no longer needed; Threatlint tries again later.`,
+    `${name}'s storage refused its files. Probably as much was published as is possible in a day. Threatlint tries again later.`,
 });
 
 function quotaRejection(place, quota) {

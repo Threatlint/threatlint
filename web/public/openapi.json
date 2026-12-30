@@ -61,6 +61,9 @@
       "name": "Security scanner"
     },
     {
+      "name": "Binary analysis"
+    },
+    {
       "name": "Shell exposure detection"
     },
     {
@@ -6407,6 +6410,1188 @@
           },
           "507": {
             "description": "The files of the workspace are away, and there is no room for them. `disk_full`: too little disk space is free. `storage_full`: on a server that people share, your storage there is full."
+          }
+        }
+      }
+    },
+    "/api/binary-scans": {
+      "post": {
+        "operationId": "postBinaryScans",
+        "tags": [
+          "Binary analysis"
+        ],
+        "summary": "Uploads one compiled binary and starts its analysis.",
+        "description": "Send the binary itself as the request body, as it is, with `Content-Type: application/octet-stream` and its size in `Content-Length`; the name and the organization go in the query string. Or send `multipart/form-data` with one file part, whose file name is used, and `organization` as a text field. JSON with base64 content is not accepted. ELF, PE, Mach-O and ZIP-based files (zip, jar, war, apk, ipa, nupkg, whl) of at most 100 MB are analysed. The format is detected from the content, not the name.\n\nThe binary is read only, never run, and never stored. It is held in memory once, only while it waits and is analysed, is never written to disk, and is destroyed when the analysis ends, however it ends: the memory that held it is overwritten with zeros. An upload that is refused or does not arrive whole is overwritten too. One binary is analysed at a time and one more may wait; a further upload is refused before its body is read.\n\nAn analysis that finishes (`completed` or `partial`) saves its report in the report library, for the organization it was started in when the Workbench has one open (`saved.shared`), and posts its findings to the findings history. No request is needed for that. The analysis is `running` until both were tried; then it has `saved` or `saveError`, and `posted` or `postError`.\n\nWhat the headers of an upload say against it is answered before its body is read, and so is a start that is not allowed, for a body sent as `application/octet-stream`. On the hosted web app the web server must pass the body on as it arrives; a server that is not set up for that refuses the upload.",
+        "x-permission": "review",
+        "parameters": [
+          {
+            "name": "filename",
+            "in": "query",
+            "description": "The binary's file name, for a body sent as `application/octet-stream`. It is used as a label only: its last path part, with unusual characters replaced. Without it the name is `binary`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "organization",
+            "in": "query",
+            "description": "Id of the organization open in the Workbench, or `none` when none is open. Required once this computer is signed in to a team library that has organizations; otherwise leave it out. In a `multipart/form-data` upload the `organization` field is used instead when it is there.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "The bytes of the binary, at most 100 MB (104,857,600 bytes)."
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The binary, as the one file part, at most 100 MB."
+                  },
+                  "organization": {
+                    "type": "string",
+                    "description": "Id of the organization open in the Workbench, or `none` when none is open. Required once this computer is signed in to a team library that has organizations; otherwise leave it out."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "202 with `id`. Poll `GET /api/binary-scans/:id`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The binary is empty, the upload was interrupted before all of it arrived, or a `multipart/form-data` body does not hold one file part."
+          },
+          "409": {
+            "description": "`organization_changed`: `organization` is missing or is not the one that is open. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended, so nothing new can start there."
+          },
+          "411": {
+            "description": "`Content-Length` is missing or the body is sent in chunks. The size must be stated."
+          },
+          "413": {
+            "description": "The binary is over 100 MB."
+          },
+          "415": {
+            "description": "The content type is neither `application/octet-stream` nor `multipart/form-data`, or the body is compressed. JSON is answered so too."
+          },
+          "429": {
+            "description": "A binary is being analysed and one more is waiting. Answered before the body is read."
+          },
+          "503": {
+            "description": "The Workbench is closing. `upload_not_streamed`: on the hosted web app, the web server in front of it is not set up to pass a binary on without keeping it in a file, so the upload was refused before a Workbench got it."
+          }
+        }
+      },
+      "get": {
+        "operationId": "getBinaryScans",
+        "tags": [
+          "Binary analysis"
+        ],
+        "summary": "Lists the binary analyses still in memory, newest first.",
+        "description": "The records of the last 25 are kept, in memory only; a saved report and posted findings do not depend on them. The findings are not in the list.",
+        "x-permission": "read",
+        "responses": {
+          "200": {
+            "description": "An array with `id`, `status`, `startedAt`, `endedAt`, `subject`, `summary` (counts by severity), `upload` and `error` on failure. An analysis that finished also has `saved` or `saveError`, and `posted` or `postError`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "running",
+                          "completed",
+                          "partial",
+                          "failed",
+                          "cancelled"
+                        ]
+                      },
+                      "startedAt": {
+                        "type": "number"
+                      },
+                      "endedAt": {
+                        "type": "number"
+                      },
+                      "subject": {
+                        "type": "object",
+                        "description": "The uploaded file. Before the analysis ends only `name` and `bytes` are known.",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "description": "Display name, made from the file name."
+                          },
+                          "sha256": {
+                            "type": "string"
+                          },
+                          "bytes": {
+                            "type": "integer"
+                          },
+                          "format": {
+                            "type": "string",
+                            "enum": [
+                              "elf",
+                              "pe",
+                              "macho",
+                              "macho-fat",
+                              "zip"
+                            ]
+                          },
+                          "architecture": {
+                            "type": "string"
+                          },
+                          "bits": {
+                            "type": "integer"
+                          },
+                          "kind": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "summary": {
+                        "type": "object",
+                        "properties": {
+                          "CRITICAL": {
+                            "type": "integer"
+                          },
+                          "HIGH": {
+                            "type": "integer"
+                          },
+                          "MEDIUM": {
+                            "type": "integer"
+                          },
+                          "LOW": {
+                            "type": "integer"
+                          },
+                          "INFO": {
+                            "type": "integer"
+                          },
+                          "UNKNOWN": {
+                            "type": "integer"
+                          }
+                        }
+                      },
+                      "upload": {
+                        "type": "object",
+                        "description": "Present once the analysis has ended: the memory that held the uploaded bytes was overwritten with zeros then.",
+                        "properties": {
+                          "destroyed": {
+                            "type": "boolean"
+                          },
+                          "at": {
+                            "type": "number"
+                          }
+                        }
+                      },
+                      "error": {
+                        "type": "string"
+                      },
+                      "saved": {
+                        "type": "object",
+                        "description": "The report of the analysis in the report library, saved without being asked for when the analysis ended.",
+                        "properties": {
+                          "reportId": {
+                            "type": "string",
+                            "description": "Id of the saved report."
+                          },
+                          "at": {
+                            "type": "number"
+                          },
+                          "shared": {
+                            "type": "boolean",
+                            "description": "Whether the report was saved for an organization, whose library gives it to the members as it gives them every report. `false` for a person's own work, and always in a Workbench of the hosted web app, where the web app's own library decides who gets a report. It does not say that a member has received the report yet."
+                          },
+                          "organization": {
+                            "type": "string",
+                            "description": "The name of that organization. Only when `shared` is true and the Workbench knows the name."
+                          }
+                        }
+                      },
+                      "posted": {
+                        "type": "object",
+                        "description": "The findings of the analysis in the findings history, posted without being asked for when the analysis ended.",
+                        "properties": {
+                          "findings": {
+                            "type": "integer",
+                            "description": "How many findings were posted."
+                          },
+                          "at": {
+                            "type": "number"
+                          }
+                        }
+                      },
+                      "saveError": {
+                        "type": "string",
+                        "description": "Why the report could not be saved, as a plain sentence. The analysis and its result are not affected. `POST /api/binary-scans/:id/retry` tries again."
+                      },
+                      "postError": {
+                        "type": "string",
+                        "description": "Why the findings could not be posted, as a plain sentence. The analysis and its result are not affected. `POST /api/binary-scans/:id/retry` tries again."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/binary-scans/{id}": {
+      "get": {
+        "operationId": "getBinaryScansId",
+        "tags": [
+          "Binary analysis"
+        ],
+        "summary": "Returns one binary analysis with its result.",
+        "description": "Poll it until `status` is no longer `running`. A running analysis is answered without `result`, also while its report is saved and its findings are posted: the status is still `running` then, so `result`, `saved`, `posted`, `saveError` and `postError` are final when it changes. Every text in `result` comes from the binary: show it as text only.",
+        "x-permission": "read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Analysis id returned when the analysis started.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The fields of the list, and `result` once the analysis has finished: the hardening checks, the components, the findings and the coverage. `completed` and `partial` both have a result; `partial` means a part was left out, and `result.coverage.limitations` says which. `failed` and `cancelled` are the other end states, with `error`, without a result and with nothing saved or posted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "completed",
+                        "partial",
+                        "failed",
+                        "cancelled"
+                      ]
+                    },
+                    "startedAt": {
+                      "type": "number"
+                    },
+                    "endedAt": {
+                      "type": "number"
+                    },
+                    "subject": {
+                      "type": "object",
+                      "description": "The uploaded file. Before the analysis ends only `name` and `bytes` are known.",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "description": "Display name, made from the file name."
+                        },
+                        "sha256": {
+                          "type": "string"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        },
+                        "format": {
+                          "type": "string",
+                          "enum": [
+                            "elf",
+                            "pe",
+                            "macho",
+                            "macho-fat",
+                            "zip"
+                          ]
+                        },
+                        "architecture": {
+                          "type": "string"
+                        },
+                        "bits": {
+                          "type": "integer"
+                        },
+                        "kind": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "summary": {
+                      "type": "object",
+                      "properties": {
+                        "CRITICAL": {
+                          "type": "integer"
+                        },
+                        "HIGH": {
+                          "type": "integer"
+                        },
+                        "MEDIUM": {
+                          "type": "integer"
+                        },
+                        "LOW": {
+                          "type": "integer"
+                        },
+                        "INFO": {
+                          "type": "integer"
+                        },
+                        "UNKNOWN": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "upload": {
+                      "type": "object",
+                      "description": "Present once the analysis has ended: the memory that held the uploaded bytes was overwritten with zeros then.",
+                      "properties": {
+                        "destroyed": {
+                          "type": "boolean"
+                        },
+                        "at": {
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "result": {
+                      "type": "object",
+                      "description": "Present once the analysis has finished as `completed` or `partial`.",
+                      "properties": {
+                        "schemaVersion": {
+                          "type": "integer"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "binary-scan"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "completed",
+                            "partial"
+                          ]
+                        },
+                        "observedAt": {
+                          "type": "string"
+                        },
+                        "subject": {
+                          "type": "object",
+                          "description": "The uploaded file. Before the analysis ends only `name` and `bytes` are known.",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "description": "Display name, made from the file name."
+                            },
+                            "sha256": {
+                              "type": "string"
+                            },
+                            "bytes": {
+                              "type": "integer"
+                            },
+                            "format": {
+                              "type": "string",
+                              "enum": [
+                                "elf",
+                                "pe",
+                                "macho",
+                                "macho-fat",
+                                "zip"
+                              ]
+                            },
+                            "architecture": {
+                              "type": "string"
+                            },
+                            "bits": {
+                              "type": "integer"
+                            },
+                            "kind": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "hardening": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "check": {
+                                "type": "string"
+                              },
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "pass",
+                                  "fail",
+                                  "not_applicable",
+                                  "unknown"
+                                ]
+                              },
+                              "detail": {
+                                "type": "string"
+                              },
+                              "path": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "components": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              },
+                              "path": {
+                                "type": "string"
+                              },
+                              "evidence": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "findings": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "description": "The first 24 characters of `fingerprint`."
+                              },
+                              "fingerprint": {
+                                "type": "string",
+                                "description": "SHA-256 over the rule, the place inside the binary (empty for the uploaded file itself, otherwise the member or slice path) and the name of the component. The name of the upload is not part of it: the same bytes under another name give the same fingerprints."
+                              },
+                              "ruleId": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "severity": {
+                                "type": "string",
+                                "enum": [
+                                  "CRITICAL",
+                                  "HIGH",
+                                  "MEDIUM",
+                                  "LOW",
+                                  "INFO",
+                                  "UNKNOWN"
+                                ]
+                              },
+                              "category": {
+                                "type": "string"
+                              },
+                              "source": {
+                                "type": "string"
+                              },
+                              "confidence": {
+                                "type": "string",
+                                "description": "`PATTERN_MATCH` for every finding. The saved report and the PDF state Confirmed or Plausible for each finding instead."
+                              },
+                              "path": {
+                                "type": "string",
+                                "description": "The file name, or `name!member` inside an archive. This is what is shown; the fingerprint has the place inside the binary only."
+                              },
+                              "snippet": {
+                                "type": "string"
+                              },
+                              "impact": {
+                                "type": "string"
+                              },
+                              "recommendation": {
+                                "type": "string"
+                              },
+                              "cwe": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "coverage": {
+                          "type": "object",
+                          "properties": {
+                            "status": {
+                              "type": "string",
+                              "description": "`complete` or `partial`. Members of an archive that are no ELF, PE or Mach-O file do not make it partial."
+                            },
+                            "members": {
+                              "type": "object",
+                              "properties": {
+                                "listed": {
+                                  "type": "integer"
+                                },
+                                "analysed": {
+                                  "type": "integer"
+                                },
+                                "skipped": {
+                                  "type": "integer"
+                                }
+                              }
+                            },
+                            "limits": {
+                              "type": "object"
+                            },
+                            "findingLimitReached": {
+                              "type": "boolean"
+                            },
+                            "limitations": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "summary": {
+                          "type": "object",
+                          "properties": {
+                            "CRITICAL": {
+                              "type": "integer"
+                            },
+                            "HIGH": {
+                              "type": "integer"
+                            },
+                            "MEDIUM": {
+                              "type": "integer"
+                            },
+                            "LOW": {
+                              "type": "integer"
+                            },
+                            "INFO": {
+                              "type": "integer"
+                            },
+                            "UNKNOWN": {
+                              "type": "integer"
+                            }
+                          }
+                        },
+                        "engine": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "version": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "saved": {
+                      "type": "object",
+                      "description": "The report of the analysis in the report library, saved without being asked for when the analysis ended.",
+                      "properties": {
+                        "reportId": {
+                          "type": "string",
+                          "description": "Id of the saved report."
+                        },
+                        "at": {
+                          "type": "number"
+                        },
+                        "shared": {
+                          "type": "boolean",
+                          "description": "Whether the report was saved for an organization, whose library gives it to the members as it gives them every report. `false` for a person's own work, and always in a Workbench of the hosted web app, where the web app's own library decides who gets a report. It does not say that a member has received the report yet."
+                        },
+                        "organization": {
+                          "type": "string",
+                          "description": "The name of that organization. Only when `shared` is true and the Workbench knows the name."
+                        }
+                      }
+                    },
+                    "posted": {
+                      "type": "object",
+                      "description": "The findings of the analysis in the findings history, posted without being asked for when the analysis ended.",
+                      "properties": {
+                        "findings": {
+                          "type": "integer",
+                          "description": "How many findings were posted."
+                        },
+                        "at": {
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "saveError": {
+                      "type": "string",
+                      "description": "Why the report could not be saved, as a plain sentence. The analysis and its result are not affected. `POST /api/binary-scans/:id/retry` tries again."
+                    },
+                    "postError": {
+                      "type": "string",
+                      "description": "Why the findings could not be posted, as a plain sentence. The analysis and its result are not affected. `POST /api/binary-scans/:id/retry` tries again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The analysis is unknown, removed or no longer retained."
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteBinaryScansId",
+        "tags": [
+          "Binary analysis"
+        ],
+        "summary": "Removes one binary analysis from the list now.",
+        "description": "Only the record in memory goes, with its result. The saved report and the posted findings stay. A running analysis must be cancelled first.",
+        "x-permission": "review",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Analysis id returned when the analysis started.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`ok: true`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The analysis is unknown, removed or no longer retained."
+          },
+          "409": {
+            "description": "The analysis is still running."
+          }
+        }
+      }
+    },
+    "/api/binary-scans/{id}/cancel": {
+      "post": {
+        "operationId": "postBinaryScansIdCancel",
+        "tags": [
+          "Binary analysis"
+        ],
+        "summary": "Stops a running binary analysis.",
+        "description": "The uploaded binary is destroyed as soon as the analysis has stopped: the memory that held it is overwritten with zeros. It has no effect on an analysis that has ended.",
+        "x-permission": "review",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Analysis id returned when the analysis started.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`ok: true`. The analysis then ends with `status` `cancelled`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The analysis is unknown, removed or no longer retained."
+          }
+        }
+      }
+    },
+    "/api/binary-scans/{id}/retry": {
+      "post": {
+        "operationId": "postBinaryScansIdRetry",
+        "tags": [
+          "Binary analysis"
+        ],
+        "summary": "Repeats what could not be kept of a finished binary analysis.",
+        "description": "An analysis that ends saves its report and posts its findings itself; no request is needed for that. This repeats only a step that failed: saving the report when `saved` is missing, posting the findings when `posted` is missing. A step that succeeded is not done again, so a second call saves no second report. It is for the organization the analysis was started in, and needs what starting an analysis needs.",
+        "x-permission": "review",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Analysis id returned when the analysis started.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "organization": {
+                    "type": "string",
+                    "description": "Id of the organization open in the Workbench, or `none` when none is open, as for starting an analysis. The request is refused when another one is open."
+                  }
+                }
+              },
+              "example": {
+                "organization": "org_EXAMPLE"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The analysis without its `result`: `saved` and `posted`, or `saveError` and `postError` for a step that failed again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "saved": {
+                      "type": "object",
+                      "description": "The report of the analysis in the report library, saved without being asked for when the analysis ended.",
+                      "properties": {
+                        "reportId": {
+                          "type": "string",
+                          "description": "Id of the saved report."
+                        },
+                        "at": {
+                          "type": "number"
+                        },
+                        "shared": {
+                          "type": "boolean",
+                          "description": "Whether the report was saved for an organization, whose library gives it to the members as it gives them every report. `false` for a person's own work, and always in a Workbench of the hosted web app, where the web app's own library decides who gets a report. It does not say that a member has received the report yet."
+                        },
+                        "organization": {
+                          "type": "string",
+                          "description": "The name of that organization. Only when `shared` is true and the Workbench knows the name."
+                        }
+                      }
+                    },
+                    "posted": {
+                      "type": "object",
+                      "description": "The findings of the analysis in the findings history, posted without being asked for when the analysis ended.",
+                      "properties": {
+                        "findings": {
+                          "type": "integer",
+                          "description": "How many findings were posted."
+                        },
+                        "at": {
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "saveError": {
+                      "type": "string",
+                      "description": "Why the report could not be saved, as a plain sentence. The analysis and its result are not affected. `POST /api/binary-scans/:id/retry` tries again."
+                    },
+                    "postError": {
+                      "type": "string",
+                      "description": "Why the findings could not be posted, as a plain sentence. The analysis and its result are not affected. `POST /api/binary-scans/:id/retry` tries again."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The analysis is unknown, removed or no longer retained."
+          },
+          "409": {
+            "description": "The analysis is still running, or it ended without a result. `organization_changed`, `paused` or `suspended`, as for starting an analysis."
+          },
+          "503": {
+            "description": "The Workbench is closing."
+          }
+        }
+      }
+    },
+    "/api/binary-scans/{id}/export": {
+      "get": {
+        "operationId": "getBinaryScansIdExport",
+        "tags": [
+          "Binary analysis"
+        ],
+        "summary": "Downloads the results of one finished binary analysis.",
+        "description": "The file is made at that moment, from the result in memory, and is not stored. A download whose client has gone before it was made is stopped. The file name is `threatlint-binary-` plus the first 12 characters of the SHA-256, never the uploaded name. The saved report of the analysis is another thing: read it from the report library with `saved.reportId`.",
+        "x-permission": "read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Analysis id returned when the analysis started.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "`json` (default), `sarif` or `pdf`.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "sarif",
+                "pdf"
+              ],
+              "default": "json"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A file download: `application/json` (the `result`), `application/sarif+json` (SARIF 2.1.0) or `application/pdf`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "Present once the analysis has finished as `completed` or `partial`.",
+                  "properties": {
+                    "schemaVersion": {
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "binary-scan"
+                      ]
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "completed",
+                        "partial"
+                      ]
+                    },
+                    "observedAt": {
+                      "type": "string"
+                    },
+                    "subject": {
+                      "type": "object",
+                      "description": "The uploaded file. Before the analysis ends only `name` and `bytes` are known.",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "description": "Display name, made from the file name."
+                        },
+                        "sha256": {
+                          "type": "string"
+                        },
+                        "bytes": {
+                          "type": "integer"
+                        },
+                        "format": {
+                          "type": "string",
+                          "enum": [
+                            "elf",
+                            "pe",
+                            "macho",
+                            "macho-fat",
+                            "zip"
+                          ]
+                        },
+                        "architecture": {
+                          "type": "string"
+                        },
+                        "bits": {
+                          "type": "integer"
+                        },
+                        "kind": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "hardening": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "check": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "pass",
+                              "fail",
+                              "not_applicable",
+                              "unknown"
+                            ]
+                          },
+                          "detail": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "components": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "evidence": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "findings": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "description": "The first 24 characters of `fingerprint`."
+                          },
+                          "fingerprint": {
+                            "type": "string",
+                            "description": "SHA-256 over the rule, the place inside the binary (empty for the uploaded file itself, otherwise the member or slice path) and the name of the component. The name of the upload is not part of it: the same bytes under another name give the same fingerprints."
+                          },
+                          "ruleId": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "severity": {
+                            "type": "string",
+                            "enum": [
+                              "CRITICAL",
+                              "HIGH",
+                              "MEDIUM",
+                              "LOW",
+                              "INFO",
+                              "UNKNOWN"
+                            ]
+                          },
+                          "category": {
+                            "type": "string"
+                          },
+                          "source": {
+                            "type": "string"
+                          },
+                          "confidence": {
+                            "type": "string",
+                            "description": "`PATTERN_MATCH` for every finding. The saved report and the PDF state Confirmed or Plausible for each finding instead."
+                          },
+                          "path": {
+                            "type": "string",
+                            "description": "The file name, or `name!member` inside an archive. This is what is shown; the fingerprint has the place inside the binary only."
+                          },
+                          "snippet": {
+                            "type": "string"
+                          },
+                          "impact": {
+                            "type": "string"
+                          },
+                          "recommendation": {
+                            "type": "string"
+                          },
+                          "cwe": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "coverage": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "description": "`complete` or `partial`. Members of an archive that are no ELF, PE or Mach-O file do not make it partial."
+                        },
+                        "members": {
+                          "type": "object",
+                          "properties": {
+                            "listed": {
+                              "type": "integer"
+                            },
+                            "analysed": {
+                              "type": "integer"
+                            },
+                            "skipped": {
+                              "type": "integer"
+                            }
+                          }
+                        },
+                        "limits": {
+                          "type": "object"
+                        },
+                        "findingLimitReached": {
+                          "type": "boolean"
+                        },
+                        "limitations": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "summary": {
+                      "type": "object",
+                      "properties": {
+                        "CRITICAL": {
+                          "type": "integer"
+                        },
+                        "HIGH": {
+                          "type": "integer"
+                        },
+                        "MEDIUM": {
+                          "type": "integer"
+                        },
+                        "LOW": {
+                          "type": "integer"
+                        },
+                        "INFO": {
+                          "type": "integer"
+                        },
+                        "UNKNOWN": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "engine": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "application/sarif+json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`format` is not `json`, `sarif` or `pdf`."
+          },
+          "404": {
+            "description": "The analysis is unknown, removed or no longer retained."
+          },
+          "409": {
+            "description": "The analysis is still running, or it ended without a result."
+          },
+          "429": {
+            "description": "Too many downloads are being made."
+          },
+          "500": {
+            "description": "The download could not be made."
+          },
+          "503": {
+            "description": "The Workbench is closing."
           }
         }
       }
@@ -13250,7 +14435,7 @@
             }
           },
           "409": {
-            "description": "`organization_changed`: `organization` is not what is open."
+            "description": "`organization_changed`: `organization` is not what is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet."
           },
           "503": {
             "description": "`needs_connection`: the open organization cannot be read now."
@@ -13494,7 +14679,7 @@
             "description": "A source is unknown."
           },
           "409": {
-            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open."
+            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet."
           },
           "503": {
             "description": "`needs_connection`: the open organization cannot be read now."
@@ -13785,7 +14970,7 @@
             "description": "The metric, a dimension or a source is unknown."
           },
           "409": {
-            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open."
+            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet."
           },
           "503": {
             "description": "`needs_connection`: the open organization cannot be read now."
@@ -13832,7 +15017,7 @@
             "description": "A source is unknown."
           },
           "409": {
-            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open."
+            "description": "`organization_changed`: `organization` is not what is open. `not_yet_available`: a chosen source cannot be counted while an organization is open. `too_many_findings`: the organization has more than 500,000 findings, which cannot be counted yet."
           },
           "503": {
             "description": "`needs_connection`: the open organization cannot be read now."
@@ -24654,7 +25839,7 @@
         "x-permission": "read",
         "responses": {
           "200": {
-            "description": "`findings` (each with `id`, `connectionId`, `provider`, `externalId`, `title`, `state`, `url`, `severity`, `disposition` and `updatedAt`, and `reportId` and `findingId` for a ticket made from a report) and `connections`.",
+            "description": "`findings` (each with `id`, `connectionId`, `provider`, `externalId`, `title`, `state`, `url`, `severity`, `disposition` and `updatedAt`, and `reportId` and `findingId` for a ticket made from a report or from a binary analysis) and `connections`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -24725,11 +25910,11 @@
                           },
                           "reportId": {
                             "type": "string",
-                            "description": "Only for a ticket made from a report."
+                            "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is `binary-` and the SHA-256 of the binary, also when the ticket was made from the saved report of the analysis."
                           },
                           "findingId": {
                             "type": "string",
-                            "description": "Only for a ticket made from a report."
+                            "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is the id of the finding in the analysis (24 characters), also when the ticket was made from the saved report of the analysis."
                           }
                         }
                       }
@@ -25081,11 +26266,11 @@
                           },
                           "reportId": {
                             "type": "string",
-                            "description": "Only for a ticket made from a report."
+                            "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is `binary-` and the SHA-256 of the binary, also when the ticket was made from the saved report of the analysis."
                           },
                           "findingId": {
                             "type": "string",
-                            "description": "Only for a ticket made from a report."
+                            "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is the id of the finding in the analysis (24 characters), also when the ticket was made from the saved report of the analysis."
                           }
                         }
                       }
@@ -25147,7 +26332,7 @@
           "Issue tracking"
         ],
         "summary": "Reads specific tickets from one tracker and adds them to the list of tracked tickets.",
-        "description": "Contacts the tracker, but changes nothing there. It also settles an earlier ticket creation that could not be confirmed, when the ticket holds its ThreatLint reference.",
+        "description": "Contacts the tracker, but changes nothing there. It also settles an earlier ticket creation that could not be confirmed, when the ticket holds its ThreatLint reference. For a ticket of a binary analysis the reference line ends with a random code of 32 characters, and only the ticket with the code of that creation settles it.",
         "x-permission": "manageFindings",
         "x-uses-credential": true,
         "requestBody": {
@@ -25269,11 +26454,11 @@
                           },
                           "reportId": {
                             "type": "string",
-                            "description": "Only for a ticket made from a report."
+                            "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is `binary-` and the SHA-256 of the binary, also when the ticket was made from the saved report of the analysis."
                           },
                           "findingId": {
                             "type": "string",
-                            "description": "Only for a ticket made from a report."
+                            "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is the id of the finding in the analysis (24 characters), also when the ticket was made from the saved report of the analysis."
                           }
                         }
                       }
@@ -25316,7 +26501,7 @@
           "Issue tracking"
         ],
         "summary": "Creates a ticket in a tracker from one finding of a saved report.",
-        "description": "Asking again for the same finding and connection answers the ticket made before.\n\nWrites to the tracker, and sends the text of the finding there. There is no confirm field. After a 502, look in the tracker first and import the ticket if it is there.",
+        "description": "Asking again for the same finding and connection answers the ticket made before. For the saved report of a binary analysis the ticket is remembered by the SHA-256 of the binary and the finding, as with `POST /api/management/findings/create-from-binary-scan`: a finding that got its ticket there is answered with it here, and the other way round.\n\nWrites to the tracker, and sends the text of the finding there. There is no confirm field. After a 502, look in the tracker first and import the ticket if it is there.",
         "x-permission": "manageFindings",
         "x-uses-credential": true,
         "requestBody": {
@@ -25427,11 +26612,11 @@
                         },
                         "reportId": {
                           "type": "string",
-                          "description": "Only for a ticket made from a report."
+                          "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is `binary-` and the SHA-256 of the binary, also when the ticket was made from the saved report of the analysis."
                         },
                         "findingId": {
                           "type": "string",
-                          "description": "Only for a ticket made from a report."
+                          "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is the id of the finding in the analysis (24 characters), also when the ticket was made from the saved report of the analysis."
                         }
                       }
                     },
@@ -25455,6 +26640,161 @@
           },
           "409": {
             "description": "The connection is ServiceNow or is disabled, the finding id is not there exactly once in the report, an earlier creation could not be confirmed, 10,000 tickets are tracked already, or `not_available`: an organization is open on the desktop."
+          },
+          "429": {
+            "description": "The tracker limits requests. No ticket was made; wait before you try again."
+          },
+          "502": {
+            "description": "The tracker refused the request or did not answer. When the text says that the creation could not be confirmed, the ticket may exist: look in the tracker and import it."
+          }
+        }
+      }
+    },
+    "/api/management/findings/create-from-binary-scan": {
+      "post": {
+        "operationId": "postManagementFindingsCreateFromBinaryScan",
+        "tags": [
+          "Issue tracking"
+        ],
+        "summary": "Creates a ticket in a tracker from one finding of a binary analysis.",
+        "description": "The ticket is written by the Workbench from the analysis it keeps: a title or text in the request is ignored. Text that comes from the binary cannot become a mention, a link, a heading or HTML in the tracker, and the evidence is in a code block.\n\nThe ticket is remembered by the SHA-256 of the binary and the id of the finding. Asking again for the same finding and connection answers the ticket made before, also after the same binary was analysed again, under the same name or another one: the id of a finding does not depend on the name of the upload. A ticket made from the saved report of the analysis with `POST /api/management/findings/create` has the same reference, so the two ways never make two tickets for one finding. That holds for the report as this Workbench saved it, not for a copy of it from another member's library.\n\nThe ticket begins with the line `ThreatLint reference: binary-<sha256>/<finding-id>`, followed by a random code of 32 characters. Whoever has the binary can work the reference out, so `POST /api/management/findings/import` takes only the ticket with the code of the creation for its ticket.\n\nWrites to the tracker. There is no confirm field. After a 502, look in the tracker first and import the ticket if it is there.",
+        "x-permission": "manageFindings",
+        "x-uses-credential": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "connectionId": {
+                    "type": "string",
+                    "description": "An enabled tracker connection, not ServiceNow."
+                  },
+                  "scanId": {
+                    "type": "string",
+                    "description": "Id of a finished binary analysis whose record is still in memory.",
+                    "format": "uuid"
+                  },
+                  "findingId": {
+                    "type": "string",
+                    "description": "Id of a finding of that analysis: 24 characters, the `id` of the finding in `result.findings`.",
+                    "pattern": "^[0-9a-f]{24}$"
+                  }
+                },
+                "required": [
+                  "connectionId",
+                  "scanId",
+                  "findingId"
+                ]
+              },
+              "example": {
+                "connectionId": "CONNECTION_ID",
+                "scanId": "00000000-0000-4000-8000-000000000000",
+                "findingId": "0123456789abcdef01234567"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`finding` (the tracked ticket), and `existing`: true when it had been created before.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "finding": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "description": "Id of the tracked ticket in ThreatLint."
+                        },
+                        "connectionId": {
+                          "type": "string"
+                        },
+                        "provider": {
+                          "type": "string",
+                          "enum": [
+                            "servicenow-avit",
+                            "jira",
+                            "azure-boards",
+                            "github-issues",
+                            "defectdojo"
+                          ]
+                        },
+                        "externalId": {
+                          "type": "string",
+                          "description": "Number or key in the tracker."
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string",
+                          "description": "State as the tracker names it."
+                        },
+                        "url": {
+                          "type": "string"
+                        },
+                        "severity": {
+                          "type": "string",
+                          "description": "`UNSPECIFIED` when the tracker gives none."
+                        },
+                        "disposition": {
+                          "type": "string",
+                          "enum": [
+                            "OPEN",
+                            "RESOLVED",
+                            "FALSE POSITIVE"
+                          ]
+                        },
+                        "generated": {
+                          "type": "boolean",
+                          "description": "ThreatLint made the ticket."
+                        },
+                        "reviewReference": {
+                          "type": "string",
+                          "description": "How a Finding Review report has to name this ticket."
+                        },
+                        "issueType": {
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "type": "integer",
+                          "description": "Milliseconds since 1970."
+                        },
+                        "reportId": {
+                          "type": "string",
+                          "description": "`binary-` and the SHA-256 of the binary."
+                        },
+                        "findingId": {
+                          "type": "string",
+                          "description": "Id of the finding in the analysis."
+                        }
+                      }
+                    },
+                    "existing": {
+                      "type": "boolean",
+                      "description": "true when the ticket had been created before. Otherwise left out."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The analysis id or finding id is malformed, the connection is not a tracker, or its server is on a private network that is not allowed here."
+          },
+          "403": {
+            "description": "The tracker refused the credentials of the connection. No ticket was made."
+          },
+          "404": {
+            "description": "The connection, the analysis or the finding is not found."
+          },
+          "409": {
+            "description": "The connection is ServiceNow or is disabled, the analysis is still running or has no results, an earlier creation could not be confirmed, 10,000 tickets are tracked already, or `not_available`: an organization is open on the desktop."
           },
           "429": {
             "description": "The tracker limits requests. No ticket was made; wait before you try again."
@@ -25570,11 +26910,11 @@
                           },
                           "reportId": {
                             "type": "string",
-                            "description": "Only for a ticket made from a report."
+                            "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is `binary-` and the SHA-256 of the binary, also when the ticket was made from the saved report of the analysis."
                           },
                           "findingId": {
                             "type": "string",
-                            "description": "Only for a ticket made from a report."
+                            "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is the id of the finding in the analysis (24 characters), also when the ticket was made from the saved report of the analysis."
                           }
                         }
                       }
@@ -25759,11 +27099,11 @@
                         },
                         "reportId": {
                           "type": "string",
-                          "description": "Only for a ticket made from a report."
+                          "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is `binary-` and the SHA-256 of the binary, also when the ticket was made from the saved report of the analysis."
                         },
                         "findingId": {
                           "type": "string",
-                          "description": "Only for a ticket made from a report."
+                          "description": "Only for a ticket made from a report or from a binary analysis. For a finding of a binary analysis it is the id of the finding in the analysis (24 characters), also when the ticket was made from the saved report of the analysis."
                         }
                       }
                     },

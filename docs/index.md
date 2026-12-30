@@ -31,6 +31,7 @@ Scans need no AI model, unless you tick the optional model code scan, which send
 | Scan code and review suggested fixes | [Run a security scan](security-scanner.md) |
 | Add model-driven findings to my existing scanners | [Scan code with a model](code-scanning.md) |
 | Scan an Android or iOS app | [Scan mobile apps with MobSF](mobsf.md) |
+| Check a compiled program without its source | [Scan a compiled binary](binary-analysis.md) |
 | Check for Log4Shell, React2Shell and similar | [Scan for *-Shell exposures](detect-xshell.md) |
 | Produce an SBOM or an AI bill of materials (AIBOM) | [Collect SBOMs and AIBOMs](bom.md) |
 | Review results from another scanner | [Reports: supported uploads](reports.md#supported-uploaded-reports) |
