@@ -31,7 +31,7 @@ Desktop can open folders on your computer. The web app opens source in your serv
 
 1. Set **Experience** to **Guided**.
 2. Choose **Scan my code** to open the scanner.
-3. Select the checks you want. The baseline runs without a model; installed Semgrep, Trivy and MobSF engines add coverage (MobSF only for Android and iOS apps).
+3. Select the checks you want. The baseline runs without a model; installed Semgrep, Trivy and MobSF engines add coverage (MobSF only for Android and iOS apps). Leave **Model code scan** unticked here: it needs a model and sends the code to it (see [Add the model code scan](security-scanner.md#add-the-model-code-scan)).
 4. Start the scan. Leave automatic fixes off for this first run.
 
 **Expected result:** findings and engine-status cards. An unavailable engine means that coverage was not obtained. Read [Scan source code](security-scanner.md) if you need to install an optional engine.

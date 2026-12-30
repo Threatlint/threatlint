@@ -446,6 +446,25 @@ test('real scanner host forwards engine selection and binds proposal/application
     (await call(client, 'get_scan', { sessionId, scanId: applied.scanId })).parentScanId,
     scanId,
   );
+  // The model code scan is asked for by name, with the model the caller chose.
+  const modelScan = await call(client, 'start_scan', {
+    sessionId,
+    modelScan: true,
+    checks: ['ssrf'],
+    provider: 'codex',
+    confirm: true,
+  });
+  await poll(
+    client,
+    'get_scan',
+    { sessionId, scanId: modelScan.id },
+    item => item.finishedAt !== undefined,
+  );
+  const asked = calls.pop().args;
+  assert.deepEqual(
+    [asked.includes('--model-scan'), asked[asked.indexOf('--provider') + 1], asked.slice(-2)],
+    [true, 'codex', ['--check', 'ssrf']],
+  );
 });
 
 test('concurrent one-page PDF exports share stable bytes and continue across protocol instances', async t => {

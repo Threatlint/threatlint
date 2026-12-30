@@ -173,6 +173,26 @@ REGISTRY = _index(
     )
 )
 
+KEY_VARIABLES = tuple(
+    dict.fromkeys(
+        (
+            *(name for row in REGISTRY.values() for name in row.key_envs),
+            # The rows whose key the shared resolver does not read: bedrock.KEY_ENV_NAMES,
+            # foundry.CLAUDE_KEY_ENV_NAMES and the logins of the signed-in CLIs.
+            # tests/test_scanner_engine_run_pins.py holds this list against those modules.
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "BEDROCK_API_KEY",
+            "AZURE_FOUNDRY_API_KEY",
+            "ANTHROPIC_FOUNDRY_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "COPILOT_GITHUB_TOKEN",
+        )
+    )
+)
+"""Every environment variable that may hold a model provider's key or login token. Only the model runners
+need them: the security scanner takes them out of the environment of its engines and of git."""
+
 
 def find(name: object) -> ModelProvider | None:
     """The row for a provider name, or None for anything else (no case folding, no trimming)."""

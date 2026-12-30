@@ -59,6 +59,7 @@ NO_BLOCK = (
     f"analysis of real code; see 'Model access' in {DOCS}."
 )
 MODEL_RUN_FAILED = "Model run failed; see the terminal output for the provider's error."
+NOT_RUN = "The model code scan could not run on this snapshot; no clean result is claimed."
 
 _PROMPT_HEAD = """You are Threatlint's code scanner: a senior application security engineer reading a \
 repository to find security vulnerabilities. Deterministic scanners may already run on this code. Your value \
@@ -283,6 +284,12 @@ def _cwes(raw: object) -> list[str]:
     return found[:5]
 
 
+def _text(raw: object) -> str:
+    """Model-supplied text without NUL characters, which the app's findings history refuses, and without
+    byte order marks, which no reader sees."""
+    return str(raw or "").replace("\0", "").replace("\ufeff", "").strip()
+
+
 def _check_id(raw: object, cwe: Sequence[str], checks: Sequence[Check]) -> str:
     """The check a finding belongs to: the one the model named, else the one its CWEs name, else OTHER."""
     named = str(raw or "").strip().lower()
@@ -310,6 +317,9 @@ def verify(
     if not matches:
         return None, "quoteNotFound"
     start = max(0, min(matches, key=lambda index: abs(index - offset - reported)) - offset)
+    title = _text(entry.get("title"))
+    if entry.get("title") and not title:
+        return None, "invalid"
     category = str(entry.get("category") or "sast").lower()
     category = category if category in CATEGORIES else "sast"
     cwe = _cwes(entry.get("cwe"))
@@ -318,14 +328,14 @@ def verify(
         source=SOURCE,
         category=category,
         rule=f"{SOURCE}/{cwe[0] if cwe else category}",
-        title=entry.get("title") or "Model-reported security finding",
+        title=title or "Model-reported security finding",
         severity=entry.get("severity") or "UNKNOWN",
         path=path,
         line=start + 1,
         snippet=lines[start] if start < len(lines) else "",
-        impact=entry.get("impact")
+        impact=_text(entry.get("impact"))
         or "Review reachability and attacker control before accepting this finding.",
-        recommendation=entry.get("recommendation")
+        recommendation=_text(entry.get("recommendation"))
         or "Review the affected code and apply the smallest verified correction.",
         cwe=cwe,
         references=[
@@ -429,6 +439,82 @@ def _summary(findings: list[dict]) -> dict:
     }
 
 
+def _engine(
+    selected: Sequence[Check],
+    prompt: str,
+    stated: list[dict],
+    findings: list[dict],
+    *,
+    status: str,
+    detail: str,
+    passes: int,
+    rejected: dict,
+    failures: Iterable[str],
+    observed: str,
+    provenance: dict | None,
+) -> dict:
+    """The engine card of one code scan; stated holds what each completed pass said about the checks."""
+    return {
+        "id": ENGINE_ID,
+        "categories": sorted(
+            {"sast", *(item["category"] for item in findings)}, key=CATEGORIES.index
+        ),
+        "status": status,
+        "findings": len(findings),
+        "deterministic": False,
+        "detail": detail,
+        "passes": {"requested": passes, "completed": len(stated)},
+        "rejected": rejected,
+        "checks": _check_cards(selected, stated, findings),
+        "failures": sorted(set(failures)),
+        "observedAt": observed,
+        "provenance": {
+            "provider": "unrecorded",
+            "model": "unrecorded",
+            **(provenance or {}),
+            "promptDigest": prompt_digest(prompt),
+        },
+    }
+
+
+def not_run(
+    binding: dict,
+    *,
+    passes: int = 1,
+    checks: Sequence[str] = (),
+    provenance: dict | None = None,
+) -> dict:
+    """What merge needs of a code scan that could not start on the snapshot binding names: no finding and a
+    failed engine card with the fixed detail NOT_RUN, so a deterministic result can still carry the card."""
+    selected = selection(checks, passes)
+    engine = _engine(
+        selected,
+        system_prompt(selected),
+        [],
+        [],
+        status="failed",
+        detail=NOT_RUN,
+        passes=passes,
+        rejected={"outsideScope": 0, "quoteNotFound": 0, "invalid": 0},
+        failures=[NOT_RUN],
+        observed=datetime.now(timezone.utc).isoformat(),
+        provenance=provenance,
+    )
+    return {"binding": binding, "findings": [], "engines": [engine]}
+
+
+def selection(checks: Sequence[str], passes: object) -> tuple[Check, ...]:
+    """The checks a scan examines (all of them when none is named). Refuses (CodeScanError) an unknown or empty
+    check id and a pass count outside 1 to MAX_PASSES; every command that starts a scan asks this first."""
+    try:
+        selected = select(checks)
+    except ValueError as exc:
+        raise CodeScanError(str(exc)) from None
+    if isinstance(passes, bool) or not isinstance(passes, int) or not 1 <= passes <= MAX_PASSES:
+        raise CodeScanError(f"--passes must be between 1 and {MAX_PASSES}")
+    return selected
+
+
 def scan(
     repository: str,
     run_pass: Callable[[str, str], str],
@@ -446,13 +532,8 @@ def scan(
     pass alone. on_failure(pass_number, error) sees each failure, whose message may be the provider's own; the
     result stores only fixed messages. checks names the checks to examine (all of them when empty).
     """
-    try:
-        selected = select(checks)
-    except ValueError as exc:
-        raise CodeScanError(str(exc)) from None
+    selected = selection(checks, passes)
     prompt = system_prompt(selected)
-    if isinstance(passes, bool) or not isinstance(passes, int) or not 1 <= passes <= MAX_PASSES:
-        raise CodeScanError(f"--passes must be between 1 and {MAX_PASSES}")
     binding, files, coverage = snapshot(repository)
     repo_root = binding["repository"]
     scope = _scope(paths, files, repo_root)
@@ -494,7 +575,21 @@ def scan(
     findings = sort_findings(cluster(reported, completed))
     limit_reached = len(findings) > MAX_FINDINGS
     findings = findings[:MAX_FINDINGS]
-    cards = _check_cards(selected, stated, findings)
+    observed = datetime.now(timezone.utc).isoformat()
+    engine = _engine(
+        selected,
+        prompt,
+        stated,
+        findings,
+        status="",
+        detail="",
+        passes=passes,
+        rejected=rejected,
+        failures=failures,
+        observed=observed,
+        provenance=provenance,
+    )
+    cards, categories = engine["checks"], engine["categories"]
     missed = [card["id"] for card in cards if card["status"] == NOT_EXAMINED]
     unexamined = (
         f"No model pass examined {len(missed)} of {len(cards)} checks ({', '.join(missed)}); no clean result "
@@ -516,27 +611,7 @@ def scan(
             f"{completed} model pass{'es' if completed > 1 else ''} over the bounded snapshot; findings are "
             "model-reported, quote-checked and non-deterministic."
         )
-    categories = sorted({"sast", *(item["category"] for item in findings)}, key=CATEGORIES.index)
-    observed = datetime.now(timezone.utc).isoformat()
-    engine = {
-        "id": ENGINE_ID,
-        "categories": categories,
-        "status": status,
-        "findings": len(findings),
-        "deterministic": False,
-        "detail": detail,
-        "passes": {"requested": passes, "completed": completed},
-        "rejected": rejected,
-        "checks": cards,
-        "failures": sorted(set(failures)),
-        "observedAt": observed,
-        "provenance": {
-            "provider": "unrecorded",
-            "model": "unrecorded",
-            **(provenance or {}),
-            "promptDigest": prompt_digest(prompt),
-        },
-    }
+    engine.update(status=status, detail=detail)
     coverage.update(
         status="partial",
         scope=scope or ["."],
@@ -835,12 +910,9 @@ def cmd_code_scan(args: argparse.Namespace, connect: Connect) -> int:
         for check in CHECKS:
             print(f"{check.id:<{width}}  {check.title} ({', '.join(check.cwe)})")
         return 0
-    if not 1 <= args.passes <= MAX_PASSES:
-        print(_red(f"ERROR: --passes must be between 1 and {MAX_PASSES}."))
-        return 1
     try:
-        selected = select(args.check)
-    except ValueError as exc:
+        selected = selection(args.check, args.passes)
+    except CodeScanError as exc:
         print(_red(f"ERROR: {exc}"))
         return 1
     base = None

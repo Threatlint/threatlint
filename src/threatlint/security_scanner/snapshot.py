@@ -9,6 +9,7 @@ import stat
 from pathlib import Path
 
 from threatlint.guard.scanning import MAX_FILE_BYTES, SKIP_DIRS, _scannable
+from threatlint.model_providers import KEY_VARIABLES
 
 # Mobile sources and project files mobsfscan reads; the shared text scanner does not.
 MOBILE_EXTENSIONS = frozenset(
@@ -42,10 +43,19 @@ class ScannerCancelled(Exception):
     """Cancellation must propagate through engine failure normalization."""
 
 
+def without_model_keys(environment: dict[str, str]) -> dict[str, str]:
+    """The environment without the model providers' key variables, which `--model-scan` may hold in this
+    process. Engines and git run in the scanned repository and never need them."""
+    for name in KEY_VARIABLES:
+        environment.pop(name, None)
+    return environment
+
+
 def git(root: Path, *args: str) -> str:
     try:
         result = subprocess.run(
             ["git", "-C", str(root), *args],
+            env=without_model_keys(dict(os.environ)),
             capture_output=True,
             text=True,
             timeout=15,

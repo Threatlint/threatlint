@@ -5158,7 +5158,7 @@
           "Security scanner"
         ],
         "summary": "Starts a scan of an open workspace for code, dependency, secret and infrastructure issues.",
-        "description": "The built-in baseline always runs; poll the scan by id for the result.\n\nRuns on this computer. The extra engines may download rules or vulnerability databases.",
+        "description": "The built-in baseline always runs; poll the scan by id for the result.\n\nThe baseline and the extra engines run on this computer. The extra engines may download rules or vulnerability databases. With `modelScan`, the model code scan also sends code of the workspace to the chosen model provider; its findings are model-reported and not deterministic, and its result is the engine `ai-code-scan`. The scan after a fix never runs it.",
         "x-permission": "review",
         "x-uses-credential": true,
         "requestBody": {
@@ -5187,6 +5187,119 @@
                     },
                     "maxItems": 3,
                     "description": "Extra engines to run. Default none."
+                  },
+                  "modelScan": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "`true` also runs the model code scan with the model fields below. It takes a review slot and each model pass up to an hour; while no slot is free the scan says `waiting`."
+                  },
+                  "checks": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]{0,39}$"
+                    },
+                    "maxItems": 18,
+                    "description": "Ids of the checks the model code scan runs, only with `modelScan`. Default all."
+                  },
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "claude",
+                      "claude-code",
+                      "bedrock",
+                      "bedrock-models",
+                      "foundry-claude",
+                      "foundry",
+                      "openai",
+                      "daybreak",
+                      "daybreak-bedrock",
+                      "gemini",
+                      "grok",
+                      "copilot",
+                      "codex",
+                      "lmstudio",
+                      "organization"
+                    ],
+                    "default": "claude",
+                    "description": "Model provider of the model code scan, only with `modelScan`. Your own model runs only when its key goes to the address its provider has by itself: a gateway address, a token in place of a key, or an AWS region or Microsoft Foundry resource that only the server's own settings name is refused. `lmstudio` runs only where the app runs on your own computer, not in the hosted web app. `organization` runs the model of the open organization: send no model or key with it. It runs only on the desktop, as Claude with an Anthropic key and no gateway address, and is refused while no organization is open."
+                  },
+                  "model": {
+                    "type": "string",
+                    "maxLength": 120,
+                    "description": "Model id of letters, digits and `. _ : / @ -`. Most providers need one; `claude`, `claude-code`, `codex` and the Daybreak providers have a default."
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "description": "Effort level. It is checked against the provider's levels and not passed on: the model code scan runs at the provider's own."
+                  },
+                  "apiKey": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Session credential: Anthropic API key, for `claude`. Leave it out when the server has its own. A gateway address or token for Claude is refused."
+                  },
+                  "claudeCodeToken": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Session credential: token from `claude setup-token`, for `claude-code`. Leave it out when the server has its own."
+                  },
+                  "bedrockApiKey": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Session credential: Amazon Bedrock API key, for `bedrock`, `bedrock-models` and `daybreak-bedrock`. Leave it out when the server has its own."
+                  },
+                  "foundryApiKey": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Session credential: Microsoft Foundry resource key, for `foundry` and `foundry-claude`. Leave it out when the server has its own."
+                  },
+                  "openaiApiKey": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Session credential: OpenAI API key, for `openai` and `daybreak`. Leave it out when the server has its own. Without any, `daybreak` runs through the signed-in Codex program."
+                  },
+                  "geminiApiKey": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Session credential: Gemini API key, for `gemini`. Leave it out when the server has its own."
+                  },
+                  "xaiApiKey": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Session credential: xAI API key, for `grok`. Leave it out when the server has its own."
+                  },
+                  "copilotToken": {
+                    "type": "string",
+                    "format": "password",
+                    "description": "Session credential: GitHub token with Copilot access, for `copilot`. Leave it out when the server has its own."
+                  },
+                  "bedrockRegion": {
+                    "type": "string",
+                    "description": "AWS region of the Bedrock providers, such as `us-east-1`. Without it the scan uses `us-east-1` (`daybreak-bedrock`: `us-east-2`), and is refused when the server's own settings name another region."
+                  },
+                  "foundryResource": {
+                    "type": "string",
+                    "description": "Microsoft Foundry resource name, such as `my-foundry`, for `foundry` and `foundry-claude`. The model code scan needs it in the request."
+                  },
+                  "lmstudioUrl": {
+                    "type": "string",
+                    "description": "Model server URL for `lmstudio`, default `http://localhost:1234/v1`. A remote server must use HTTPS."
+                  },
+                  "lmstudioModel": {
+                    "type": "string",
+                    "maxLength": 120,
+                    "description": "Model id for `lmstudio`. It is used before `model`. For the model code scan: letters, digits and `. _ : / @ -`."
+                  },
+                  "codexDaybreak": {
+                    "type": "boolean",
+                    "description": "`true` uses Daybreak Blue with `codex`."
                   },
                   "organization": {
                     "type": "string",
@@ -5218,7 +5331,7 @@
             }
           },
           "400": {
-            "description": "An engine is not supported."
+            "description": "An engine or a check is not supported, `checks` came without `modelScan`, or a model field is not valid."
           },
           "404": {
             "description": "The workspace is not found."
@@ -5226,8 +5339,11 @@
           "409": {
             "description": "The repository already has a scan, fix or review running. `no_repository`: the workspace has no source code. `organization_changed`: `organization` is missing or is not the one that is open. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended, so nothing new can start there."
           },
+          "412": {
+            "description": "The model code scan cannot use the chosen model. Your own model: the provider is not known, its key would go to another address than the provider's own (a gateway address or token for Claude, an AWS region or Microsoft Foundry resource that the request does not name), the key holds a space, a quote, a backslash or a control character, or `lmstudio` is asked for in the hosted web app. The organization model: it is not Claude with an Anthropic key and no gateway address, or this is the web app."
+          },
           "429": {
-            "description": "Three scans are running."
+            "description": "Three scans are running. A model code scan that waits for a review slot is one of them."
           },
           "503": {
             "description": "The Workbench is closing."
@@ -5289,6 +5405,21 @@
                           "type": "string"
                         }
                       },
+                      "modelScan": {
+                        "type": "boolean",
+                        "description": "`true` when the model code scan was asked for."
+                      },
+                      "requestedChecks": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "The checks asked of the model code scan, when any were named."
+                      },
+                      "waiting": {
+                        "type": "boolean",
+                        "description": "`true` while a model code scan waits for a free review slot; `status` stays `running`. Such a scan is one of the three that may run."
+                      },
                       "engines": {
                         "type": "array",
                         "items": {
@@ -5311,6 +5442,64 @@
                             },
                             "detail": {
                               "type": "string"
+                            },
+                            "deterministic": {
+                              "type": "boolean",
+                              "description": "`false` for `ai-code-scan`: its findings are model-reported."
+                            },
+                            "passes": {
+                              "type": "object",
+                              "description": "Only `ai-code-scan`: the model passes asked for and completed.",
+                              "properties": {
+                                "requested": {
+                                  "type": "integer"
+                                },
+                                "completed": {
+                                  "type": "integer"
+                                }
+                              }
+                            },
+                            "checks": {
+                              "type": "array",
+                              "description": "Only `ai-code-scan`: what the completed passes said about each check.",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "examined",
+                                      "notApplicable",
+                                      "notExamined"
+                                    ]
+                                  },
+                                  "passes": {
+                                    "type": "integer",
+                                    "description": "Passes that examined it."
+                                  },
+                                  "findings": {
+                                    "type": "integer"
+                                  }
+                                }
+                              }
+                            },
+                            "provenance": {
+                              "type": "object",
+                              "description": "Only `ai-code-scan`: the provider and model that ran, never a key.",
+                              "properties": {
+                                "provider": {
+                                  "type": "string"
+                                },
+                                "model": {
+                                  "type": "string"
+                                },
+                                "promptDigest": {
+                                  "type": "string"
+                                }
+                              }
                             }
                           }
                         }
@@ -5345,6 +5534,26 @@
                             },
                             "source": {
                               "type": "string"
+                            },
+                            "check": {
+                              "type": "string",
+                              "description": "Only model findings (`source` `threatlint-ai`): id of the check that reported it."
+                            },
+                            "modelConfidence": {
+                              "type": "string",
+                              "description": "Only model findings: the confidence the model stated."
+                            },
+                            "agreement": {
+                              "type": "object",
+                              "description": "Only model findings: how many of the completed passes reported it.",
+                              "properties": {
+                                "passes": {
+                                  "type": "integer"
+                                },
+                                "of": {
+                                  "type": "integer"
+                                }
+                              }
                             },
                             "path": {
                               "type": "string"
@@ -5480,6 +5689,21 @@
                         "type": "string"
                       }
                     },
+                    "modelScan": {
+                      "type": "boolean",
+                      "description": "`true` when the model code scan was asked for."
+                    },
+                    "requestedChecks": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "The checks asked of the model code scan, when any were named."
+                    },
+                    "waiting": {
+                      "type": "boolean",
+                      "description": "`true` while a model code scan waits for a free review slot; `status` stays `running`. Such a scan is one of the three that may run."
+                    },
                     "engines": {
                       "type": "array",
                       "items": {
@@ -5502,6 +5726,64 @@
                           },
                           "detail": {
                             "type": "string"
+                          },
+                          "deterministic": {
+                            "type": "boolean",
+                            "description": "`false` for `ai-code-scan`: its findings are model-reported."
+                          },
+                          "passes": {
+                            "type": "object",
+                            "description": "Only `ai-code-scan`: the model passes asked for and completed.",
+                            "properties": {
+                              "requested": {
+                                "type": "integer"
+                              },
+                              "completed": {
+                                "type": "integer"
+                              }
+                            }
+                          },
+                          "checks": {
+                            "type": "array",
+                            "description": "Only `ai-code-scan`: what the completed passes said about each check.",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "examined",
+                                    "notApplicable",
+                                    "notExamined"
+                                  ]
+                                },
+                                "passes": {
+                                  "type": "integer",
+                                  "description": "Passes that examined it."
+                                },
+                                "findings": {
+                                  "type": "integer"
+                                }
+                              }
+                            }
+                          },
+                          "provenance": {
+                            "type": "object",
+                            "description": "Only `ai-code-scan`: the provider and model that ran, never a key.",
+                            "properties": {
+                              "provider": {
+                                "type": "string"
+                              },
+                              "model": {
+                                "type": "string"
+                              },
+                              "promptDigest": {
+                                "type": "string"
+                              }
+                            }
                           }
                         }
                       }
@@ -5536,6 +5818,26 @@
                           },
                           "source": {
                             "type": "string"
+                          },
+                          "check": {
+                            "type": "string",
+                            "description": "Only model findings (`source` `threatlint-ai`): id of the check that reported it."
+                          },
+                          "modelConfidence": {
+                            "type": "string",
+                            "description": "Only model findings: the confidence the model stated."
+                          },
+                          "agreement": {
+                            "type": "object",
+                            "description": "Only model findings: how many of the completed passes reported it.",
+                            "properties": {
+                              "passes": {
+                                "type": "integer"
+                              },
+                              "of": {
+                                "type": "integer"
+                              }
+                            }
                           },
                           "path": {
                             "type": "string"
@@ -5929,6 +6231,17 @@
                             "type": "string"
                           }
                         },
+                        "modelScan": {
+                          "type": "boolean",
+                          "description": "`true` when the model code scan was asked for."
+                        },
+                        "requestedChecks": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "The checks asked of the model code scan, when any were named."
+                        },
                         "engines": {
                           "type": "array",
                           "items": {
@@ -5951,6 +6264,64 @@
                               },
                               "detail": {
                                 "type": "string"
+                              },
+                              "deterministic": {
+                                "type": "boolean",
+                                "description": "`false` for `ai-code-scan`: its findings are model-reported."
+                              },
+                              "passes": {
+                                "type": "object",
+                                "description": "Only `ai-code-scan`: the model passes asked for and completed.",
+                                "properties": {
+                                  "requested": {
+                                    "type": "integer"
+                                  },
+                                  "completed": {
+                                    "type": "integer"
+                                  }
+                                }
+                              },
+                              "checks": {
+                                "type": "array",
+                                "description": "Only `ai-code-scan`: what the completed passes said about each check.",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "status": {
+                                      "type": "string",
+                                      "enum": [
+                                        "examined",
+                                        "notApplicable",
+                                        "notExamined"
+                                      ]
+                                    },
+                                    "passes": {
+                                      "type": "integer",
+                                      "description": "Passes that examined it."
+                                    },
+                                    "findings": {
+                                      "type": "integer"
+                                    }
+                                  }
+                                }
+                              },
+                              "provenance": {
+                                "type": "object",
+                                "description": "Only `ai-code-scan`: the provider and model that ran, never a key.",
+                                "properties": {
+                                  "provider": {
+                                    "type": "string"
+                                  },
+                                  "model": {
+                                    "type": "string"
+                                  },
+                                  "promptDigest": {
+                                    "type": "string"
+                                  }
+                                }
                               }
                             }
                           }
@@ -5985,6 +6356,26 @@
                               },
                               "source": {
                                 "type": "string"
+                              },
+                              "check": {
+                                "type": "string",
+                                "description": "Only model findings (`source` `threatlint-ai`): id of the check that reported it."
+                              },
+                              "modelConfidence": {
+                                "type": "string",
+                                "description": "Only model findings: the confidence the model stated."
+                              },
+                              "agreement": {
+                                "type": "object",
+                                "description": "Only model findings: how many of the completed passes reported it.",
+                                "properties": {
+                                  "passes": {
+                                    "type": "integer"
+                                  },
+                                  "of": {
+                                    "type": "integer"
+                                  }
+                                }
                               },
                               "path": {
                                 "type": "string"
