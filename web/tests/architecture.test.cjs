@@ -16,9 +16,10 @@
  * ../package.json is not an edge, so lib/mcp.cjs reading it does not count.
  *
  * What the core can do, it can do without a page: domain modules register no route (R1) and require no
- * transport module (R2), a route module answers no service to whoever mounts it (R3), and which app
- * this is, is asked only where the process starts and in its guards (R4). Rule R5, the same for the
- * pages, is in ui-kernel-architecture.test.cjs.
+ * transport module (R2), a route module answers no service to whoever mounts it (R3) and leaves files,
+ * programs, the settings and ServiceNow to one (R7), and which app this is, is asked only where the
+ * process starts and in its guards (R4). Rule R5, the same for the pages, is in
+ * ui-kernel-architecture.test.cjs.
  *
  * The functions below are pure and specified over synthetic sources; the rules that apply them to
  * the real tree read files with fs, never git, so they pass on Windows, macOS and Linux and in an
@@ -73,6 +74,11 @@ const REGISTERS = new Set([
 ]);
 /** The function of a route module that registers its routes. */
 const REGISTRAR = /^(?:add|register)[A-Z]/;
+/** What a route module leaves to a service (R7); a built-in counts with and without node:. */
+const SERVICE_WORK = new Set([
+  ...['fs', 'fs/promises', 'child_process'],
+  ...['lib/python-cli.cjs', 'lib/threatlint-config.cjs', 'lib/servicenow-client.cjs'],
+]);
 /** What says that this process is a worker of the web gateway. */
 const WORKER_VARIABLE = 'THREATLINT_PROFILE_WORKER';
 const BUILTINS = new Set(builtinModules);
@@ -402,6 +408,14 @@ function transportEdges(graph) {
       layerOf(edge.from) === 'domain' &&
       layerOf(edge.target) === 'transport' &&
       edge.target !== 'lib/http.cjs',
+  );
+}
+
+/** Requires in a route module of what SERVICE_WORK names. */
+function serviceWorkEdges(graph) {
+  return graph.edges.filter(
+    edge =>
+      edge.from.startsWith('lib/routes/') && SERVICE_WORK.has(edge.target.replace(/^node:/, '')),
   );
 }
 
@@ -939,6 +953,24 @@ describe('Feature: the core is usable without a page', () => {
     ]);
   });
 
+  it('Scenario: Given a route module and a domain module that require files, programs, the settings and other modules when checked then only what the route module leaves to a service is reported, with node: and without', () => {
+    const work = [
+      "require('node:fs'); require('fs/promises'); require('node:path');",
+      "const later = () => [require('child_process'), require('../python-cli.cjs')];",
+      "require('../threatlint-config.cjs'); require('../servicenow-client.cjs');",
+      "require('../service.cjs');",
+    ].join('\n');
+    const graph = buildGraph({ 'lib/routes/x.cjs': work, 'lib/data/y.cjs': work });
+    assert.deepEqual(serviceWorkEdges(graph).map(describeEdge), [
+      'lib/routes/x.cjs:1 -> node:fs (eager require)',
+      'lib/routes/x.cjs:1 -> fs/promises (eager require)',
+      'lib/routes/x.cjs:2 -> child_process (lazy require)',
+      'lib/routes/x.cjs:2 -> lib/python-cli.cjs (lazy require)',
+      'lib/routes/x.cjs:3 -> lib/threatlint-config.cjs (eager require)',
+      'lib/routes/x.cjs:3 -> lib/servicenow-client.cjs (eager require)',
+    ]);
+  });
+
   it('Scenario: Given a source that registers routes, and one that asks a map or a client when read then only the routes are found, by line', () => {
     const routes = [
       'app.use(guard);',
@@ -1043,22 +1075,6 @@ const ALLOWED_CYCLES = [
   },
 ];
 
-/** Requires of a route module from outside an entry file or a route mounter. */
-const ALLOWED_ROUTE_EDGES = Object.freeze([
-  {
-    from: 'lib/mcp-workflows.cjs',
-    target: 'lib/routes/design-inputs.cjs',
-    reason:
-      'upload_design_inputs reuses the HTTP parser parseFiles (lazy); moving it was judged of marginal value',
-  },
-  {
-    from: 'lib/mcp-workflows.cjs',
-    target: 'lib/routes/scan-import.cjs',
-    reason:
-      'import_scan_report reuses the HTTP parser parseJsonUpload (lazy); owned by scan-import',
-  },
-]);
-
 /** Domain modules that register routes themselves (R1), with the number of lines that do. */
 const ALLOWED_ROUTES = Object.freeze([
   {
@@ -1078,33 +1094,87 @@ const ALLOWED_ROUTES = Object.freeze([
   },
 ]);
 
-/** Requires of a transport module from a domain module (R2). */
-const ALLOWED_TRANSPORT_EDGES = Object.freeze([
-  {
-    from: 'lib/shared-library/publisher.cjs',
-    target: 'lib/gateway/library-sync.cjs',
-    reason:
-      'both publish a library by the same pass; it goes to lib/data, with its fetches passed in',
-  },
-]);
-
 /** Route modules with a function that registers routes and answers a service (R3). */
 const ALLOWED_ANSWERS = Object.freeze([
   {
     file: 'lib/routes/management.cjs',
     count: 1,
     reason:
-      'makes the registry of saved connections, which runs and sources read; it becomes a service',
+      'answers the registry of a request, whose connections the web gateway hands to its workers',
   },
   {
     file: 'lib/routes/sidekick.cjs',
     count: 1,
     reason: 'counts its running jobs, which the shutdown asks for; the jobs become a service',
   },
+]);
+
+/** Requires in a route module of what SERVICE_WORK names (R7). */
+const ALLOWED_SERVICE_WORK = Object.freeze([
   {
-    file: 'lib/routes/sources.cjs',
-    count: 1,
-    reason: 'answers the source manager that MCP and the X-Shell fleet use; it becomes a service',
+    from: 'lib/routes/insights.cjs',
+    target: 'node:fs',
+    reason: 'asks which help videos this install has',
+  },
+  {
+    from: 'lib/routes/management.cjs',
+    target: 'node:fs',
+    reason: 'reads the private key file that the settings of the command line name',
+  },
+  {
+    from: 'lib/routes/management.cjs',
+    target: 'lib/python-cli.cjs',
+    reason: 'asks the command line for its settings, to import them',
+  },
+  {
+    from: 'lib/routes/metrics.cjs',
+    target: 'node:fs',
+    reason: 'keeps the preferences of the metrics in a file',
+  },
+  {
+    from: 'lib/routes/page-files.cjs',
+    target: 'node:fs',
+    reason: 'reads the page that it serves',
+  },
+  {
+    from: 'lib/routes/sidekick.cjs',
+    target: 'node:fs',
+    reason: 'writes and removes the files of its jobs; the jobs become a service',
+  },
+  {
+    from: 'lib/routes/sidekick.cjs',
+    target: 'node:child_process',
+    reason: 'starts its jobs; the jobs become a service',
+  },
+  {
+    from: 'lib/routes/sidekick.cjs',
+    target: 'lib/python-cli.cjs',
+    reason: 'starts its jobs with the Python of the install; the jobs become a service',
+  },
+  {
+    from: 'lib/routes/triage.cjs',
+    target: 'node:fs',
+    reason: 'writes the tuning files and reads the report that it attaches',
+  },
+  {
+    from: 'lib/routes/workspace.cjs',
+    target: 'node:fs',
+    reason: 'reads the examples and reports that it sends, and the folders to choose from',
+  },
+  {
+    from: 'lib/routes/workspace.cjs',
+    target: 'lib/python-cli.cjs',
+    reason: 'asks the command line about Semgrep and the setup; the settings become a service',
+  },
+  {
+    from: 'lib/routes/workspace.cjs',
+    target: 'lib/threatlint-config.cjs',
+    reason: 'reads and saves the settings of ServiceNow and Semgrep; they become a service',
+  },
+  {
+    from: 'lib/routes/workspace.cjs',
+    target: 'lib/servicenow-client.cjs',
+    reason: 'signs in to ServiceNow before it saves; the settings become a service',
   },
 ]);
 
@@ -1248,11 +1318,12 @@ describe('Feature: the Workbench layer rules over web/', () => {
     assert.ok(drift.ok, drift.message());
   });
 
-  it('Scenario: Given the requires of route modules when checked then only entry files, management-gateway and ALLOWED_ROUTE_EDGES require them', () => {
-    const drift = edgeDrift(routeEdges(workbench()), ALLOWED_ROUTE_EDGES);
-    assert.ok(
-      drift.ok,
-      `Route modules are mounted by entry files and ${ROUTE_MOUNTERS.join(', ')}; domain code takes what it needs from a domain module:\n${drift.message()}`,
+  it('Scenario: Given the requires of route modules when checked then only entry files and ROUTE_MOUNTERS require them', () => {
+    const violations = routeEdges(workbench());
+    assert.deepEqual(
+      violations,
+      [],
+      `Route modules are mounted by entry files and ${ROUTE_MOUNTERS.join(', ')}; other code takes what it needs from a domain module:\n${listed(violations)}`,
     );
   });
 
@@ -1265,9 +1336,13 @@ describe('Feature: the Workbench layer rules over web/', () => {
     );
   });
 
-  it('Scenario: Given the domain modules when their requires are read then none requires a transport module but those in ALLOWED_TRANSPORT_EDGES', () => {
-    const drift = edgeDrift(transportEdges(workbench()), ALLOWED_TRANSPORT_EDGES);
-    assert.ok(drift.ok, `Move what both need into a domain module:\n${drift.message()}`);
+  it('Scenario: Given the domain modules when their requires are read then none requires a transport module', () => {
+    const violations = transportEdges(workbench());
+    assert.deepEqual(
+      violations,
+      [],
+      `Move what both need into a domain module:\n${listed(violations)}`,
+    );
   });
 
   it('Scenario: Given the route modules when read then no function that registers routes answers anything but those in ALLOWED_ANSWERS', () => {
@@ -1276,6 +1351,14 @@ describe('Feature: the Workbench layer rules over web/', () => {
       countDrift(foundIn(sources(), isRoutes, answeringRegistrars), ALLOWED_ANSWERS),
       [],
       'Who needs the service makes it, and gives it to the routes',
+    );
+  });
+
+  it('Scenario: Given the route modules when their requires are read then none requires files, programs, the settings or ServiceNow but those in ALLOWED_SERVICE_WORK', () => {
+    const drift = edgeDrift(serviceWorkEdges(workbench()), ALLOWED_SERVICE_WORK);
+    assert.ok(
+      drift.ok,
+      `A route reads the request and answers; a domain module does the work:\n${drift.message()}`,
     );
   });
 
@@ -1316,22 +1399,18 @@ describe('Feature: the Workbench layer rules over web/', () => {
       ...ROUTE_MOUNTERS,
       ...ENTRY_FILES,
       ...ALLOWED_CYCLES.flatMap(entry => entry.modules),
-      ...[...ALLOWED_ROUTE_EDGES, ...ALLOWED_TRANSPORT_EDGES].flatMap(edge => [
-        edge.from,
-        edge.target,
-      ]),
+      ...ALLOWED_SERVICE_WORK.flatMap(edge => [edge.from, edge.target]),
       ...[...ALLOWED_ROUTES, ...ALLOWED_ANSWERS, ...WORKER_QUESTIONS].map(entry => entry.file),
     ];
     assert.deepEqual(
-      named.filter(file => !files.includes(file)),
+      named.filter(file => !files.includes(file) && !isBuiltin(file)),
       [],
     );
     const unexplained = unexplainedEntries([
       ...ALLOWED_CYCLES,
-      ...ALLOWED_ROUTE_EDGES,
-      ...ALLOWED_TRANSPORT_EDGES,
       ...ALLOWED_ROUTES,
       ...ALLOWED_ANSWERS,
+      ...ALLOWED_SERVICE_WORK,
       ...WORKER_QUESTIONS,
     ]);
     assert.deepEqual(

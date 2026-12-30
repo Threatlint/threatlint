@@ -300,13 +300,13 @@ describe('Feature: Saved-token status rows are parsed per provider', () => {
   );
 });
 
-const SOURCES = path.join(__dirname, '..', 'lib', 'routes', 'sources.cjs');
-const { SAVED_TOKEN_COMMANDS, SAVED_TOKEN_NAMES } = require('../lib/routes/sources.cjs');
+const SOURCES = path.join(__dirname, '..', 'lib', 'source-service.cjs');
+const { SAVED_TOKEN_COMMANDS, SAVED_TOKEN_NAMES } = require('../lib/source-service.cjs');
 const GITLAB_ENTRY_END =
   "connectInput: (target, token) => ({ provider: 'gitlab', token, baseUrl: target.baseUrl }),\n" +
   '    }),\n  }),\n';
-/** sources.cjs with edits applied to its saved-token tables, to model a half-made or a whole new command. */
-const patchedRoutes = edits => loadPatched(SOURCES, edits).registerSourceRoutes;
+/** source-service.cjs with edits applied to its saved-token tables, to model a half-made or a whole new command. */
+const patchedService = edits => loadPatched(SOURCES, edits).createSourceService;
 
 describe('Feature: One saved-token table keyed by CLI command', () => {
   const entries = () =>
@@ -378,7 +378,7 @@ describe('Feature: One saved-token table keyed by CLI command', () => {
       'runs after gitlab, its own token command is read and its connect names gitea',
     async t => {
       const routes = savedTokenRoutes(t, {
-        registerSourceRoutes: patchedRoutes([
+        createSourceService: patchedService([
           [
             GITLAB_ENTRY_END,
             `${GITLAB_ENTRY_END}  gitea: Object.freeze({\n    __proto__: null,\n` +
@@ -412,14 +412,14 @@ describe('Feature: One saved-token table keyed by CLI command', () => {
   );
 });
 
-describe('Feature: A saved-token command or provider sources.cjs does not know fails closed', () => {
+describe('Feature: A saved-token command or provider source-service.cjs does not know fails closed', () => {
   it(
     'Scenario: Given a status command whose table entry owns no provider and lists gitea, ' +
       'Bitbucket Cloud and Data Center targets, when listing, then its status runs but none of ' +
       'its rows is used and no token is read',
     async t => {
       const routes = savedTokenRoutes(t, {
-        registerSourceRoutes: patchedRoutes([
+        createSourceService: patchedService([
           [GITLAB_ENTRY_END, `${GITLAB_ENTRY_END}  gitea: Object.freeze({ __proto__: null }),\n`],
         ]),
         status: {
@@ -448,7 +448,7 @@ describe('Feature: A saved-token command or provider sources.cjs does not know f
       'gitea target, when listing, then no token is read for it and no connect is attempted',
     async t => {
       const routes = savedTokenRoutes(t, {
-        registerSourceRoutes: patchedRoutes([
+        createSourceService: patchedService([
           ["  gitlab: 'GitLab',\n};", "  gitlab: 'GitLab',\n  gitea: 'Gitea',\n};"],
         ]),
         status: {

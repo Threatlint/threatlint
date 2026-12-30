@@ -1,9 +1,9 @@
 'use strict';
 
 /**
- * The saved-source routes of web/lib/routes/sources.cjs without a server: registerSourceRoutes on a fake app, with
- * a fake threatlint CLI and a recording source manager. The GitHub App settings are read from a private, empty
- * THREATLINT_HOME with the GitHub App variables unset, so the developer's real home is never read.
+ * The source service of web/lib/source-service.cjs without a server: with a fake threatlint CLI and a recording source
+ * manager. The GitHub App settings are read from a private, empty THREATLINT_HOME with the GitHub App variables unset,
+ * so the developer's real home is never read.
  *
  *   const routes = savedTokenRoutes(t, { status: { bitbucket: [...targets], gitlab: [...] }, tokens: {...} });
  *   const rows = await routes.facade.list();
@@ -13,13 +13,15 @@
  * options.managedSources yields Integrations rows; options.connect(input) answers scm.connect (default: refused),
  * and a session it returns is listed until disconnected. options.githubApp mints the installation tokens of a GitHub
  * App (default: there is none), and options.ownSources() says whether what is saved here may be used.
- * options.scm is a source manager in place of the recording one; options.store, savedInputs and organizationName go on
- * as they are.
+ * options.scm is a source manager in place of the recording one; options.store and what else the service is told go on
+ * as they are. noOrganization(scm) is what it is told where no organization is open.
  */
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createSavedSourceActivator } = require('../../lib/saved-sources.cjs');
+const service = require('../../lib/source-service.cjs');
 
 const GITHUB_APP_ENV = [
   'THREATLINT_GITHUB_APP_ID',
@@ -45,14 +47,23 @@ function privateHome(t) {
   return home;
 }
 
+/** What a source service must be told, for a person with no organization open and nothing else saved. */
+const noOrganization = scm => ({
+  activateSavedSource: createSavedSourceActivator(scm),
+  ownSources: () => true,
+  openOrganization: () => null,
+  organizationSources: async () => [],
+  savedInputs: async () => [],
+  organizationName: () => null,
+});
+
 /**
  * status: { <command>: targets[] } answered by `<command> status --json` (a command without an entry fails).
  * tokens: { '<argv joined>': token } answered by `<command> token ...` (anything else: no saved token).
  */
 function savedTokenRoutes(t, options = {}) {
   privateHome(t);
-  const registerSourceRoutes =
-    options.registerSourceRoutes || require('../../lib/routes/sources.cjs').registerSourceRoutes;
+  const createSourceService = options.createSourceService || service.createSourceService;
   const commands = [];
   const connects = [];
   const status = options.status || {};
@@ -82,25 +93,20 @@ function savedTokenRoutes(t, options = {}) {
       return true;
     },
   };
-  const routes = [];
-  const app = {};
-  for (const method of ['get', 'post', 'delete'])
-    app[method] = (route, handler) => routes.push({ method, route, handler });
   const githubApp = options.githubApp || {
     installationToken: async () => {
       throw new Error('no GitHub App in this test');
     },
     clearTokens() {},
   };
-  const facade = registerSourceRoutes(app, {
+  const facade = createSourceService({
+    ...noOrganization(scm),
+    ...options,
     store: options.store || {},
     scm,
     integrations: { threatlintCli: cli, githubApp, managedSources: options.managedSources },
-    ownSources: options.ownSources,
-    savedInputs: options.savedInputs,
-    organizationName: options.organizationName,
   });
-  return { facade, commands, connects, routes };
+  return { facade, commands, connects };
 }
 
-module.exports = { savedTokenRoutes };
+module.exports = { savedTokenRoutes, noOrganization };

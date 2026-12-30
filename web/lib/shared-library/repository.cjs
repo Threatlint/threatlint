@@ -2,7 +2,7 @@
 
 /**
  * The shared report library in a Supabase project, as a report library repository: the contract
- * gateway/library-sync.cjs publishes through (upsert, versions, exists, with the LibraryRejection
+ * data/library-sync.cjs publishes through (upsert, versions, exists, with the LibraryRejection
  * conventions it relies on) plus the reads of /api/library/* (list, findings, facets, get, artifact,
  * remove) and the object sweep.
  *
