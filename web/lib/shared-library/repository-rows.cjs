@@ -2,7 +2,8 @@
 
 /**
  * What the two Supabase report libraries share: the 0001 library (repository.cjs) and an
- * organization's library (organization-repository.cjs). Everything here is pure: no request, no
+ * organization's library (../organization-data/reports.cjs and its desktop port,
+ * organization-repository.cjs). Everything here is pure: no request, no
  * session, no scope. The only difference between the two is who owns a row, so recordFrom takes that
  * as an argument.
  *
@@ -11,6 +12,7 @@
  * - A report into the database's p_report: reportArgument.
  * - Failures: perReport (is this one report's own failure?) and definite (was nothing recorded for
  *   sure?). Both read a SupabaseError (client.cjs); their rules are in the header of repository.cjs.
+ *   badPublishAnswer is the error of a publish that was answered with something else than a status.
  */
 const model = require('../data/library-model.cjs');
 const { recordOf, findingOf, foundCountOf } = require('../data/report-library-pg.cjs');
@@ -70,6 +72,16 @@ function definite(error) {
       CANCELLED.has(error.code))
   );
 }
+
+const badPublishAnswer = () =>
+  Object.assign(
+    new SupabaseError(
+      'unavailable',
+      'bad_answer',
+      'The shared library answered a publish with something unexpected',
+    ),
+    { perReport: true },
+  );
 
 /**
  * The p_report of threatlint_publish_report: recordOf's column names plus version, origin (this
@@ -222,6 +234,7 @@ module.exports = {
   wholeNumber,
   perReport,
   definite,
+  badPublishAnswer,
   reportArgument,
   recordFrom,
   findingRecord,
