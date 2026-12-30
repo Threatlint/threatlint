@@ -71,6 +71,8 @@ Model findings carry their check, the model's confidence and how many passes rep
 
 A model scan takes a review slot, like a review, and a model pass may run for up to 60 minutes. While it waits for a free slot the page says so; it still counts as one of the three scans that may run at once. If every model pass fails, or the model scan cannot run on the snapshot, the deterministic result is kept and the card says `failed`. The model's key is given to the model run alone: Semgrep, Trivy, MobSF and git are started without the model key variables.
 
+Over MCP, `start_scan` takes `modelScan`, optional `checks`, and the `provider` and `model`; the same providers and limits apply.
+
 For CLI use, one command runs both:
 
 ```bash

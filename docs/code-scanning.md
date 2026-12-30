@@ -262,6 +262,6 @@ Installing Threatlint or choosing a provider does not grant CVP or Daybreak acce
 - Results vary between runs, and one run is not complete coverage.
 - Each pass is a full agentic review, so cost and time grow with repository size and the number of passes. Use paths and `--focus` to narrow a scan.
 - The source and inspected evidence go to the provider you select. A local model keeps them on your machine.
-- In the app, **Review code → Run scanners** runs it when you tick **Model code scan**: see [Run a security scan](security-scanner.md#add-the-model-code-scan). There it runs one pass over every check, with your own Claude, Claude Code, Codex or Copilot model. The MCP `start_scan` tool does not start it.
+- In the app, **Review code → Run scanners** runs it when you tick **Model code scan**: see [Run a security scan](security-scanner.md#add-the-model-code-scan). There it runs one pass over every check, with your own Claude, Claude Code, Codex or Copilot model. The MCP `start_scan` tool starts it with `modelScan`, and takes `checks` to narrow it.
 
 **Next:** [Run a security scan](security-scanner.md) for deterministic coverage, or [triage findings](finding-intelligence.md) once you have both.

@@ -25,7 +25,7 @@ There are two ways to run model-assisted analysis:
   final Markdown with explicit client-supplied provenance.
 - **Use a Threatlint provider.** Start a background review with `start_review`, then poll its
   events and retrieve saved reports. Provider authentication is configured on the MCP
-  server host or supplied for that run. Built-in source scans need no model; `start_scan` does not start the optional model code scan.
+  server host or supplied for that run. Built-in source scans need no model. `start_scan` with `modelScan` also runs the optional model code scan, which sends the code to the chosen provider (claude, claude-code, codex or copilot).
 
 Tools return both JSON text and `structuredContent.result`. Discover the current input and
 output schemas with `tools/list`; check `isError` before consuming a result. A confirmed start

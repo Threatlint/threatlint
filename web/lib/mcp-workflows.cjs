@@ -2,6 +2,7 @@
 
 const { AGENTS, canonicalAgentId } = require('./agents.cjs');
 const { MODEL_PROVIDERS } = require('./model-providers.cjs');
+const { MODEL_CHECKS } = require('./security-scanner.cjs');
 
 function registerWorkflowTools({
   tool,
@@ -144,18 +145,34 @@ function registerWorkflowTools({
     };
     tool(
       'start_scan',
-      'Start a repository security scan; select optional installed Semgrep/Trivy engines and poll get_scan.',
+      'Start a repository security scan; select optional installed Semgrep/Trivy engines and poll get_scan. modelScan also runs the model code scan: it sends the code to the chosen provider, which must be claude, claude-code, codex or copilot.',
       {
         sessionId: id,
         engines: z
           .array(z.enum(['semgrep', 'trivy', 'mobsf']))
           .max(3)
           .optional(),
+        modelScan: z
+          .boolean()
+          .optional()
+          .describe(
+            'Also run the model code scan and merge its findings and its ai-code-scan card. Not deterministic; takes a review slot.',
+          ),
+        checks: z
+          .array(z.enum(MODEL_CHECKS))
+          .max(MODEL_CHECKS.length)
+          .optional()
+          .describe('With modelScan, examine only these checks. Default: every check.'),
+        ...model,
         ...confirm,
       },
-      ({ sessionId, engines }) => {
-        workspace(sessionId);
-        return securityScanner.start({ sessionId, engines });
+      ({ options, confirm, ...input }) => {
+        workspace(input.sessionId);
+        // Without the model scan no model field is passed on, so a stray key goes nowhere.
+        const { sessionId, engines } = input;
+        return securityScanner.start(
+          input.modelScan ? { ...options, ...input } : { sessionId, engines, checks: input.checks },
+        );
       },
       external,
     );
