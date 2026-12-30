@@ -306,7 +306,7 @@ test('the model card shows who answered, the passes and each check, and model te
   const coverage = app.nodes.get('security-coverage');
   const card = coverage.querySelector('.platform-coverage-card');
   assert.equal(card.querySelector('strong').textContent, 'Model code scan · partial');
-  assert.match(card.textContent, new RegExp(`anthropic · ${hostile.replace(/[()]/g, '\\$&')}`));
+  assert.ok(card.textContent.includes(`anthropic · ${hostile}`));
   assert.match(card.textContent, /Passes: 2 of 3 completed/);
   assert.match(
     card.textContent,
