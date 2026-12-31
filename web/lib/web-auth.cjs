@@ -180,6 +180,8 @@ function validateState(value) {
  *
  * For organizations in Supabase (gateway/organization-routes.cjs):
  *   isLive(tokenHash)                 whether that session would still be accepted
+ *   isSignedIn(userId)                whether the person of that profile has a live session, in whichever
+ *                                     organization
  *   replace(tokenHash, { company })   ends a live session and starts one of the same person with another
  *                                     organization, or none, in one write. null when it is not live. The new
  *                                     one never lives longer, and the caller has checked the membership.
@@ -319,6 +321,17 @@ function createAuth({
     return { user: publicUser(live.user), tokenHash: hash, expiresAt: live.session.expiresAt };
   }
   const isLive = hash => sessionOf(hash) !== null;
+  function isSignedIn(userId) {
+    const person = identity(userId);
+    if (!person) return false;
+    const theirs = state.users.filter(
+      ({ issuer, subject }) => issuer === person.issuer && subject === person.subject,
+    );
+    const profiles = new Set(theirs.map(({ id }) => id));
+    return state.sessions.some(
+      ({ userId: id, tokenHash: hash }) => profiles.has(id) && isLive(hash),
+    );
+  }
   function replace(hash, { company = null } = {}) {
     const live = sessionOf(hash);
     if (!live) return null;
@@ -404,7 +417,7 @@ function createAuth({
     if (sessions.length !== state.sessions.length) persist({ ...state, sessions });
   }
   return {
-    ...{ establish, authenticate, isLive, replace, replacedProfile },
+    ...{ establish, authenticate, isLive, isSignedIn, replace, replacedProfile },
     ...{ logout, identity, profile, revoke, accessEnded, forgetLoss },
   };
 }

@@ -150,7 +150,7 @@ There are no password-creation commands, local password endpoints or development
 
 The web app can use the organizations of the desktop app: one list, in the team library's Supabase project, with the same members, roles, invitations and [access through a GitHub organization](shared-library.md). `THREATLINT_WEB_ORGANIZATIONS` chooses where the gateway takes its organizations from: `auth0` (the default) or `supabase`.
 
-> The [model services](#the-organizations-model-on-the-web) of an organization are the same in both apps, and so is its model, which runs here when an administrator allows it. Its other connections, and the reports on the web, are still separate from those of the desktop app. Nobody can be invited by email. An administrator adds people by GitHub username or connects a GitHub organization.
+> The [model services](#the-organizations-model-on-the-web) of an organization are the same in both apps, and so is its model, which runs here when an administrator allows it. Its [reports](#the-reports-of-an-organization) are the same too, once the library owner has set that up. Its other connections are still separate from those of the desktop app, and **Metrics** here counts your own reports only. Nobody can be invited by email. An administrator adds people by GitHub username or connects a GitHub organization.
 
 To turn it on:
 
@@ -197,6 +197,23 @@ What the project says of a member holds within seconds. The gateway asks again a
 A review or a chat that runs over a socket ends when that socket is closed. Review sets, scanner sets, imports and jobs are the work in the background. A change of a connection or a tracked finding that waits for another one, or for a provider, is asked about again before it is made. A pause or an outage ends no session: everything opens again when there is an answer, and personal workspaces are not touched by either. Somebody whose organization is paused can still open another one, or `/login?workspace=personal`. The gateway asks GitHub about people who use the web app every 20 minutes, so a membership through GitHub is not paused while GitHub answers.
 
 GitHub answers a gateway without credentials about 60 questions an hour, so administrators share **Find**: 10 usernames an hour for one person and 25 for all, of which the last 10 are for people who have asked fewer than three times. When these are used up, Find says that GitHub does not answer for now. An invitation by username works all the same. Changing or removing somebody who was found that way and has not accepted yet may need a question too, and then has to wait.
+
+### The reports of an organization
+
+An organization has one report library for the web app and the desktop app. A report that a member finishes in one shows in the other, with the same owner, findings and files, and is marked **Yours** in both when it is yours. The library owner sets it up once, with [migration 0015 and the function `threatlint-report-files-web`](../deploy/supabase/README.md#reports-in-the-web-app-migration-0015). The gateway needs no new setting.
+
+- **Who sees and deletes reports** is the same as [in the desktop app](shared-library.md): every member sees all of them, an administrator or analyst deletes any, and a viewer deletes none, not even one of their own from before. A delete is for both apps.
+- **Reports arrive as described under [Shared findings and reports](#shared-findings-and-reports)**, from the running Workbench of the member. The [limits are those of the project](../deploy/supabase/README.md#limits-and-organizations): how much may be published in a day, and not how many reports there are.
+- **What a viewer has is not published**, nor what somebody has who is signed in nowhere any more. It waits in their Workbench, and the list tells a viewer, and everybody in a suspended organization, how many of their own reports wait there. Once they are signed in again, or are an analyst again, it is published when their Workbench runs. Changing to another organization is no sign-out: what was finished before still goes to the organization it was made in.
+- **A report that a member published from the desktop app is replaced only from there**, also when a Workbench on the web names the same one.
+- **At most two people search the texts at the same time, and at most two open a report**, and each person does one of each at a time, because the project opens the encrypted texts for it. The others wait up to 30 seconds and are then told to try again. A search that the page has dropped, because somebody typed on, is not run any more.
+- **People take turns at the project**: one person has at most two questions there at a time, besides a report and a file that they open and a clean-up after a delete, and the rest of theirs wait while everybody else's go on. Somebody with more than 100 waiting, or more than 8 searches, is told so (429); that is not logged, as nothing is wrong.
+- **A page from before a change of organization deletes nothing.** It says that the open organization has changed: load it again.
+- **When the project does not answer**, the lists say so. They never show the gateway's own library instead.
+
+Until the project has migration 0015, the reports of organizations stay in the library of this gateway, apart from those of the desktop app, and its log says so once. The gateway asks the project again every five minutes, and never goes back once it had the library there. What its own library has of an organization then stays on the server and is not shown. Reports that are still in a member's Workbench go to the project when it runs the next time, except those that were deleted in the web app before.
+
+Personal reports, with no organization open, stay in the gateway's library, where only their owner sees them.
 
 ### The organization's model on the web
 
@@ -373,6 +390,8 @@ location / {
 }
 ```
 
+[Binary uploads](web-vps-deployment.md#binary-uploads) need the second location of `deploy/nginx/threatlint-web.conf` as well. Without it a gateway with `THREATLINT_WEB_TRUST_PROXY=1` refuses them.
+
 ### Profiles, memory and the size of the server
 
 In Docker mode each running profile may use a fixed amount of memory: `THREATLINT_PROFILE_MEMORY_GB`, a whole number from 2 to 16, by default `2`. The gateway refuses to start with any other value. The change applies to profiles that start after the gateway restarts.
@@ -415,7 +434,7 @@ Back up the database (`pg_dump --format=custom`) together with the state directo
 
 ## Count the organizations
 
-`web/organizations-count.cjs` prints how many organizations the gateway has and how much each is used: members with a saved role and how they sign in, administrators, people removed, shared reports with the date of the latest, and whether it has integration records (deleted ones included). It reads the gateway's own records, from PostgreSQL when `THREATLINT_DATABASE_URL` is set and from the state directory otherwise. It takes no lock, applies no migration and writes nothing, so it can run while the gateway serves.
+`web/organizations-count.cjs` prints how many organizations the gateway has and how much each is used: members with a saved role and how they sign in, administrators, people removed, shared reports with the date of the latest, and whether it has integration records (deleted ones included). One line has the shared reports of organizations that are not in the gateway's own list, such as [those in Supabase](#organizations-in-supabase), as far as the gateway keeps them itself. It reads the gateway's own records, from PostgreSQL when `THREATLINT_DATABASE_URL` is set and from the state directory otherwise. It takes no lock, applies no migration and writes nothing, so it can run while the gateway serves.
 
 Run it on the server with the gateway's environment, as the service user and with the file system read-only:
 
@@ -439,16 +458,20 @@ These steps are for a gateway that keeps its state in files. With [PostgreSQL](#
 2. Stop the gateway. While it runs, it can write the list again.
 3. In `THREATLINT_WEB_STATE_DIR`, rename `organizations.json`, for example to `organizations.json.auth0`. If there is none, all organizations come from the file of `THREATLINT_COMPANIES_FILE`, and the next step is enough. Leave every other file as it is, `identities.json` above all: it says which workspace is whose.
 4. Set `THREATLINT_COMPANIES_FILE` to nothing, together with the settings of [Organizations in Supabase](#organizations-in-supabase).
-5. Count again. It must say 0. A line like `CHECK: 2 saved member list(s) belong to no organization in the list` is right then: they are those of the organizations that were set aside.
+5. Count again. The first line must say 0. The reports of the organizations that were set aside are then in the line of those that are not in the list. A line like `CHECK: 2 saved member list(s) belong to no organization in the list` is right then: they are those of the organizations that were set aside.
 6. Start the gateway.
 
 To put them back, stop the gateway, rename the file back, put back the settings that you changed, and start it. Take only those lines from the copy, not the whole file: an update of the server may have changed others since. If there is a new `organizations.json` by then, give it another name first: the gateway wrote it while it ran with `auth0`, and finds the organizations in it again when their members sign in. Keep the organizations in Auth0, and the Supabase project of their invitations, for as long as you may want to go back.
 
 ## Shared findings and reports
 
+This section is about a gateway with organizations of Auth0, and about personal profiles. With [organizations in Supabase](#organizations-in-supabase), [the reports of an organization](#the-reports-of-an-organization) are in the team library's project, and only what it says there is different.
+
 In a company, every finished report of every member is published to that company's report library. The **Findings** page and its **Report library** then list the findings and reports of the whole company, not only your own. Each report shows its owner; your own are marked **Yours**, and **Only mine** narrows the lists to them. Members of another company, and personal sign-ins, never see them. A personal profile has a library of its own that only its owner sees.
 
 **Times found** counts in how many of the company's reports a finding is, whoever made them, and never counts another company's. It goes down when a report is deleted. See [Times found](reports.md#times-found). **Metrics** in the web app counts your own Workbench's reports only.
+
+The gateway prepares two reports and four files at a time for organizations, and as many for personal libraries, and tells who waits longer than 30 seconds to try again. While somebody's own Workbench is asked for a report that the library does not have yet, no place is taken. Each person can have three on their way at a time. How fast somebody reads takes nothing from anybody else: an answer of 256 KiB or more is sent from a file in `library-answers/` in the state directory, which has no name while it is sent and is gone afterwards. These files take at most 8 GiB, and leave at least 1 GB of the disk free, or 5 percent of a disk smaller than 20 GB: less than clones leave, so clones that fill the disk close no report. A transfer that takes nothing for a minute, or that needs more than 30 minutes, is given up. A report whose Markdown would take more than 64 MiB on the page is not shown there; its files can be downloaded.
 
 What is shared: each report's title, agent, source, creation time, summary, quality result, ServiceNow upload outcome and findings (severity, confidence, disposition, rule, location, evidence and the finding text), with its Markdown, PDF and Word files. A repository path is reduced to its folder name. Reports of AVIT batch reviews stay in ServiceNow and are never published.
 

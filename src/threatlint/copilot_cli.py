@@ -171,12 +171,15 @@ def run_agent(
                 raise CopilotError("A design image could not be decoded.") from None
             target.chmod(0o600)
             image_paths.append(str(target))
+        process = None
         try:
             process = popen(
                 command(copilot, repo_root, model, images=image_paths),
                 cwd=repo_root,
                 env=child_env(),
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -190,6 +193,11 @@ def run_agent(
             raise CopilotError("Copilot CLI did not finish within 60 minutes.") from None
         except OSError:
             raise CopilotError("Copilot CLI could not be started.") from None
+        finally:
+            # A cancelled run must not leave the child reading the repository.
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait()
     if process.returncode != 0:
         raise CopilotError(
             "Copilot CLI run failed. Check `copilot login`, model access, and CLI configuration."

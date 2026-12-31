@@ -186,6 +186,23 @@ body[data-experience="guided"] .advanced-only {
   font-size: 12px;
   margin-top: 8px;
 }
+.platform-checks {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.platform-checks ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.platform-checks li {
+  color: var(--muted);
+  font: 11px/1.7 var(--mono);
+}
+.platform-checks li[data-status="notExamined"] {
+  color: var(--amber);
+}
 .platform-coverage-limits {
   grid-column: 1/-1;
   padding: 10px 0;

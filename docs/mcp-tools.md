@@ -938,7 +938,7 @@ Inspect repository status, revisions, history, diffs or blame with the existing 
 
 ### `start_scan`
 
-Start a repository security scan; select optional installed Semgrep/Trivy engines and poll get_scan.
+Start a repository security scan; select optional installed Semgrep/Trivy engines and poll get_scan. modelScan also runs the model code scan: it sends the code to the chosen provider, and runs your own model only when its key goes to the address the provider has by itself (no gateway address; lmstudio only on your own computer; foundry and foundry-claude need options.foundryResource). effort is checked and not passed on.
 
 **MCP annotations:** `readOnlyHint=false`, `destructiveHint=false`, `idempotentHint=false`, `openWorldHint=true`.
 
@@ -946,6 +946,11 @@ Start a repository security scan; select optional installed Semgrep/Trivy engine
 | --- | --- | --- | --- |
 | `sessionId` | string | **Yes** | Min length: 1; Max length: 200 |
 | `engines` | array of string | No | Max items: 3; Nested constraints: see full schema |
+| `modelScan` | boolean | No | Also run the model code scan and merge its findings and its ai-code-scan card. Not deterministic; takes a review slot. |
+| `checks` | array of string | No | Max items: 18; With modelScan, examine only these checks. Default: every check.; Nested constraints: see full schema |
+| `provider` | string | No | 14 allowed values; see full schema |
+| `model` | string | No | Max length: 200 |
+| `options` | object | No | Additional existing Workbench request fields, such as provider credentials, ensemble consent, or integration options. Validated by the shared service; never overrides explicit IDs. Prefer environment credentials.; Nested constraints: see full schema |
 | `confirm` | boolean | **Yes** | Must be `true` |
 
 <details>
@@ -971,6 +976,69 @@ Start a repository security scan; select optional installed Semgrep/Trivy engine
           "mobsf"
         ]
       }
+    },
+    "modelScan": {
+      "description": "Also run the model code scan and merge its findings and its ai-code-scan card. Not deterministic; takes a review slot.",
+      "type": "boolean"
+    },
+    "checks": {
+      "description": "With modelScan, examine only these checks. Default: every check.",
+      "maxItems": 18,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "sql-injection",
+          "nosql-injection",
+          "command-injection",
+          "code-injection",
+          "xxe",
+          "insecure-deserialization",
+          "xss",
+          "ssrf",
+          "path-traversal",
+          "broken-access-control",
+          "hardcoded-secrets",
+          "crypto-weak-hash",
+          "broad-web-security",
+          "broad-api-security",
+          "broad-auth-security",
+          "broad-business-logic",
+          "broad-crypto-security",
+          "broad-ai-security"
+        ]
+      }
+    },
+    "provider": {
+      "type": "string",
+      "enum": [
+        "claude",
+        "claude-code",
+        "bedrock",
+        "foundry-claude",
+        "daybreak",
+        "daybreak-bedrock",
+        "openai",
+        "gemini",
+        "grok",
+        "bedrock-models",
+        "foundry",
+        "copilot",
+        "codex",
+        "lmstudio"
+      ]
+    },
+    "model": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "options": {
+      "description": "Additional existing Workbench request fields, such as provider credentials, ensemble consent, or integration options. Validated by the shared service; never overrides explicit IDs. Prefer environment credentials.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {}
     },
     "confirm": {
       "type": "boolean",

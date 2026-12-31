@@ -9,6 +9,10 @@
  * database, because the files are old copies then, else in the state directory. A database is read in one
  * read-only transaction.
  *
+ * Organizations that are not in the gateway's own list, as those of a team library's Supabase project, have
+ * no records of members here. Of these it counts the reports in the gateway's library, and finds them by the
+ * profiles that people have in them (web-auth.cjs).
+ *
  * The answer holds numbers, dates and web addresses (slugs), never a person, an email address or an
  * organization's name.
  */
@@ -21,6 +25,7 @@ const { checkedUrl } = require('./database.cjs');
 const { createFileDocuments, documentKey } = require('./documents.cjs');
 
 const FOLDER = 'management/organizations';
+const PROFILES = 'identities.json';
 const HASH = /^[0-9a-f]{64}$/;
 const ACCESS = /^management\/organizations\/([0-9a-f]{64})\/access\.json$/;
 const REPORT_FILE = /^[0-9a-f]{64}\.json$/;
@@ -78,7 +83,7 @@ async function databaseSource(query, directory) {
   const { rows } = await query(
     // The saved connections are only looked for: their (encrypted) text never leaves the database.
     `SELECT name, CASE WHEN name LIKE '%/integration-management.json' THEN '' ELSE body END AS body
-     FROM documents WHERE name = 'organizations.json' OR name LIKE '${FOLDER}/%'`,
+     FROM documents WHERE name IN ('organizations.json', '${PROFILES}') OR name LIKE '${FOLDER}/%'`,
   );
   const bodies = new Map(rows.map(row => [row.name, row.body]));
   return {
@@ -129,9 +134,25 @@ function membersIn(text) {
   return counted;
 }
 
+/** The live reports of the organizations that people have a profile in, but of none in listed. */
+async function reportsElsewhere(source, directory, listed) {
+  const { users = [] } = JSON.parse(source.documents.read(path.join(directory, PROFILES)) ?? '{}');
+  const ids = new Set(users.flatMap(({ company }) => company?.organizationId ?? []));
+  const found = { organizations: 0, count: 0, latest: null };
+  for (const id of [...ids].filter(each => !listed.has(each))) {
+    const { count, latest } = await source.reports(`org:${id}`);
+    if (!count) continue;
+    found.organizations++;
+    found.count += count;
+    found.latest = Math.max(found.latest ?? 0, latest);
+  }
+  return found;
+}
+
 /**
- * { where, organizations, unlisted }: for each organization the gateway knows, by web address, its
- * counts and `problems`; unlisted is how many saved member lists belong to none of them.
+ * { where, organizations, unlisted, elsewhere }: for each organization the gateway knows, by web address,
+ * its counts and `problems`; unlisted is how many saved member lists belong to none of them, and elsewhere
+ * the reports of organizations that are none of them (reportsElsewhere).
  */
 async function countOrganizations(source, { directory, companiesFile } = {}) {
   const companies = createCompanies({
@@ -171,9 +192,11 @@ async function countOrganizations(source, { directory, companiesFile } = {}) {
     });
   }
   organizations.sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const listed = new Set(companies.map(({ organizationId }) => organizationId));
   return {
     where: source.where,
     organizations,
+    elsewhere: await reportsElsewhere(source, directory, listed),
     unlisted: source.accessHashes.filter(hash => !known.has(hash)).length,
   };
 }
@@ -219,8 +242,10 @@ function day(time) {
   return Number.isNaN(date.getTime()) ? 'an unknown date' : date.toISOString().slice(0, 10);
 }
 
+const latestOf = ({ latest }) => (latest ? `, the latest from ${day(latest)}` : '');
+
 /** The lines the command prints. Web addresses are left out unless names is set. */
-function describeCount({ where, organizations, unlisted }, { names = false } = {}) {
+function describeCount({ where, organizations, unlisted, elsewhere }, { names = false } = {}) {
   const lines = [
     `Organizations in the web app: ${organizations.length} (read from ${where}; nothing was changed)`,
   ];
@@ -233,13 +258,14 @@ function describeCount({ where, organizations, unlisted }, { names = false } = {
         `  Administrators: ${administrators.total}, of whom ${administrators.github} sign in with GitHub`,
         `  People removed from it: ${takenOut}`,
       );
-    if (reports)
-      lines.push(
-        `  Shared reports: ${reports.count}${reports.latest ? `, the latest from ${day(reports.latest)}` : ''}`,
-      );
+    if (reports) lines.push(`  Shared reports: ${reports.count}${latestOf(reports)}`);
     lines.push(`  Integration records (deleted ones included): ${settings ? 'yes' : 'no'}`);
     for (const problem of problems) lines.push(`  CHECK: ${problem}`);
   });
+  lines.push(
+    '',
+    `Shared reports of organizations that are not in the list, such as those in Supabase: ${elsewhere.count}${elsewhere.count ? `, in ${elsewhere.organizations} organization(s)${latestOf(elsewhere)}` : ''}`,
+  );
   if (unlisted)
     lines.push(
       '',

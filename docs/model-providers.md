@@ -144,6 +144,8 @@ This enables Daybreak for the run and selects `gpt-6-sol` unless you set `--mode
 
 [Model-driven code scanning](code-scanning.md) works better with a model that engages fully with security analysis of real code: Claude with Anthropic's Cyber Verification Program (CVP), OpenAI's Daybreak, or an ablated local model served through LM Studio. See [Model access](code-scanning.md#model-access).
 
+In the app, the model code scan of **Run scanners** runs with your own model of every service above, as long as its key goes to the provider's own address; a gateway address is refused, and LM Studio runs only where the app is on your own computer. See [Add the model code scan](security-scanner.md#add-the-model-code-scan).
+
 ## Model defaults
 
 The packaged Claude defaults for both security analysis and general assistance are `claude-opus-5-5`. Explicit Workbench or `--model` choices take precedence.

@@ -34,7 +34,7 @@ The page is the same in the desktop app and the hosted web app.
 3. Choose **Start analysis**. **Cancel** stops it.
 4. Read the **Hardening** table, then the **Findings**, highest severity first, then **Components** and the coverage notes.
 
-When the scan ends, the binary is destroyed and the status line says so: "The binary was destroyed." A scan that finished is saved without a further step: its report goes to **Findings** and its findings are posted. The line under the status says where the report went. It names an organization only when the Workbench saved the report for one, as the desktop app does while an organization is open: "Saved to Reports and shared with \<organization>." Otherwise it says that the report is in the Report library. In the hosted web app a person's Workbench saves the report in that person's library, so the line says that the report is in the Report library; the report is shared there only as the web app shares every other saved report. See [What is saved](#what-is-saved).
+When the scan ends, the binary is destroyed and the status line says so: "The binary was destroyed." A scan that finished is saved without a further step: its report goes to **Findings** and its findings are posted. The line under the status says where the report went. It names an organization only when the Workbench saved the report for one, as the desktop app does while an organization is open: "Saved to Reports and shared with \<organization>." Otherwise it says that the report is in the Report library. In the hosted web app the line says that the report is in the Report library. With an organization open that is the library of the organization, as for every other report: all its members see it, and [in both apps](web-app.md#the-reports-of-an-organization) where they share one library. Without one it is your own. See [What is saved](#what-is-saved).
 
 One binary is analysed at a time and one more waits for its turn. A third upload is refused before any of it is read. An analysis that takes longer than five minutes is stopped.
 
@@ -184,7 +184,7 @@ Other text is quoted as the binary has it, except what reads as a credential. A 
 
 Each finding has a fingerprint, and its id is the first 24 characters of that. Both are made from three things: the rule, the place inside the binary (the path of the file inside a package or the slice of a universal file; nothing for the uploaded file itself) and the name of the component, when the finding is about one.
 
-The name of the uploaded file is not part of them. The same bytes under another file name give the same findings with the same ids, and the report still shows each finding under the name you gave. The same rule also has the same id in two different binaries: the SHA-256 of the binary tells those apart.
+The name of the uploaded file is not part of them. The same bytes under another file name give the same findings with the same ids, and the report still shows each finding under the name you gave. The same rule also has the same id in two different binaries: the SHA-256 of the binary tells those apart. **Times found** in the Report library does not look at the SHA-256 yet: there, two binaries with the same file name count as the same one.
 
 ### Confidence
 
@@ -217,7 +217,7 @@ Every scan that finishes, with the status **completed** or **partial**, is saved
 
 | What | Where it goes |
 | --- | --- |
-| The report | **Findings** and its **Report library**, as **Binary analysis: \<file name>** in the workspace **Binary analyses**, as Markdown and PDF. A report that the desktop app saves for an organization is shared with its members, who get it as they get every other report; the report of your own work stays yours. The hosted web app shares it as it shares every other saved report |
+| The report | **Findings** and its **Report library**, as **Binary analysis: \<file name>** in the workspace **Binary analyses**, as Markdown and PDF. A report that the desktop app saves for an organization is shared with its members, who get it as they get every other report; the report of your own work stays yours. In the hosted web app a report goes to the library of the organization that is open, whose members all see it, or to your own when none is |
 | The findings | The findings history that **Repository risk** and **Metrics** read, under **Binary analyses**, with the file's name and SHA-256 as the place of each finding |
 | The binary | Nowhere |
 

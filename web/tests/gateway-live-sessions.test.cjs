@@ -592,7 +592,7 @@ describe('Feature: what the Supabase project says of a member holds for sessions
     },
     {
       ...{ what: 'a viewer', answer: { ...MEMBER, role: 'viewer' }, session: 'viewer' },
-      ...{ publishes: true, socketCloses: true, workStops: true },
+      ...{ socketCloses: true, workStops: true },
     },
     {
       ...{ what: 'a suspended administrator', answer: { ...MEMBER, suspended: true } },
@@ -661,6 +661,21 @@ describe('Feature: what the Supabase project says of a member holds for sessions
 
       for (const place of [request, sweep, sync, check]) assert.equal(place.alice.isLive(), !ends);
     });
+
+  it('Scenario: Given an analyst in two organizations, when they switch, sign out and come back, then the reports of the first are published for as long as they are signed in somewhere', async t => {
+    const { enter, sessions, auth } = world(t);
+    const first = await enter(ALICE);
+    await enter(BOB);
+    const mayPublish = () => sessions.mayPublish(first.user);
+    const second = auth.replace(first.tokenHash, {
+      company: { slug: 'beta', name: 'Beta', organizationId: BETA },
+    });
+    assert.equal(await mayPublish(), true, 'signed in to the other one');
+    auth.logout({ headers: { cookie: `threatlint_session=${second.token}` } });
+    assert.equal(await mayPublish(), false, 'signed out, whoever else is there');
+    await enter(ALICE, null);
+    assert.equal(await mayPublish(), true, 'back, with none open');
+  });
 
   it('Scenario: Given a viewer without running work, when the check runs, then their worker goes on, also in a suspended organization', async t => {
     const { says, enter, work, sessions, advance } = world(t);

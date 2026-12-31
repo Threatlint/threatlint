@@ -3353,10 +3353,7 @@ describe('Feature: a web app that shares its organizations hands the status over
     seam.onStatus(status => told.push(status.organization.active.name));
     await seam.api('/api/shared-library');
     assert.deepEqual(told, ['Acme']);
-    assert.equal(
-      seam.resultsLine(),
-      'Results go to Acme on the web. Everyone in Acme sees them in the web app. The desktop app has its own reports.',
-    );
+    assert.equal(seam.resultsLine(), 'Results go to Acme. Everyone in Acme sees them.');
     assert.match(
       seam.githubRefusals(),
       / Choose Check for invitations to answer the invitation\.$/,

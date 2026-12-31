@@ -737,6 +737,7 @@ function organizationGithub(project, tools) {
       ...scans.values(),
       ...tickets.values(),
       ...project.webModelTickets.values(),
+      ...(project.reportFileTickets?.values() ?? []),
     ])
       for (const [name, value] of Object.entries(row))
         if (/_(at|since)$/.test(name) && !name.startsWith('ended') && value !== null)

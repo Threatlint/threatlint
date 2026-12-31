@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Six MCP tools take the model choice twice: a top-level `provider` that the zod enum checks, and an
+ * Seven MCP tools take the model choice twice: a top-level `provider` that the zod enum checks, and an
  * open `options` record that the handler spreads under the explicit fields ({ ...options, ...input }).
  * A provider id sent inside `options` therefore never meets the enum. These scenarios pin that the
  * shared service still refuses it with 'Unknown model provider' (providerRequest in lib/pipeline.cjs,
@@ -113,7 +113,12 @@ async function fixture(t) {
     }
     assert.fail(`${name} did not settle: ${JSON.stringify(value)}`);
   };
-  return { sessionId, call, settle, modelRuns };
+  // A refusal at the start is the tool's own error, not a job that fails later.
+  const refused = async (name, args) => {
+    const response = await client.callTool({ name, arguments: args });
+    return { status: response.isError ? 'refused' : 'started', message: response.content[0].text };
+  };
+  return { sessionId, call, settle, refused, modelRuns };
 }
 
 const review = async ({ call, settle, sessionId }, name, args) => {
@@ -144,6 +149,13 @@ const TOOLS = {
   },
   start_review: (context, options) =>
     review(context, 'start_review', { agentIds: ['appsec-code-reviewer'], options }),
+  start_scan: (context, options) =>
+    context.refused('start_scan', {
+      sessionId: context.sessionId,
+      modelScan: true,
+      options,
+      confirm: true,
+    }),
   start_scanner_review: (context, options) =>
     review(context, 'start_scanner_review', {
       tool: 'dojo',
@@ -180,9 +192,16 @@ const TOOLS = {
 // for any provider setting it cannot resolve, so the refusal is its warning.
 const REFUSED = { status: 'failed', message: 'Unknown model provider' };
 const UNTRIAGED = { status: 'done', message: 'not triaged: Unknown model provider' };
+// The model code scan knows the providers of the registry only, and says so before a scan exists.
+const NOT_STARTED = {
+  status: 'refused',
+  message:
+    'The model code scan cannot use this model provider. Choose a model provider from Settings for this.',
+};
 const EXPECTED = {
   start_avit_review: REFUSED,
   start_review: REFUSED,
+  start_scan: NOT_STARTED,
   start_scanner_review: REFUSED,
   ask_question: REFUSED,
   import_scan_report: UNTRIAGED,
@@ -207,7 +226,9 @@ describe('Feature: MCP tools that spread model options refuse an unknown provide
     const ending =
       EXPECTED[tool] === UNTRIAGED
         ? "it finishes untriaged with the warning 'not triaged: Unknown model provider'"
-        : 'it fails with Unknown model provider';
+        : EXPECTED[tool] === NOT_STARTED
+          ? 'it is refused before a scan starts'
+          : 'it fails with Unknown model provider';
     it(`Scenario: Given ${tool} with options.provider outside MODEL_PROVIDERS when it runs then ${ending} and no model runs`, async t => {
       const context = await fixture(t);
       for (const provider of UNKNOWN) {

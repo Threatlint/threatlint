@@ -111,11 +111,13 @@ const EXCEPTIONS = [
   },
   {
     ...{ part: 'functions', only: 'desktop', step: 8 },
-    what: [
-      ...['share-reports', 'publish-reports', 'library-reports', 'library-findings'],
-      ...['library-totals', 'library-report', 'download-library-report', 'delete-library-report'],
-    ],
-    why: 'The web app keeps the reports in a library of its own.',
+    what: ['share-reports'],
+    why: 'It asks about the reports that a computer had before its person signed in. The web app has none of those.',
+  },
+  {
+    ...{ part: 'functions', only: 'desktop', step: 8 },
+    what: ['publish-reports'],
+    why: 'The button of the Team library panel. The web app has no such panel: it publishes when a list is opened and every minute.',
   },
   {
     ...{ part: 'functions', only: 'desktop', step: 8 },
@@ -125,7 +127,7 @@ const EXCEPTIONS = [
       ...['metrics-sources', 'metrics-overview', 'metrics-query', 'metrics-export'],
       ...['metrics-trackers', 'trackers'],
     ],
-    why: 'They need the reports of the organization. Metrics on the web count the own reports of the person.',
+    why: 'They are not built for the web app yet. Metrics there count the own reports of the person.',
   },
   {
     ...{ part: 'functions', only: 'web', step: 8 },
@@ -165,7 +167,7 @@ const EXCEPTIONS = [
   {
     ...{ part: 'services', only: 'desktop', step: 8 },
     what: ['decisions', 'metrics', 'working-copies'],
-    why: 'A worker of the web app has no library of the organization, and the gateway does not stand in for it.',
+    why: 'A worker of the web app has no library of the organization, and the gateway has these three not yet.',
   },
   {
     ...{ part: 'services', only: 'desktop', step: 9 },
@@ -185,15 +187,18 @@ const EXCEPTIONS = [
   {
     ...{ part: 'database', only: 'desktop', step: 8 },
     what: [
-      ...['publish_report', 'delete_report', 'my_versions', 'id_taken', 'list_reports'],
-      ...['list_findings', 'facets', 'get_report', 'stale_objects', 'metric_reports'],
-      ...['metric_facts', 'decisions', 'report_decisions', 'record_decision'],
+      ...['metric_reports', 'metric_facts', 'decisions', 'report_decisions', 'record_decision'],
     ],
-    why: 'The library of the organization is not on the web.',
+    why: 'Metrics and decisions of the organization are not on the web yet.',
+  },
+  {
+    ...{ part: 'database', only: 'desktop', step: 16 },
+    what: ['id_taken', 'stale_objects'],
+    why: 'The desktop app asks the first only in a library without organizations, and removes its unused files itself. For the web app the project removes them, for a ticket.',
   },
 ];
 /** How many names EXCEPTIONS may have. A step lowers it; a change that raises it needs a reason. */
-const AT_MOST = 70;
+const AT_MOST = 57;
 
 /** Who asks. Alice is there twice: at last the owner of the library has suspended the organization. */
 const STATES = {

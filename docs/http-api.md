@@ -1350,12 +1350,30 @@ Starts a scan of an open workspace for code, dependency, secret and infrastructu
 
 The built-in baseline always runs; poll the scan by id for the result.
 
-Runs on this computer. The extra engines may download rules or vulnerability databases.
+The baseline and the extra engines run on this computer. The extra engines may download rules or vulnerability databases. With `modelScan`, the model code scan also sends code of the workspace to the chosen model provider; its findings are model-reported and not deterministic, and its result is the engine `ai-code-scan`. The scan after a fix never runs it.
 
 | Parameter | In | Type | Required | Notes |
 | --- | --- | --- | --- | --- |
 | `sessionId` | body | string | **Yes** | Workspace id. |
 | `engines` | body | array of string | No | Extra engines to run. Default none. Values: `semgrep`, `trivy`, `mobsf`. Limits: at most 3 entries. |
+| `modelScan` | body | boolean | No | `true` also runs the model code scan with the model fields below. It takes a review slot and each model pass up to an hour; while no slot is free the scan says `waiting`. Default: `false`. |
+| `checks` | body | array of string | No | Ids of the checks the model code scan runs, only with `modelScan`. Default all. Limits: at most 18 entries. |
+| `provider` | body | string | No | Model provider of the model code scan, only with `modelScan`. Your own model runs only when its key goes to the address its provider has by itself: a gateway address, a token in place of a key, or an AWS region or Microsoft Foundry resource that only the server's own settings name is refused. `lmstudio` runs only where the app runs on your own computer, not in the hosted web app. `organization` runs the model of the open organization: send no model or key with it. It runs only on the desktop, as Claude with an Anthropic key and no gateway address, and is refused while no organization is open. Values: `claude`, `claude-code`, `bedrock`, `bedrock-models`, `foundry-claude`, `foundry`, `openai`, `daybreak`, `daybreak-bedrock`, `gemini`, `grok`, `copilot`, `codex`, `lmstudio`, `organization`. Default: `claude`. |
+| `model` | body | string | No | Model id of letters, digits and `. _ : / @ -`. Most providers need one; `claude`, `claude-code`, `codex` and the Daybreak providers have a default. Limits: at most 120 characters. |
+| `effort` | body | string | No | Effort level. It is checked against the provider's levels and not passed on: the model code scan runs at the provider's own. Values: `low`, `medium`, `high`, `xhigh`, `max`. |
+| `apiKey` | body | string | No | Session credential: Anthropic API key, for `claude`. Leave it out when the server has its own. A gateway address or token for Claude is refused. |
+| `claudeCodeToken` | body | string | No | Session credential: token from `claude setup-token`, for `claude-code`. Leave it out when the server has its own. |
+| `bedrockApiKey` | body | string | No | Session credential: Amazon Bedrock API key, for `bedrock`, `bedrock-models` and `daybreak-bedrock`. Leave it out when the server has its own. |
+| `foundryApiKey` | body | string | No | Session credential: Microsoft Foundry resource key, for `foundry` and `foundry-claude`. Leave it out when the server has its own. |
+| `openaiApiKey` | body | string | No | Session credential: OpenAI API key, for `openai` and `daybreak`. Leave it out when the server has its own. Without any, `daybreak` runs through the signed-in Codex program. |
+| `geminiApiKey` | body | string | No | Session credential: Gemini API key, for `gemini`. Leave it out when the server has its own. |
+| `xaiApiKey` | body | string | No | Session credential: xAI API key, for `grok`. Leave it out when the server has its own. |
+| `copilotToken` | body | string | No | Session credential: GitHub token with Copilot access, for `copilot`. Leave it out when the server has its own. |
+| `bedrockRegion` | body | string | No | AWS region of the Bedrock providers, such as `us-east-1`. Without it the scan uses `us-east-1` (`daybreak-bedrock`: `us-east-2`), and is refused when the server's own settings name another region. |
+| `foundryResource` | body | string | No | Microsoft Foundry resource name, such as `my-foundry`, for `foundry` and `foundry-claude`. The model code scan needs it in the request. |
+| `lmstudioUrl` | body | string | No | Model server URL for `lmstudio`, default `http://localhost:1234/v1`. A remote server must use HTTPS. |
+| `lmstudioModel` | body | string | No | Model id for `lmstudio`. It is used before `model`. For the model code scan: letters, digits and `. _ : / @ -`. Limits: at most 120 characters. |
+| `codexDaybreak` | body | boolean | No | `true` uses Daybreak Blue with `codex`. |
 | `organization` | body | string | No | Id of the organization open in the Workbench, or `none` when none is open. Required once this computer is signed in to a team library that has organizations; otherwise leave it out. |
 
 ```json
@@ -1368,10 +1386,11 @@ Runs on this computer. The extra engines may download rules or vulnerability dat
 | Status | Answer |
 | --- | --- |
 | 202 | 202 with `id`. |
-| 400 | An engine is not supported. |
+| 400 | An engine or a check is not supported, `checks` came without `modelScan`, or a model field is not valid. |
 | 404 | The workspace is not found. |
 | 409 | The repository already has a scan, fix or review running. `no_repository`: the workspace has no source code. `organization_changed`: `organization` is missing or is not the one that is open. `paused`: GitHub does not confirm now that you are a member. `suspended`: the open organization is suspended, so nothing new can start there. |
-| 429 | Three scans are running. |
+| 412 | The model code scan cannot use the chosen model. Your own model: the provider is not known, its key would go to another address than the provider's own (a gateway address or token for Claude, an AWS region or Microsoft Foundry resource that the request does not name), the key holds a space, a quote, a backslash or a control character, or `lmstudio` is asked for in the hosted web app. The organization model: it is not Claude with an Anthropic key and no gateway address, or this is the web app. |
+| 429 | Three scans are running. A model code scan that waits for a review slot is one of them. |
 | 503 | The Workbench is closing. |
 
 ### `GET /api/security-scanner/scans/{id}`

@@ -6,6 +6,7 @@ its file is in the scanned snapshot and its quoted code is in that file; everyth
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -14,7 +15,9 @@ import pytest
 from threatlint import code_scan
 from threatlint.code_scan import CodeScanError, merge, parse_findings, scan, to_sarif, verify
 from threatlint.code_scan_checks import CHECKS, find, for_cwes, select
+from threatlint.security_scanner import cli as scanner_cli
 from threatlint.security_scanner.scan import scan_repository
+from threatlint.security_scanner.snapshot import ScannerCancelled
 
 VIEWS = (
     "import sqlite3\n"
@@ -219,6 +222,8 @@ def test_given_a_quote_on_another_line_when_verified_then_the_finding_moves_to_t
         ({"quote": "cursor.execute(f'SELECT {name}')"}, "quoteNotFound"),
         ({"quote": "}"}, "quoteNotFound"),
         ({"quote": ""}, "quoteNotFound"),
+        ({"title": " \x00\t"}, "invalid"),
+        ({"title": "\ufeff"}, "invalid"),
     ],
 )
 def test_given_an_unverifiable_finding_when_verified_then_it_is_rejected_with_a_reason(
@@ -280,7 +285,19 @@ def test_given_a_finding_when_verified_then_it_is_filed_under_the_named_check_or
 def test_given_odd_line_and_cwe_values_when_verified_then_they_are_normalised(tmp_path):
     root, files = _files(tmp_path)
     item, _ = verify(
-        sqli(line=1e999, cwe=[89, True, "CWE-89", None], severity="extreme"), files, root
+        sqli(
+            line=1e999,
+            cwe=[89, True, "CWE-89", None],
+            severity="extreme",
+            title=" Raw\x00 SQL ",
+            impact="\x00",
+        ),
+        files,
+        root,
+    )
+    assert (item["title"], item["impact"]) == (
+        "Raw SQL",
+        "Review reachability and attacker control before accepting this finding.",
     )
     assert item["line"] == 6
     assert item["cwe"] == ["CWE-89"]
@@ -637,3 +654,190 @@ def test_given_list_checks_when_the_command_runs_then_it_prints_every_check_and_
     assert (code, calls) == (0, [])
     assert [line.split()[0] for line in printed] == [check.id for check in CHECKS]
     assert all(check.cwe[0] in line for check, line in zip(CHECKS, printed))
+
+
+# ── Inside `security-scanner scan` ───────────────────────────────────────────
+
+
+@pytest.fixture
+def scanner(capsys):
+    """Run `threatlint security-scanner` with the model flags and a fake connection; returns (exit code,
+    stdout, stderr)."""
+    from threatlint import cli
+
+    def invoke(argv, run_pass=None, connect=None):
+        parser = argparse.ArgumentParser()
+        scanner_cli.add_security_scanner_parser(
+            parser.add_subparsers(),
+            model_arguments=cli._add_model_arguments,
+            connect=connect or (lambda args: (run_pass, {"provider": "Fake", "model": "fake-1"})),
+        )
+        args = parser.parse_args(["security-scanner", *argv])
+        code = args.integration_handler(args)
+        printed = capsys.readouterr()
+        return code, printed.out, printed.err
+
+    return invoke
+
+
+def test_given_model_scan_when_the_scanner_runs_then_stdout_is_one_result_with_the_model_card(
+    scanner, tmp_path
+):
+    root = repository(tmp_path)
+    model = runner(reply(sqli()), reply(sqli()))
+
+    def streaming(system_prompt, message):
+        print("streamed model text")
+        return model(system_prompt, message)
+
+    argv = ["scan", "--repo", str(root), "--model-scan", "--check", "sql-injection"]
+    code, out, err = scanner([*argv, "--passes", "2"], streaming)
+    result, base = json.loads(out), scan_repository(str(root))
+    card = result["engines"][-1]
+    assert code == 0 and "streamed model text" in err and "streamed" not in out
+    assert [item["id"] for item in result["engines"]] == [
+        *(item["id"] for item in base["engines"]),
+        "ai-code-scan",
+    ]
+    assert (card["status"], card["passes"]) == ("completed", {"requested": 2, "completed": 2})
+    assert card["checks"] == [
+        {"id": "sql-injection", "status": "examined", "passes": 2, "findings": 1}
+    ]
+    assert (card["provenance"]["provider"], card["provenance"]["model"]) == ("Fake", "fake-1")
+    found = [item for item in result["findings"] if item["source"] == "threatlint-ai"]
+    assert [(item["check"], item["agreement"]) for item in found] == [
+        ("sql-injection", {"passes": 2, "of": 2})
+    ]
+    assert len(result["findings"]) == len(base["findings"]) + 1
+
+
+def test_given_no_model_scan_when_the_scanner_runs_then_no_provider_is_asked_and_no_card_is_added(
+    scanner, tmp_path
+):
+    root = repository(tmp_path)
+    code, out, err = scanner(["scan", "--repo", str(root)], connect=lambda args: 1 / 0)
+    result = json.loads(out)
+    assert (code, err) == (0, "")
+    assert [item["id"] for item in result["engines"]] == [
+        item["id"] for item in scan_repository(str(root))["engines"]
+    ]
+    assert result["policy"] == scan_repository(str(root))["policy"]
+
+
+def _unusable(args):
+    print("ERROR: Unknown model provider.")
+
+
+@pytest.mark.parametrize(
+    ("argv", "connect", "message"),
+    [
+        (["propose", "--model-scan"], None, "scan action only"),
+        (["apply", "--model-scan"], None, "scan action only"),
+        (["scan", "--check", "ssrf"], None, "need --model-scan"),
+        (["scan", "--passes", "2"], None, "need --model-scan"),
+        (["scan", "--model", "m"], None, "need --model-scan"),
+        (["scan", "--api-key", "synthetic-key"], None, "need --model-scan"),
+        (["scan", "--daybreak-blue"], None, "need --model-scan"),
+        (["scan", "--bedrock-region", "eu-west-1"], None, "need --model-scan"),
+        (["scan", "--foundry-resource", "synthetic"], None, "need --model-scan"),
+        (["scan", "--model-scan", "--check", "nope"], None, "Unknown check: nope"),
+        (["scan", "--model-scan", "--check", ""], None, "A check id is empty"),
+        (["scan", "--model-scan", "--passes", "0"], None, "--passes must be between 1 and 5"),
+        (["scan", "--model-scan", "--passes", "6"], None, "--passes must be between 1 and 5"),
+        (["scan", "--model-scan"], _unusable, "model provider cannot be used"),
+    ],
+)
+def test_given_a_refused_model_scan_when_the_scanner_runs_then_nothing_is_scanned_and_the_last_line_says_why(
+    scanner, tmp_path, monkeypatch, argv, connect, message
+):
+    monkeypatch.setattr(scanner_cli, "scan_repository", lambda *args, **kwargs: 1 / 0)
+    model = runner()
+    code, out, err = scanner([*argv, "--repo", str(repository(tmp_path))], model, connect)
+    assert (code, out, model.calls) == (1, "", [])
+    assert message in json.loads(err.splitlines()[-1])["error"]
+
+
+def test_given_no_connection_when_a_model_scan_is_asked_then_it_is_refused(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(scanner_cli, "scan_repository", lambda *args, **kwargs: 1 / 0)
+    parser = argparse.ArgumentParser()
+    scanner_cli.add_security_scanner_parser(parser.add_subparsers())
+    args = parser.parse_args(["security-scanner", "scan", "--model-scan", "--repo", str(tmp_path)])
+    code, printed = args.integration_handler(args), capsys.readouterr()
+    assert (code, printed.out) == (1, "")
+    assert json.loads(printed.err.splitlines()[-1]) == {
+        "error": "The model provider cannot be used; nothing was scanned"
+    }
+
+
+@pytest.mark.parametrize(
+    ("replies", "status", "completed"),
+    [
+        ([RuntimeError("provider said no"), OSError("pipe closed")], "failed", 0),
+        ([OSError("pipe closed"), reply(sqli())], "partial", 1),
+        ([ValueError("pipe closed"), reply(sqli())], "partial", 1),
+        ([UnicodeDecodeError("utf-8", b"\xff", 0, 1, "pipe closed"), reply(sqli())], "partial", 1),
+    ],
+)
+def test_given_failing_model_passes_when_the_scanner_runs_then_the_deterministic_result_is_kept(
+    scanner, tmp_path, replies, status, completed
+):
+    root = repository(tmp_path)
+    argv = ["scan", "--repo", str(root), "--model-scan", "--passes", "2"]
+    code, out, err = scanner(argv, runner(*replies))
+    result = json.loads(out)
+    card = result["engines"][-1]
+    assert code == 0 and "pipe closed" in err and "pipe closed" not in out
+    assert (card["id"], card["status"], card["passes"]["completed"]) == (
+        "ai-code-scan",
+        status,
+        completed,
+    )
+    kept = [item["id"] for item in result["findings"] if item["source"] != "threatlint-ai"]
+    assert kept == [item["id"] for item in scan_repository(str(root))["findings"]]
+
+
+def test_given_nothing_the_model_can_scan_when_the_scanner_runs_then_the_deterministic_result_gets_a_failed_card(
+    scanner, tmp_path
+):
+    model = runner()
+    code, out, err = scanner(["scan", "--repo", str(tmp_path), "--model-scan"], model)
+    result, base = json.loads(out), scan_repository(str(tmp_path))
+    card = result["engines"][-1]
+    assert (code, model.calls) == (0, []) and "--merge" not in out + err
+    assert [item["id"] for item in result["engines"][:-1]] == [
+        item["id"] for item in base["engines"]
+    ]
+    assert (card["id"], card["status"], card["detail"], card["findings"]) == (
+        "ai-code-scan",
+        "failed",
+        code_scan.NOT_RUN,
+        0,
+    )
+    assert card["passes"] == {"requested": 1, "completed": 0}
+    assert card["provenance"]["provider"] == "Fake"
+    assert sorted(card) == sorted(
+        merge(scan_repository(str(repository(tmp_path))), scan(str(tmp_path), runner(reply())))[
+            "engines"
+        ][-1]
+    )
+
+
+def test_given_a_cancelled_model_pass_when_the_scanner_runs_then_the_scan_ends_as_cancelled(
+    scanner, tmp_path
+):
+    argv = ["scan", "--repo", str(repository(tmp_path)), "--model-scan"]
+    code, out, err = scanner(argv, runner(ScannerCancelled("Security scanner cancelled")))
+    assert (code, out) == (1, "")
+    assert json.loads(err.splitlines()[-1]) == {"error": "Security scanner cancelled"}
+
+
+def test_given_the_command_line_when_built_then_the_scanner_takes_the_model_flags_and_the_shared_connection():
+    from threatlint import cli
+
+    args = cli.build_parser().parse_args(
+        ["security-scanner", "scan", "--model-scan", "--provider", "claude", "--model", "m"]
+    )
+    assert (args.provider, args.model, args.passes, args.check) == ("claude", "m", None, [])
+    assert args.model_connection is cli._model_connection

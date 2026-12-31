@@ -118,7 +118,7 @@ function createModuleSets({
         person: who ? { githubId, login: known?.login ?? null, name: known?.name ?? null } : null,
         active: Boolean(block?.active),
         ...(known ? { organizations: known.organizations } : {}),
-        // Nothing waits: the web app keeps reports on the server.
+        // None waits on a computer. What waits on the server is in the library's own answer.
         ...(block ? { organization: { ...block, waiting: [] } } : {}),
       };
     }

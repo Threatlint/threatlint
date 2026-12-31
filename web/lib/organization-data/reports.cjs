@@ -4,7 +4,7 @@
  * The report library of an organization: what may be published and in which order, what a refusal
  * means, and what a list, a report and a file answer. An app gives it a way to ask the project and to
  * reach the files, for one person in one organization. The desktop's is
- * shared-library/organization-repository.cjs; the web app has none yet.
+ * shared-library/organization-repository.cjs, the web app's gateway/organization-reports.cjs.
  *
  *   createOrganizationReports({ maxArtifactBytes, log }) -> { of(place) }
  *
@@ -17,13 +17,15 @@
  *     origin      this installation: a row's local reference is kept only for the one that made it
  *     mayPublish  () => boolean: whether this very place may still be published to. Only upsert asks it.
  *                 It answers at once: a promise counts as no
- *     call(name, args, { sending, quiet })   a function of the project as that person, named without
+ *     call(name, args, { sending, quiet, isHeld })   a function of the project as that person, named without
  *                 its prefix ('list_reports')
  *       sending(request)   runs request() and answers what it does: called each time the request is
  *                 ready to go out. When it throws instead, nothing is sent and the call ends with that.
  *                 Only after a refusal that proves nothing was recorded (the desktop: 'unauthorized')
  *                 may a call go out again: the files of a publish are kept or removed by its last try
  *       quiet     a refusal of this call proves nothing about the person's membership
+ *       isHeld    it is asked while a file is opened. The web app holds something for that which all people
+ *                 share, so no other call of the person may hold this one up
  *     files       the files of the reports, each version's apart:
  *       put({ id, version, createdAt }, contents, sending)   stores all files of a version
  *                 ({ md, pdf, docx }, a Buffer each) and answers null, or 'unchanged' or 'deleted' when
@@ -115,7 +117,7 @@ function quotaRejection(place, quota) {
 
 const conflictRejection = place =>
   new model.LibraryRejection(
-    `Not published: someone else in ${nameOf(place)} already published a report with this id.`,
+    `Not published: a report with this id was already published by someone else in ${nameOf(place)}, or from another installation of yours.`,
     'library_owner_conflict',
   );
 
@@ -157,7 +159,7 @@ function publishFailure(place, error) {
     );
   if (code === 'EntityTooLarge')
     return new model.LibraryRejection(
-      `Not published: a file of the report is larger than the library of ${name} accepts. The report stays on this computer.`,
+      `Not published: a file of the report is larger than the library of ${name} accepts. It stays in your own Workbench.`,
       'library_artifact_too_large',
     );
   if (code === 'InvalidMimeType' || code === 'InvalidKey')
@@ -312,10 +314,26 @@ function createOrganizationReports({
       return { row, findings: Array.isArray(answer.findings) ? answer.findings : [] };
     }
 
-    /** Whether the library holds live report id. It reads the whole report: prefer get(). */
-    async function exists(id) {
-      return (await current(id)) !== null;
+    /**
+     * The same for whoever needs only the version, the title and the files: { row } or null. The project opens one
+     * text for it and not every finding. One before migration 0015 answers the whole report.
+     */
+    async function stateOf(id, options) {
+      if (!model.REPORT_ID.test(String(id))) return null;
+      try {
+        const row = objectOf(await call('report_state', { p_id: id }, options));
+        return row.id === id ? { row } : null;
+      } catch (error) {
+        if (error?.code !== 'PGRST202') throw error;
+        return current(id);
+      }
     }
+
+    /** The version of live report id, or null. */
+    const versionOf = async id => (await stateOf(id))?.row.version ?? null;
+
+    /** Whether the library holds live report id. */
+    const exists = async id => (await versionOf(id)) !== null;
 
     /** { reports: LibraryReport[], total, offset, limit }: the PG library's list answer. */
     async function list(filters) {
@@ -409,13 +427,13 @@ function createOrganizationReports({
     }
 
     /**
-     * Live report id with one of its files: { row, findings, bytes }, or null without the report (or
+     * Live report id as read() has it, with one of its files as bytes, or null without the report (or
      * without a file of that format). A report replaced while its file was downloaded has other
      * files, so it is read once more; bytes is null when the file is missing again.
      */
-    async function withFile(id, format) {
+    async function withFile(id, format, read) {
       for (let attempt = 0; ; attempt++) {
-        const found = await current(id);
+        const found = await read(id);
         if (!found) return null;
         if (format !== 'md' && found.row[`has_${format}`] !== true) return null;
         const bytes = await file(found.row, format);
@@ -428,7 +446,7 @@ function createOrganizationReports({
      * file is missing) and the version it is of; or null.
      */
     async function edition(id) {
-      const found = await withFile(id, 'md');
+      const found = await withFile(id, 'md', current);
       const record = found && recordFrom(found.row, viewer, ownerIdOf);
       if (!record) return null;
       const shaped = found.findings
@@ -445,15 +463,10 @@ function createOrganizationReports({
     }
     const get = async id => (await edition(id))?.report ?? null;
 
-    /** The version of live report id, or null. */
-    async function versionOf(id) {
-      return (await current(id))?.row.version ?? null;
-    }
-
     /** { content, contentType, filename } of a download, or null when the report has no such file. */
     async function artifact(id, format) {
       if (!model.FORMATS.includes(format)) return null;
-      const found = await withFile(id, format);
+      const found = await withFile(id, format, each => stateOf(each, { isHeld: true }));
       if (!found) return null;
       if (!found.bytes)
         throw coded(

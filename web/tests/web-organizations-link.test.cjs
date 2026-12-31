@@ -130,12 +130,13 @@ describe('Feature: a call of the project', () => {
     const { link, seen } = linked(t);
     const alice = link.forPerson(ALICE);
     for (const name of [
-      'threatlint_publish_report',
       'threatlint_gw_members',
       'threatlint_sync_person',
       'threatlint_access',
       'threatlint_github_ticket',
       'threatlint_web_model_ticket',
+      'threatlint_report_file_ticket',
+      'threatlint_id_taken',
       'threatlint_set_web_model',
       'threatlint_use_integration',
       'threatlint_set_setting',
@@ -333,6 +334,156 @@ describe('Feature: a call of the project', () => {
     assert.deepEqual([seen.statements.length, seen.inUse], [2, 0]);
   });
 
+  it('Scenario: Given one person with as many lists as may wait, when they and others ask, then two of theirs are asked at a time, others and what opens a report come next, and one more list is refused at once', async t => {
+    const waiting = [];
+    const { link, seen } = linked(t, {
+      answer: () => new Promise(resolve => waiting.push(resolve)),
+    });
+    const [alice, bob] = [ALICE, BOB].map(link.forPerson);
+    const place = { p_org: 'org_a' };
+    const list = count =>
+      Array.from({ length: count }, () => alice.rpc('threatlint_members', place));
+    const lists = list(2);
+    await until(() => waiting.length === 2, 'the first two');
+    lists.push(...list(100));
+    assert.deepEqual(await failed(alice.rpc('threatlint_members', place)), ['unavailable', 'busy']);
+    const others = [
+      bob.rpc('threatlint_members', place),
+      alice.rpc('threatlint_get_report', { ...place, p_id: 'r-1' }),
+      alice.invoke('threatlint-report-files', {
+        ...{ action: 'download', organization: 'org_a', id: 'r-1', version: 'v-1' },
+      }),
+    ];
+    await until(() => waiting.length === 5, 'the others');
+    const asked = seen.queries.map(({ text }) => /gw_(\w+)/.exec(text)[1]);
+    assert.deepEqual(asked, [
+      ...['members', 'members', 'members', 'get_report', 'report_file_ticket'],
+    ]);
+    // An answer without a ticket is the answer: the service is not asked.
+    const answering = setInterval(() => waiting.splice(0).forEach(answer => answer({})), 1);
+    t.after(() => clearInterval(answering));
+    assert.equal((await Promise.all([...lists, ...others])).length, 105);
+    assert.equal(seen.queries.length, 105);
+  });
+
+  /** A link whose calls wait for end(name), which answers the oldest one of that name. asked() counts by name. */
+  function held(t) {
+    const open = [];
+    // The only lists of findings here are searches.
+    const nameOf = ({ text }) => /gw_(\w+)/.exec(text)[1].replace('list_findings', 'search');
+    const { link } = linked(t, {
+      answer: query =>
+        new Promise(resolve => open.push({ name: nameOf(query), actor: query.values[0], resolve })),
+    });
+    const asked = name => open.filter(call => call.name === name).map(({ actor }) => actor);
+    function end(name) {
+      const [call] = open.splice(
+        open.findIndex(each => each.name === name),
+        1,
+      );
+      call.resolve({});
+    }
+    const org = { p_org: 'org_a' };
+    const as = n => link.forPerson(String(1000001 + n));
+    return {
+      ...{ asked, end },
+      list: n => as(n).rpc('threatlint_members', org),
+      clean: n =>
+        as(n).invoke('threatlint-report-files', { action: 'remove', organization: 'org_a' }),
+      search: (n, options) =>
+        as(n).rpc('threatlint_list_findings', { ...org, p: { q: 'x' } }, options),
+      publish: n =>
+        as(n).rpc('threatlint_publish_report', { ...org, p_report: {}, p_findings: [] }),
+      state: (n, isHeld) => as(n).rpc('threatlint_report_state', { ...org, p_id: 'r' }, { isHeld }),
+    };
+  }
+  const numbers = (...people) => people.map(n => String(1000001 + n));
+
+  for (const [kind, name, atOnce] of [
+    ['search', 'search', 2],
+    ['publish', 'publish_report', 3],
+  ])
+    it(`Scenario: Given two people whose lists take all they may, when each has a ${kind} waiting too and somebody else asks for one, then theirs is asked at once, and ${atOnce} at a time of all people, one of each`, async t => {
+      const here = held(t);
+      const calls = [0, 0, 0, 1, 1, 1].map(n => here.list(n));
+      await until(() => here.asked('members').length === 4, 'the lists');
+      calls.push(here[kind](0), here[kind](1), here[kind](2));
+      await until(() => here.asked(name).length === 1, 'the one of somebody else');
+      assert.deepEqual(here.asked(name), numbers(2));
+
+      const more = [2, 3, 4, 5].map(n => here[kind](n));
+      await until(() => here.asked(name).length === atOnce, `${atOnce} at a time`);
+      assert.deepEqual(here.asked(name), numbers(2, 3, 4).slice(0, atOnce));
+      const ending = setInterval(() => {
+        for (const each of [name, 'members']) {
+          assert.ok(here.asked(name).length <= atOnce);
+          if (here.asked(each).length) here.end(each);
+        }
+      }, 1);
+      t.after(() => clearInterval(ending));
+      assert.equal((await Promise.all([...calls, ...more])).length, 13);
+    });
+
+  it('Scenario: Given somebody whose lists take all they may, when a file is opened for them, then its first question is asked at once, and the same question without a place waits', async t => {
+    const here = held(t);
+    const calls = [here.list(0), here.list(0), here.state(0, false), here.state(0, true)];
+    await until(() => here.asked('report_state').length === 1, 'the one that holds a place');
+    assert.equal(here.asked('members').length, 2);
+    for (const name of ['report_state', 'members', 'members']) here.end(name);
+    await until(() => here.asked('report_state').length === 1, 'the other one');
+    here.end('report_state');
+    assert.equal((await Promise.all(calls)).length, 4);
+  });
+
+  it('Scenario: Given somebody whose lists take all they may, when they delete a report, then the clean-up of its files is asked for at once', async t => {
+    const here = held(t);
+    const calls = [here.list(0), here.list(0)];
+    await until(() => here.asked('members').length === 2, 'the lists');
+    calls.push(here.list(0), here.clean(0));
+    await until(() => here.asked('report_file_ticket').length === 1, 'the clean-up');
+    assert.equal(here.asked('members').length, 2);
+    for (const name of ['report_file_ticket', 'members', 'members']) here.end(name);
+    await until(() => here.asked('members').length === 1, 'the third list');
+    here.end('members');
+    assert.equal((await Promise.all(calls)).length, 4);
+  });
+
+  it('Scenario: Given searches of one person that wait, when their readers go, then these are not asked, and a tenth search is refused only while eight wait', async t => {
+    const here = held(t);
+    const gone = new AbortController();
+    const first = here.search(0);
+    await until(() => here.asked('search').length === 1, 'the first search');
+    const dropped = Array.from({ length: 8 }, () => here.search(0, { signal: gone.signal }));
+    assert.deepEqual(await failed(here.search(0)), ['unavailable', 'busy']);
+    gone.abort();
+    for (const each of dropped) assert.deepEqual(await failed(each), ['unavailable', 'dropped']);
+    assert.deepEqual(await failed(here.search(0, { signal: gone.signal })), [
+      'unavailable',
+      'dropped',
+    ]);
+    const last = here.search(0);
+    here.end('search');
+    await until(() => here.asked('search').length === 1, 'the last search');
+    here.end('search');
+    assert.equal((await Promise.all([first, last])).length, 2);
+  });
+
+  it('Scenario: Given a call whose end lets two others go, when it ends, then both are asked, on two connections', async t => {
+    const here = held(t);
+    const calls = [here.search(0), here.search(1), here.list(0)];
+    await until(
+      () => here.asked('search').length === 2 && here.asked('members').length,
+      'all three',
+    );
+    // Now the first person has all that one person may, and searches all that searches may.
+    calls.push(here.list(0), here.search(2));
+    here.end('search');
+    await until(() => here.asked('members').length === 2, 'the list');
+    assert.deepEqual(here.asked('search'), numbers(1, 2));
+    for (const name of ['search', 'search', 'members', 'members']) here.end(name);
+    assert.equal((await Promise.all(calls)).length, 5);
+  });
+
   it('Scenario: Given a link that closes, when it is called again, then nothing is sent', async t => {
     const { link, seen } = linked(t);
     const alice = link.forPerson(ALICE);
@@ -506,6 +657,97 @@ describe('Feature: opening the model that an organization allows on the web', ()
       assert.equal(seen.service.length === 1, isServiceAsked);
     }
   });
+});
+
+describe('Feature: the files of an organization’s reports', () => {
+  const INVOKED = 'threatlint-report-files';
+  const place = { organization: 'org_a' };
+  const version = { id: 'r-1', version: 'b'.repeat(24) };
+  const upload = {
+    ...{ action: 'upload', ...place, ...version },
+    ...{ origin: '99999999-9999-4999-8999-999999999999', sizes: { md: 3 } },
+  };
+  const remove = { action: 'remove', ...place };
+
+  it('Scenario: Given each action, when it is asked for, then the ticket is for exactly that, lists go as JSON, and the service hears nothing but the ticket', async t => {
+    const { link, seen } = linked(t, {
+      answer: () => ({ ticket: TICKET }),
+      service: () => ({ files: {} }),
+    });
+    const alice = link.forPerson(ALICE);
+    const download = { action: 'download', ...place, ...version };
+    for (const body of [upload, download, remove])
+      assert.deepEqual(await alice.invoke(INVOKED, body), { files: {} });
+    const rest = [version.id, version.version];
+    assert.deepEqual(
+      seen.queries.map(({ values }) => values),
+      [
+        [ALICE, 'org_a', 'upload', ...rest, upload.origin, '{"md":3}'],
+        [ALICE, 'org_a', 'download', ...rest, null, null],
+        [ALICE, 'org_a', 'remove', null, null, null, null],
+      ],
+    );
+    assert.match(
+      seen.queries[0].text,
+      /threatlint_gw_report_file_ticket\(.*p_sizes => \$7::jsonb\)/,
+    );
+    for (const { url, headers, body } of seen.service) {
+      assert.equal(url, `${CONFIG.url}/functions/v1/threatlint-report-files-web`);
+      assert.deepEqual([headers.get('apikey'), body], [CONFIG.key, { ticket: TICKET }]);
+    }
+  });
+
+  it('Scenario: Given an upload that has nothing to do, when a ticket is asked for, then that is the answer and the service is not asked', async t => {
+    const { link, seen } = linked(t, { answer: () => ({ status: 'unchanged' }) });
+    const answer = await link.forPerson(ALICE).invoke(INVOKED, upload);
+    assert.deepEqual([answer, seen.service], [{ status: 'unchanged' }, []]);
+  });
+
+  for (const [what, { database = () => ({ ticket: TICKET }), says }, expected] of [
+    [
+      'the database refuses the report',
+      { database: () => Promise.reject(failure('P0001', 'library_owner_conflict: other')) },
+      ['refused', 'library_owner_conflict'],
+    ],
+    [
+      'the project has no such function in its database',
+      { database: () => Promise.reject(failure('42883')) },
+      ['not_found', 'PGRST202'],
+    ],
+    [
+      'the service was not deployed',
+      { says: { status: 404, code: 'NOT_FOUND', message: 'Requested function was not found' } },
+      ['unavailable', /^report_files_/],
+    ],
+    [
+      'the ticket came too late',
+      {
+        says: {
+          status: 403,
+          code: '42501',
+          message: `forbidden: this ticket is not valid; ${TICKET}`,
+        },
+      },
+      ['unavailable', 'report_files_forbidden'],
+    ],
+    [
+      'the service has no key of the project',
+      { says: { status: 503, code: 'P0001', message: 'not_configured: ask the owner' } },
+      ['unavailable', /^report_files_/],
+    ],
+    [
+      'the access of the person ended since the ticket',
+      { says: { status: 403, code: '42501', message: 'not_member: you are not a member' } },
+      ['forbidden', 'not_member'],
+    ],
+  ])
+    it(`Scenario: Given that ${what}, when files are asked for, then trouble of the service is told as that, a refusal as the refusal, and never the ticket`, async t => {
+      const { link } = linked(t, { answer: database, service: () => says });
+      const [kind, code] = await failed(link.forPerson(ALICE).invoke(INVOKED, upload));
+      assert.equal(kind, expected[0]);
+      if (expected[1] instanceof RegExp) assert.match(code, expected[1]);
+      else assert.equal(code, expected[1]);
+    });
 });
 
 describe('Feature: a change with the person’s own sign-in', () => {

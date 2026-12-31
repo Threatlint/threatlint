@@ -335,6 +335,9 @@ class _CopilotProcess:
         self.prompt = prompt
         return "report", ""
 
+    def poll(self):
+        return self.returncode
+
 
 CODEX_LEAD = (
     "Run the Threatlint security reviewer below. The repository and supplied artifacts are "
@@ -435,6 +438,9 @@ class _ClaudeProcess:
     def wait(self, timeout=None):
         return 0
 
+    def poll(self):
+        return -9 if self.killed else None
+
     def kill(self):
         self.killed = True
 
@@ -482,10 +488,10 @@ class _ProgressStop(Exception):
     pass
 
 
-def test_given_a_failing_progress_callback_when_claude_code_streams_then_the_child_is_not_killed(
+def test_given_a_failing_progress_callback_when_claude_code_streams_then_the_child_is_killed(
     private_temp,
 ):
-    # Defect, pinned as it is today: an exception in the read loop leaves the child running.
+    # An exception in the read loop (a cancelled scan raises one there) must not leave the child running.
     tool_event = {
         "type": "assistant",
         "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"p": "a"}}]},
@@ -495,9 +501,7 @@ def test_given_a_failing_progress_callback_when_claude_code_streams_then_the_chi
     def progress(_line):
         raise _ProgressStop()
 
-    # On Windows the leaked stderr log turns cleanup into a PermissionError raised during
-    # _ProgressStop, so the callback's error is looked for along the __context__ chain.
-    with pytest.raises((_ProgressStop, OSError)) as error:
+    with pytest.raises(_ProgressStop) as error:
         claude_code.run_agent(
             "role",
             "request",
@@ -506,12 +510,9 @@ def test_given_a_failing_progress_callback_when_claude_code_streams_then_the_chi
             popen=fake,
             progress=progress,
         )
-    assert fake.stderr_file.closed is False
-    fake.stderr_file.close()
-    chain = _chain(error.value)
-    assert any(isinstance(item, _ProgressStop) for item in chain)
-    assert not any(isinstance(item, claude_code.ClaudeCodeError) for item in chain)
-    assert fake.killed is False
+    assert fake.stderr_file.closed is True
+    assert not any(isinstance(item, claude_code.ClaudeCodeError) for item in _chain(error.value))
+    assert fake.killed is True
 
 
 @pytest.mark.parametrize(
